@@ -109,7 +109,7 @@ hyperframes.heygen.com/studio-app 及其 /first-video、/reference-video、
 | HF Studio app 能力 | xmedia-kit 现状 | 差距 / 替代路径 |
 |---|---|---|
 | Studio app 桌面应用（Electron，描述→agent 建片→改） | `hf_studio.py --serve` 本地浏览器 UI（Ask AI 对话 + 时间轴 + 预览，Playwright e2e 10 项） | 形态差异：浏览器版 vs 桌面版；CEF 壳可选 |
-| Studio app Home：项目管理（一句话 + Arc + 受众/音乐 → 建片）+ chat 主界面（agent 主导，Framey 引导） | **已支持**：`hf_studio.py --serve --home`——项目管理页（一句话 + Arc 下拉[5 个商业叙事 Arc] + 受众/音乐 → `/api/project/create` → hf_storyboard 骨架 → 项目目录 spec+contract → 项目列表 `/api/projects`，存 `~/.xmedia/projects/`）；chat 主界面化已升格：**对话面板常驻左栏第一面板**（默认 active，五面板 对话/场景/脚本/分镜/源码，fab 浮层移除，Ctrl/⌘+K 聚焦输入）；**agent 后端通用化**：`XMEDIA_AGENT_CMD`（JSON 数组/shell 串）接入任意 agent CLI（CodeBuddy/DeepSeek/aider 即插即用，XMEDIA_AGENT_NAME 显示名），CodeBuddy 已实测接入；**规则引擎 8 类高频指令**（副标题/场景色/转场/动画/插场景/模板场景/BGM 音量） | 部分：灵感 feed 不做（云社区） |
+| Studio app Home：项目管理（一句话 + Arc + 受众/音乐 → 建片）+ chat 主界面（agent 主导，Framey 引导） | **已支持**：`hf_studio.py --serve --home`——项目管理页（一句话 + Arc 下拉[5 个商业叙事 Arc] + 受众/音乐 → `/api/project/create` → hf_storyboard 骨架 → 项目目录 spec+contract → 项目列表 `/api/projects`，存 `~/.xmedia/projects/`）；已有项目时根路径直接 302 进最近编辑的项目（管理页仍可从 `/home` 或左栏「项目」进入；左栏「新建视频」用 `blank:true` 直接建空白工程留在编辑器）；chat 主界面化已升格：**对话面板常驻左栏第一面板**（默认 active，五面板 对话/场景/脚本/分镜/源码，fab 浮层移除，Ctrl/⌘+K 聚焦输入）；**agent 后端通用化**：`XMEDIA_AGENT_CMD`（JSON 数组/shell 串）接入任意 agent CLI（CodeBuddy/DeepSeek/aider 即插即用，XMEDIA_AGENT_NAME 显示名），CodeBuddy 已实测接入；**规则引擎 8 类高频指令**（副标题/场景色/转场/动画/插场景/模板场景/BGM 音量） | 部分：灵感 feed 不做（云社区） |
 | first-video：一句话→提问→storyboard 审批→成片 | **storyboard 已支持**：Studio 左栏「分镜」页签逐镜审阅——每镜**真实渲染帧**（/api/sb-frames：html_bake 低分辨率全段烘焙 → 场景中点抽帧，video 场景走连拍网格）+ 时机 + 文案，点画面选中联动 Inspector/时间轴/预览（不跳走），「改这镜」一键定位，卡上内联编辑文案/时长（应用走重组）；+ `launch` 四段式 + Ask AI 待应用队列 | 渲染前逐镜审阅闭环完成 |
 | Storyboard 工作流（prompting/design-systems）：叙事计划 → 逐帧落地 | **本地版已支持**：`xmedia storyboard <arc>`——商业叙事 Arc 模板库（launch / problem-solution / listicle / explainer / comparison），每帧带 HF 叙事词汇（type=persuasion=beat：hook/social_proof/cta · before-after/counterexample/callback · aha/resolve…）；`--message/--audience/--mood` 四要素产出骨架 spec + `spec.storyboard` 段（方向块：两色纪律/breather/负面清单——供 agent 模式读）；Studio 分镜卡显示叙事徽标 | HF 的 plan→build 由 agent 逐帧生成；本地版是确定性骨架（占位文案手工/agent 填），叙事纪律已**注入 agent prompt**（spec.storyboard.direction 存在时方向块进 agent 上下文，逐帧编辑必须遵守）；compose/validate 层为 warning 级校验（hf_validate 两色/breather/负面清单机器可查子集） |
 | first-video 卡片：四部分 + 网站扫描（读字体/色/logo） | `launch --hook/--proof/--turn/--cta --url`（`--url` 尽力抓网站**文案**） | 网站品牌扫描（色板/字体/logo 文件）不做；brand 走手工 CLI |
@@ -377,7 +377,7 @@ filmstrip 立刻不同。旁白拟合时长的片段（有 `narration`）拒绝�
 
 | 功能 | 命令 / spec 字段 |
 |---|---|
-| 场景模板（7 类） | `hf_compose`，spec `scenes[].type`：`title`/`text`/`outro`/`quote`/`list`/`stats`/`comparison` |
+| 场景模板（9 类） | `hf_compose`，spec `scenes[].type`：`title`/`text`/`outro`/`quote`/`list`/`stats`/`comparison`/`html`/`lottie` |
 | 片段切割 / 源内起点 | Studio 时间轴 `S`（或工具栏「切割」/ 右键片段）→ 后写入 `scenes[].video_from`（秒，源视频内起点）→ `<video data-media-start>` → 导出侧按该时刻取帧、混音按同一点修剪音轨 |
 | 入场动画（6 种 + none） | `scenes[].animation`：`fade_in`/`fade_in_up`/`fade_in_down`/`slide_in_left`/`slide_in_right`/`scale_in`，`none` = 硬切进入 |
 | 画幅预设 | `composition.format`：`16:9` / `9:16` / `1:1` / `4:5`（覆盖 width/height） |
@@ -388,6 +388,8 @@ filmstrip 立刻不同。旁白拟合时长的片段（有 `narration`）拒绝�
 | 导出时钟 | `--clock seek`（页面契约，帧级精确，默认推荐）/ `virtual_time`（VT 步进）/ `live`（墙钟） |
 | 编码器 / 封装 | `--codec mjpeg`（默认，基础构建）/ `libx264`（x264 依赖层开启时）；输出封装按扩展名 `mp4`/`gif`/`webm`/`mov` |
 | Lottie 叠加 | `html_bake --lottie <path> [--lottie-z N] [--lottie-speed S] [--lottie-loop N]`（z 垫在 HTML 元素之下，bake 时钟驱动） |
+| Lottie 场景 | `scenes[].type: "lottie"` + `src` / `speed` / `loop` / `x` / `y`；Studio 模板库提供 `lottie-pulse` 内置入口，也可在 Inspector 添加、编辑、预览并随 MP4 导出。`x`/`y` 是宿主中心的归一化位置（0~1，默认 0.5），可在主预览直接拖拽，释放后写回 spec 并重组。内置素材会自动复制进项目；浏览器预览内联离线播放器与 JSON；CEF 导出走 rlottie 原生层，同一份场景时钟与宿主矩形驱动 |
+| 模板元素定位 | 内置文本场景拖动 `.scene-stack`，`outro` 拖动 `.scene-inv`；自定义模板用 `drag_selector` 显式指定可见内容组（支持逗号分隔的简单 class/id/tag 选择器）。HTML 场景只标记 `.anim*` 内容元素，无匹配时回落 `.content`/`.stage` 等语义容器，绝不标记 `.scene-html-root`/`.wrap` 或背景装饰；每个元素独立存 `element_offsets[data-mc-drag-id] = {x, y}`，旧 `offset_x`/`offset_y` 仅作内容元素默认值。位移用独立 CSS `translate` 叠加，不干扰 GSAP `transform`；拖拽保持播放时间、播放状态、选中与无关 spec 字段，CEF 导出自然光栅化偏移 |
 | 页面数据注入 | `html_bake --data '<json>'`（`window.update(d)` 契约，首帧后注入一次） |
 | 嵌套合成 + 变量 | spec `content` 手写 `data-composition-src` / `data-variable-values`（注入 runtime 页内挂载，子合成经 `__hyperframes.getVariables()` 消费） |
 | 元数据导出 | 自动产出 `<out>.html_elements.json`（元素时序/矩形，毫秒域；调试与合成工具消费）。`video`/`audio` 元素额外带逐帧渲染态 `opacity`（自身 × 祖先）与 `clip`（祖先 `clip-path(inset)` 交集）——转场 / 入场动画就是靠它落到视频原生层上的 |
@@ -401,6 +403,7 @@ filmstrip 立刻不同。旁白拟合时长的片段（有 `narration`）拒绝�
 | ASR 分段字幕 | `xmedia asr <media\|.srt\|.vtt> -o captions.json [--provider auto\|srt\|whisper\|fw]`；输出 `{segments:[{start,end,text}]}`，填进 spec `captions.segments` |
 | 素材自动导入 | `xmedia import <dir> -o spec.json [--asr] [--captions cap.srt] [--endcard] [--format 9:16]`；ffprobe 实长按文件名排序排时间轴 |
 | 自然语言编辑 | Studio 左栏「对话」主面板（Ctrl/⌘ + K 聚焦输入）或 `POST /api/agent`；规则引擎零配置（8 类高频指令），agent 走 `XMEDIA_AGENT_CMD` 任意 CLI / OpenAI 兼容 LLM |
+| AI 数字人 | Studio「AI 数字人」卡片：人物 / 音色 / 台词 / 画幅 / 模型 / Plan / Make → 异步生成并插入时间轴；SadTalker 单图离线推理（本地 TTS + 口型）；Mock 仅在显式测试开关下作为无声占位视频，产物统一为 `scenes[].video` |
 | MCP server | `xmedia mcp --studio-url http://127.0.0.1:8120`（stdio JSON-RPC，11 个 tools） |
 
 ### TTS provider（hf_tts.py）
@@ -458,7 +461,7 @@ say/网络）——`ctest -R hf_tts_smoke`。
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| type | string | `"text"` | 场景类型：`title` / `text` / `outro` / `quote` / `list` / `stats` / `comparison` |
+| type | string | `"text"` | 场景类型：`title` / `text` / `outro` / `quote` / `list` / `stats` / `comparison` / `html` / `lottie` |
 | text | string | `""` | 主文本 |
 | subtitle | string | `""` | 副文本（仅 title 类型）|
 | duration | float | 3 | 秒制时长（有 narration 时被拟合值覆盖，见下）|
@@ -469,11 +472,22 @@ say/网络）——`ctest -R hf_tts_smoke`。
 | bg | string | `"#000000"` | 场景背景色 |
 | text_color | string | `"#ffffff"` | 文字颜色 |
 | animation | string | `"fade_in"` | 入场动画（见下表）；`none` = 不淡入，硬切进入（切割接缝用）。该场景若同时声明了 `transition`，入场回落到默认淡入——否则进入侧瞬间盖满，前一场景的出场动画全被遮住 |
+| keyframes | array | — | 自定义入场关键帧（**HyperFrames `GsapPercentageKeyframe` 同款契约**）：`[{percentage, properties, ease?}]`，percentage 为 tween 内 0..100（首帧必须为 0），properties 为 GSAP 属性数值（`opacity`/`x`/`y`/`scale`/`rotation`），ease 为该段到达此帧的缓动。显式给出时优先于 `animation`/`wipe` 预设，生成 GSAP object-form `keyframes` 语句（同一条 paused 时间线，seek 确定性不变）。**缺省时产物逐字节不变**；首帧非 0 / 属性非法时安全回落预设 |
+| keyframe_ease | string | — | `keyframes` 的 `easeEach`（整段默认缓动），单个关键帧的 `ease` 覆盖它 |
 | content[] | array | `[]` | 子项（text/list 类型，每项 `{text}`）|
 | video | string | — | 实拍视频素材路径（相对 spec 目录或绝对路径）；生成 `<video class="scene-video" data-start/data-duration>`，画面由导出侧 FFmpeg 原生视频层供给，`visibility:hidden` 不进光栅（CEF OSR 的 `<video>` 不随 seek 重绘）。素材**自带音轨默认保留**并进导出混音与 Studio 预览混音（`muted` 只作用于页面元素，声音走音频管线）。素材导入见下方「素材自动导入」|
 | video_from | number | `0` | 源视频内起点（秒）：该场景从素材的第 `video_from` 秒开始取画面 / 音轨，写进 `<video data-media-start>`（与 `data-start` 同单位：秒）。片段切割的产物——后段 = 刀口偏移，0 时完全不发该属性（未切割的 spec 产物逐字节不变）|
+| digital_human | object | — | AI 数字人可重生成元数据：`provider`（`sadtalker`；`mock` 仅测试模式）、`avatar_id`、`script`、`voice`、`shape`（`16:9` / `9:16` / `1:1`，兼容 `portrait` / `circle` / `wide`）、`model`、`job_id`、`output`；画面与音轨仍由 `video` 承载，Inspector 可重新打开配置并生成 |
 | captions | array | — | **场景相对秒**的分段字幕 `[{start, end, text}]`；优先于顶层 `captions.segments`。有分段时不再渲染「旁白整段字幕」|
 | sfx | string | — | 场景级音效覆盖（覆盖关键词与类型默认）|
+| src | string | — | Lottie 本地 JSON 路径（相对 spec 目录或绝对路径）；仅 `lottie` 类型使用，禁止远程/脚本 URL |
+| speed | number | `1` | Lottie 播放速度，范围 `0.1~4` |
+| loop | bool | `true` | Lottie 是否循环；为 `false` 时停在末帧 |
+| x | number | `0.5` | Lottie 宿主中心的归一化水平位置（0~1）；Studio 主预览可拖拽写回 |
+| y | number | `0.5` | Lottie 宿主中心的归一化垂直位置（0~1）；Studio 主预览可拖拽写回 |
+| offset_x | number | `0` | 非 Lottie 场景可见内容组的水平像素偏移；HTML 场景仅作为各内容元素的默认值，不移动背景、视频或字幕 |
+| offset_y | number | `0` | 非 Lottie 场景可见内容组的垂直像素偏移；自定义模板通过 `drag_selector` 指定内容组 |
+| element_offsets | object | `{}` | 仅 HTML：内容元素独立像素偏移，键为 `data-mc-drag-id`（`html-场景序号-元素序号`），值为 `{x, y}`；逐元素覆盖旧 `offset_x`/`offset_y` 默认值 |
 
 ### captions（分段字幕，全局时间轴）
 
@@ -505,6 +519,8 @@ say/网络）——`ctest -R hf_tts_smoke`。
 | list | `items[]`（字符串数组，或用 `content[]`）|
 | stats | `value`（大数字）、`description` |
 | comparison | `left` / `right`（列标题）、`left_items[]` / `right_items[]` |
+| html | `html`（安全子集）、`css` |
+| lottie | `src`（本地 JSON）、`speed`（0.1~4）、`loop`（布尔）、`x`/`y`（中心位置 0~1） |
 
 旁白驱动时长拟合：`narration` 优先于 `duration`——场景 clip 窗口与 GSAP 入场游标**同源拟合**，逐场景对齐旁白长度（AI-auto-generate-video 模式）。
 
@@ -690,12 +706,77 @@ undo_label` 供面板预填与提示。
 404，而契约文件仍保留原始绝对路径（`file://` 导出语义不变）。未登记的路径
 一律拒绝访问。
 
+### AI 数字人（Studio 模板媒体层）
+
+Studio 左栏「对话」的 **AI 数字人** 按钮（或 Ask AI 输入「生成数字人，台词：……」）
+打开任务卡片，按 `Avatar → Voice → Script → Shape → Provider → Model →
+Plan → Make` 配置并异步生成。内置产品主讲、课程讲解、
+新闻播报、欢迎向导四个预设；人物支持内置卡片与上传 PNG/JPEG/WebP（最大 8 MiB）。
+生成完成后片段自动进入时间轴，支持在预览中播放、移动、裁剪、切割、删除、
+字幕/模板叠加，并与其它场景一起导出 MP4。结果卡片的「导出」只下载当前数字人
+MP4，Studio 顶部「导出」仍用于整片。Inspector 显示可重生成配置，点
+「修改配置并重新生成」可重新打开卡片。
+
+场景预设只回填人物、音色、台词、画幅，不会切换 Provider。未部署
+SadTalker 引擎时，卡片默认选中真实 Provider 并显示部署提示、禁用生成，
+不会静默降级成 Mock。`provider: "mock"` 仅在设置
+`XMEDIA_DIGITAL_HUMAN_ALLOW_MOCK=1` 后可用，FFmpeg 会生成确定性的无声占位视频，
+用于验证完整编辑闭环；它**不提供真实口型同步，也不是真实数字人**。
+
+SadTalker 离线部署（默认 Provider，单张照片 → 语音 + 唇形 + 头部动作）：
+
+```bash
+bash tools/dh_setup.sh            # 一键部署: 引擎 + 权重 + 音色 + 独立环境（幂等可重跑）
+python3 tools/hf_studio.py out.html --serve --spec spec.json --port 8120
+python3 tools/dh_e2e.py           # 可选: 生成一条真实样片验证全链路
+```
+
+环境变量：`XMEDIA_SADTALKER_HOME`（引擎目录，默认
+`~/.xmedia/engines/SadTalker`）、`XMEDIA_SADTALKER_PYTHON`（引擎解释器，默认
+`~/.xmedia/engines/sadtalker-venv/bin/python`）、`XMEDIA_PIPER_BIN`、
+`XMEDIA_PIPER_VOICES_DIR`（Piper 音色目录，默认 `~/.xmedia/engines/piper-voices`，
+放入 `*.onnx` + `.onnx.json` 即出现在音色列表）。SadTalker 推理在本地完成，
+不依赖任何在线服务；默认 256 渲染配合 GFPGAN 面部增强，Model 选
+`sadtalker-512` 可切 512 渲染。人物肖像与音色权利仍需分别获得授权，
+商用发布前须确认 SadTalker/权重许可与平台规范。
+
+数字人 spec 复用场景视频字段，只额外保存重生成元数据：
+
+```json
+{
+  "type": "html",
+  "duration": 6,
+  "video": "assets/digital-human/<cache-key>.mp4",
+  "digital_human": {
+    "provider": "sadtalker",
+    "avatar_id": "local-<hash>",
+    "script": "你好，这是数字人片段。",
+    "voice": "zh_CN-huayan-medium",
+    "shape": "9:16",
+    "model": "sadtalker-256",
+    "job_id": 0,
+    "output": "assets/digital-human/<cache-key>.mp4"
+  }
+}
+```
+
+生成结果按规范化参数哈希缓存在 `assets/digital-human/`；相同人物、台词、
+音色、画幅和模型重复生成会命中缓存。HTTP 接口：
+`GET /api/digital-human/catalog`、`GET /api/digital-human/avatar/<id>`、
+`POST /api/digital-human/upload`、`POST /api/digital-human/jobs`、
+`GET /api/digital-human/jobs/<id>`、`POST /api/digital-human/jobs/insert`。
+Agent 的 `digital_human` 动作使用同一任务 API，不另建渲染管线。
+
+回归：`python3 tests/unit/hf_digital_human_smoke.py`（后端/缓存/spec/预览）、
+`cd tools/web && npm run e2e:digital-human`（真实浏览器生成、定位播放、
+Inspector 与统一导出）。
+
 ### Ask AI 与 Agent 规则引擎
 
 Studio 右下角 `Ask AI`（Ctrl/⌘ + K）打开聊天面板，发一句话 →
 `POST /api/agent` → 服务端 `tools/hf_agent.py` → 写回 spec → 重组 →
 `refresh()` 让预览、时间轴、属性面板同步更新。快捷按钮覆盖片尾卡、竖屏、
-字幕开关、旁白、ASR、导入素材、导出。
+字幕开关、旁白、ASR、导入素材、AI 数字人、导出。
 
 **两种后端**（面板顶栏 `→ agent` / `→ 规则引擎` 切换）：
 
@@ -766,7 +847,7 @@ html_bake 按扩展名定封装）× 帧率（24/30/60）；后台子进程渲�
    `{"reply","spec"}` JSON。**密钥只在服务端**，不下发浏览器。
 
 `hf_agent.validate_spec()` 是所有外部 spec 的硬门：结构、schema 版本、
-场景类型（7 类 + 自定义模板名）、时长范围、禁止远程/脚本 URL、规模上限。
+场景类型（9 类 + 自定义模板名）、时长范围、禁止远程/脚本 URL、规模上限。
 校验不过直接拒绝写回——延续「agent 不手写 HTML、按 schema 填 spec JSON」
 的约定。`/api/state` 的 `agent.llm` 会在面板上显示当前是「本地规则引擎」
 还是「LLM + 本地规则」。
@@ -806,8 +887,13 @@ stdout 严格只输出 JSON-RPC 行，日志走 stderr。
 | POST | `/api/asr` | `{path, provider?, srt?, apply?}` → 字幕段；`apply` 直接写入 spec |
 | POST | `/api/import` | `{dir, asr?, captions?, endcard?, format?}` → 生成 spec 并重组 |
 | POST | `/api/import/undo` | 回滚到上一次导入前的 spec 快照 |
+| POST | `/api/assets/gc` | `{include_exports?}` 把不再被 spec 引用的生成资源（`voice/`、旧导出）移到项目 `.trash/`；删场景后自动触发（`include_exports` 仅清空时间轴时为真），撤销时回滚对应批次 |
 | GET | `/api/thumbs?path=&n=&w=&h=&s=&d=` | 片段缩略图：按 `s`/`d` 给定的源内窗口均匀抽帧（切割后各段各取各的区间），按窗口哈希缓存 |
 | POST | `/api/agent` | `{message}` → 规则/LLM → spec 变更或管线动作 → 自动重组 |
+| GET | `/api/digital-human/catalog` | 数字人 Provider、人物、音色、画幅与模型目录 |
+| GET | `/api/digital-human/avatar/<id>` · POST `/api/digital-human/upload` | 读取人物图 / 上传人物图 |
+| POST | `/api/digital-human/jobs` · GET `/api/digital-human/jobs/<id>` | 启动异步生成 / 查询进度、产物与时间轴插入状态 |
+| POST | `/api/digital-human/jobs/insert` | `{id, after_index?}` 将已完成片段插入当前项目（幂等） |
 
 ## 与 brag 的对应
 
