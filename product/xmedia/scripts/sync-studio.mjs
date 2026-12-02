@@ -80,6 +80,10 @@ const FILES = [
   'tools/hf_agent.py',
   'tools/hf_asr.py',
   'tools/hf_compose.py',
+  // digital-human providers (lazily imported by hf_studio.py; stdlib-only).
+  // The one-click deploy script tools/dh_setup.sh is NOT vendored: the module
+  // only names it in an error hint, so the slice degrades to "not deployed".
+  'tools/hf_digital_human.py',
   'tools/hf_import.py',
   'tools/hf_reference.py',
   'tools/hf_storyboard.py',
@@ -101,6 +105,9 @@ const DIRS = [
   // compose's builtin SFX / template fallbacks (root-asset whitelist covers
   // everything under the synced studio root)
   'assets/sfx',
+  // Lottie player compose inlines into generated contract pages (raises when
+  // missing) — vendor the bundle incl. its LICENSE file.
+  'assets/hyperframes',
   'templates',
   // compose 的内置设计预设（spec.design 段预设库,_design_presets() 按目录
   // 存在性优雅降级——vendored 后功能完整）

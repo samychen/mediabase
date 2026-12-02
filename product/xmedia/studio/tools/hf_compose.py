@@ -33,24 +33,32 @@ import re
 import sys
 import argparse
 import hashlib
+import math
+from html.parser import HTMLParser
 
 _spec_dir = '.'
 _gsap_src = ''
+_lottie_src = ''
 
 # 入场动画预设 → GSAP fromTo 片段（duration 秒由调用方传入）。
 ANIMATIONS = {
-    "fade_in":      ("{opacity: 0}", "{opacity: 1}"),
-    "fade_in_up":   ("{opacity: 0, y: 60}", "{opacity: 1, y: 0}"),
-    "fade_in_down": ("{opacity: 0, y: -60}", "{opacity: 1, y: 0}"),
+    "fade_in":       ("{opacity: 0}", "{opacity: 1}"),
+    "fade_in_up":    ("{opacity: 0, y: 60}", "{opacity: 1, y: 0}"),
+    "fade_in_down":  ("{opacity: 0, y: -60}", "{opacity: 1, y: 0}"),
     "slide_in_left":  ("{opacity: 0, x: -200}", "{opacity: 1, x: 0}"),
     "slide_in_right": ("{opacity: 0, x: 200}", "{opacity: 1, x: 0}"),
-    "scale_in":     ("{opacity: 0, scale: 0.8}", "{opacity: 1, scale: 1}"),
+    "scale_in":      ("{opacity: 0, scale: 0.8}", "{opacity: 1, scale: 1}"),
+    "zoom_in":       ("{opacity: 0, scale: 1.15}", "{opacity: 1, scale: 1}"),
+    "zoom_out":      ("{opacity: 0, scale: 0.9}", "{opacity: 1, scale: 1}"),
+    "pop_in":        ("{opacity: 0, scale: 0.65, y: 24}", "{opacity: 1, scale: 1, y: 0}"),
+    "blur_in":       ('{opacity: 0, filter: "blur(10px)"}', '{opacity: 1, filter: "blur(0px)"}'),
+    "clip_reveal":   ('{clipPath: "inset(0% 0% 100% 0%)"}', '{clipPath: "inset(0% 0% 0% 0%)"}'),
 }
 
 DEFAULT_ANIMATION = "fade_in"
 SUPPORTED_SCHEMA = "1.0"  # spec schema_version；不匹配 → 拒绝并提示
 SUPPORTED_TYPES = ("title", "text", "outro",
-                   "quote", "list", "stats", "comparison")
+                   "quote", "list", "stats", "comparison", "html", "lottie")
 
 # 自定义模板协议（对齐参考项目 slots 模式）：templates 目录（spec 目录
 # 优先、内置 templates/ 兜底）下的 <name>.json = {name, description,
@@ -85,6 +93,156 @@ def load_custom_templates(spec_dir):
                 print(f"hf_compose: 模板 {fn} 解析失败跳过：{e}",
                       file=sys.stderr)
     return registry
+
+
+class _DragRootMarker(HTMLParser):
+    def __init__(self, selectors, offsets=None, key_prefix="", offset_map=None,
+                 exclude_classes=()):
+        super().__init__(convert_charrefs=False)
+        self.selectors = selectors
+        self.offsets = offsets or {"offset_x": 0, "offset_y": 0}
+        self.key_prefix = key_prefix
+        self.offset_map = offset_map or {}
+        self.exclude_classes = set(exclude_classes)
+        self.matches = 0
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        classes = set((values.get("class") or "").split())
+        matched = (not classes.intersection(self.exclude_classes) and
+                   any(self._matches(tag, values, classes, sel)
+                       for sel in self.selectors))
+        if matched:
+            self.matches += 1
+            key = (f"{self.key_prefix}-{self.matches}"
+                   if self.key_prefix else "")
+            offset = self.offset_map.get(key, self.offsets)
+            attrs = [(k, v) for k, v in attrs
+                     if k not in ("data-mc-drag-root", "data-mc-drag-id",
+                                  "data-mc-offset-x", "data-mc-offset-y")]
+            attrs.append(("data-mc-drag-root", "true"))
+            if key:
+                attrs.append(("data-mc-drag-id", key))
+            attrs.extend([
+                ("data-mc-offset-x", f'{offset["offset_x"]:g}'),
+                ("data-mc-offset-y", f'{offset["offset_y"]:g}'),
+            ])
+            style = re.sub(r"--mc-drag-[xy]\s*:[^;]*;?", "",
+                           values.get("style") or "").strip()
+            style = (style + ";" if style else "") + (
+                f'--mc-drag-x:{offset["offset_x"]:g}px;'
+                f'--mc-drag-y:{offset["offset_y"]:g}px')
+            attrs = [(k, v) for k, v in attrs if k != "style"]
+            attrs.append(("style", style))
+        self.parts.append(self.get_starttag_text() if not matched else
+                          self._starttag(tag, attrs))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+    def handle_entityref(self, name):
+        self.parts.append(f"&{name};")
+
+    def handle_charref(self, name):
+        self.parts.append(f"&#{name};")
+
+    def handle_comment(self, data):
+        self.parts.append(f"<!--{data}-->")
+
+    def handle_decl(self, decl):
+        self.parts.append(f"<!{decl}>")
+
+    def handle_pi(self, data):
+        self.parts.append(f"<?{data}>")
+
+    @staticmethod
+    def _starttag(tag, attrs):
+        rendered = "".join(f' {k}="{esc(str(v)) if v is not None else ""}"'
+                           for k, v in attrs)
+        return f"<{tag}{rendered}>"
+
+    @staticmethod
+    def _matches(tag, attrs, classes, selector):
+        selector = selector.strip()
+        if not selector or any(c in selector for c in " >+~[]:"):
+            return False
+        ident = re.search(r"#([\w-]+)", selector)
+        if ident and attrs.get("id") != ident.group(1):
+            return False
+        for name in re.findall(r"\.([\w-]+)", selector):
+            if name not in classes:
+                return False
+        leading = re.match(r"^[a-zA-Z][\w-]*", selector)
+        return not leading or leading.group(0).lower() == tag
+
+
+def _mark_drag_roots(html, selector, offsets=None, key_prefix="", offset_map=None,
+                     exclude_classes=()):
+    selectors = [s.strip() for s in str(selector or "").split(",") if s.strip()]
+    if not selectors:
+        return html, 0
+    parser = _DragRootMarker(selectors, offsets, key_prefix, offset_map,
+                             exclude_classes)
+    try:
+        parser.feed(html)
+        parser.close()
+    except Exception:
+        return html, 0
+    return "".join(parser.parts) if parser.matches else html, parser.matches
+
+
+def _drag_offsets(scene, idx):
+    offsets = {}
+    for key in ("offset_x", "offset_y"):
+        value = scene.get(key, 0)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"scene[{idx}].{key} 必须是有限数字")
+        offsets[key] = float(value)
+    return offsets
+
+
+def _element_offsets(scene, idx):
+    raw = scene.get("element_offsets", {})
+    if not isinstance(raw, dict):
+        raise ValueError(f"scene[{idx}].element_offsets 必须是对象")
+    out = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key or len(key) > 120:
+            raise ValueError(f"scene[{idx}].element_offsets 键非法")
+        if not isinstance(value, dict):
+            raise ValueError(f"scene[{idx}].element_offsets.{key} 必须是对象")
+        offset = {}
+        for axis in ("x", "y"):
+            number = value.get(axis, 0)
+            if (isinstance(number, bool) or
+                    not isinstance(number, (int, float)) or
+                    not math.isfinite(number)):
+                raise ValueError(
+                    f"scene[{idx}].element_offsets.{key}.{axis} 必须是有限数字")
+            offset["offset_" + axis] = float(number)
+        out[key] = offset
+    return out
+
+
+def _mark_html_drag_roots(inner, offsets, idx, offset_map):
+    excluded = {"scene-html-root", "scene", "wrap", "background", "bg",
+                "glow", "grid", "bg-grid", "grid-lines", "grid-bg"}
+    marked, count = _mark_drag_roots(
+        inner, ".anim,.anim-pop,.anim-left,.anim-right,.anim-bar,.anim-draw",
+        offsets, f"html-{idx}", offset_map, excluded)
+    if count:
+        return marked, count
+    return _mark_drag_roots(
+        inner, ".content,.stage,.head,.cards,.pipeline,.stats,.header,"
+               ".footer,.foot,.caption,.terminal",
+        offsets, f"html-{idx}", offset_map, excluded)
 
 
 def render_custom_template(defn, scene, idx):
@@ -177,13 +335,21 @@ def _probe_audio_duration(path):
     return None
 
 
+def _resolve_design_dict(spec):
+    """解析 spec.design：支持内联 dict 或 tools/design-presets/*.json 预设名。"""
+    design = spec.get("design") or {}
+    if isinstance(design, str):
+        return _design_presets().get(design) or {}
+    return design if isinstance(design, dict) else {}
+
+
 def _design_css(spec, bg_default):
     """spec.design 段（设计系统）→ (root CSS 变量, 场景类覆盖)。
 
     对齐 HF frame.md 设计系统层（frame-presets 的 YAML 规格）：colors
     带角色、typography ramp（display/h1/stat_figure/body/label）、
-    components（hairline/invert_block）。场景显式 bg/color 仍优先。"""
-    design = spec.get("design") or {}
+    components（hairline/invert_block/kicker_pill）。场景显式 bg/color 仍优先。"""
+    design = _resolve_design_dict(spec)
     if not design:
         return "", ""
     colors = design.get("colors") or {}
@@ -199,6 +365,8 @@ def _design_css(spec, bg_default):
         root_lines.append("    --accent-d: " + colors["accent"])
     if colors.get("line"):
         root_lines.append("    --line-d: " + colors["line"])
+    if colors.get("glow"):
+        root_lines.append("    --glow: " + colors["glow"])
 
     def tvar(name, family, size, unit, weight, lh):
         if not family:
@@ -244,6 +412,16 @@ def _design_css(spec, bg_default):
             "  .scene-heading { border-bottom: "
             + hl.replace("{colors.line}", colors["line"])
             + "; padding-bottom: 12px; }")
+    if colors.get("glow"):
+        scene_ov.append(
+            "  .scene::after { content: \"\"; position: absolute; inset: 0; "
+            "pointer-events: none; background: radial-gradient(circle at 82% 18%, "
+            + colors["glow"] + ", transparent 56%); z-index: 0; }")
+    if comps.get("kicker_pill") and colors.get("accent"):
+        scene_ov.append(
+            "  .scene-kicker { padding: 4px 12px; border-radius: 999px; "
+            "border: 1px solid " + colors["accent"] + "; color: " + colors["accent"]
+            + "; background: rgba(255,255,255,0.04); }")
     root_css = "\n".join(root_lines)
     scene_css = "\n".join(scene_ov)
     return root_css, scene_css
@@ -282,6 +460,79 @@ def esc(s):
     """HTML 转义（防注入——spec 是 agent 生成的，不完全信任）。"""
     return (s.replace("&", "&amp;").replace("<", "&lt;")
              .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+_SCRIPT_TAG_RE = re.compile(r"<\s*script\b[^>]*>[\s\S]*?<\s*/\s*script\s*>", re.I)
+_EVENT_ATTR_RE = re.compile(r"""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
+_JS_URI_RE = re.compile(r"""(href|src|xlink:href)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')""", re.I)
+
+
+def _sanitize_scene_html(raw):
+    """清理自由 HTML 场景中的脚本/事件处理器，保留全部排版、SVG 与内联样式能力。"""
+    if isinstance(raw, (list, tuple)):
+        raw = "\n".join(str(x) for x in raw)
+    s = str(raw or "")
+    s = _SCRIPT_TAG_RE.sub("", s)
+    s = _EVENT_ATTR_RE.sub("", s)
+    s = _JS_URI_RE.sub(r'\1="#"', s)
+    return s
+
+
+def _scope_scene_css(css, scope_id):
+    """将场景级 CSS 隔离到 #<scope_id>，保留 @keyframes / @font-face 等顶层规则。"""
+    if isinstance(css, (list, tuple)):
+        css = "\n".join(str(x) for x in css)
+    raw = re.sub(r"expression\s*\([^)]*\)", "", str(css or ""), flags=re.I)
+    raw = re.sub(r"@import\b[^;]*;", "", raw, flags=re.I)
+    out = []
+    i = 0
+    n = len(raw)
+    prefix = f"#{scope_id}"
+    while i < n:
+        while i < n and raw[i] in " \t\r\n":
+            i += 1
+        if i >= n:
+            break
+        if raw.startswith("/*", i):
+            end = raw.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        brace = raw.find("{", i)
+        if brace < 0:
+            break
+        header = raw[i:brace].strip()
+        depth = 1
+        j = brace + 1
+        while j < n and depth > 0:
+            if raw[j] == "{":
+                depth += 1
+            elif raw[j] == "}":
+                depth -= 1
+            j += 1
+        block = raw[brace + 1:j - 1] if depth == 0 else raw[brace + 1:]
+        i = j
+        if header.startswith("@"):
+            low = header.lower()
+            if low.startswith("@media") or low.startswith("@supports"):
+                out.append(f"{header} {{\n{_scope_scene_css(block, scope_id)}\n}}")
+            else:
+                out.append(f"{header} {{{block}}}")
+            continue
+        scoped_sels = []
+        for sel in header.split(","):
+            s = sel.strip()
+            if not s:
+                continue
+            s_norm = re.sub(r"^#scene-\d+\b", prefix, s)
+            if s in ("body", "html", ":root", "*"):
+                scoped_sels.append(prefix)
+            elif s_norm.startswith(prefix):
+                scoped_sels.append(s_norm)
+            else:
+                scoped_sels.append(f"{prefix} {s}")
+        if scoped_sels:
+            out.append(f"{', '.join(scoped_sels)} {{{block}}}")
+    return "\n".join(out)
 
 
 def tts_text(scene):
@@ -359,20 +610,25 @@ def render_caption_html(caption, segments, idx):
 
 
 def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
-                   css_out=None, caption_segments=None):
+                   css_out=None, caption_segments=None, duration=None):
     """单场景 → clip div HTML 片段。自定义模板类型（registry 命中）
     走 {{slot}} 渲染路径，其 css 经 css_out 回传进 style 块。"""
     typ = scene.get("type", "text")
+    dur = _fit_scene_duration(scene, 3.0) if duration is None else duration
+    offsets = _drag_offsets(scene, idx) if typ != "lottie" else {"offset_x": 0, "offset_y": 0}
+    element_offsets = _element_offsets(scene, idx) if typ == "html" else {}
     if registry and typ in registry:
-        dur = _fit_scene_duration(scene, 3.0)
         inner, css = render_custom_template(registry[typ], scene, idx)
+        inner, drag_count = _mark_drag_roots(
+            inner, registry[typ].get("drag_selector"), offsets)
+        drag_attrs = (f' data-mc-draggable="true"' if drag_count else "")
         if css and css_out is not None:
             css_out.append(css)
         caption_html = render_caption_html(
             caption, _norm_caption_segments(caption_segments, dur), idx)
         html = f'''  <div id="scene-{idx}" class="clip scene scene-custom"
        data-start="{start_sec}" data-duration="{dur}" data-track-index="{idx}"
-       data-bg="transparent">
+       data-bg="transparent"{drag_attrs}>
 {inner}{caption_html}  </div>
 '''
         return html, dur
@@ -381,7 +637,6 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
                          f" + 自定义模板目录）")
     text = esc(scene.get("text", ""))
     subtitle = esc(scene.get("subtitle", ""))
-    dur = _fit_scene_duration(scene, 3.0)
     bg = esc(scene.get("bg", "#000000"))
     color = esc(scene.get("text_color", "#ffffff"))
     content = scene.get("content", [])
@@ -392,14 +647,16 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
     # 发丝线分隔、编号等宽小标、outro 反转强调拍（ink 实块擦入反白）。
     # 两色纪律：强调只用反转/放大/密度，不引入第三色。
     HAIRLINE = '<i class="hairline"></i>'
+    kicker = esc(scene.get("kicker", ""))
+    KICKER = (f'<span class="scene-kicker">{kicker}</span>' if kicker else "")
     if typ == "title":
-        inner = (f'<div class="scene-stack">{HAIRLINE}'
+        inner = (f'<div class="scene-stack">{KICKER}{HAIRLINE}'
                  f'<h1 class="scene-title">{text}</h1>')
         if subtitle:
             inner += f'<p class="scene-subtitle">{subtitle}</p>'
         inner += '</div>'
     elif typ == "text":
-        inner = f'<div class="scene-stack">{HAIRLINE}'
+        inner = f'<div class="scene-stack">{KICKER}{HAIRLINE}'
         inner += f'<p class="scene-body">{text}</p>'
         for c in content:
             cc = esc(c.get("text", ""))
@@ -408,7 +665,7 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
     elif typ == "quote":
         quote = esc(scene.get("quote", text))
         author = esc(scene.get("author", ""))
-        inner = (f'<div class="scene-stack">{HAIRLINE}'
+        inner = (f'<div class="scene-stack">{KICKER}{HAIRLINE}'
                  f'<p class="scene-quote"><span class="qmark">&ldquo;</span>'
                  f'{quote}&rdquo;</p>')
         if author:
@@ -416,7 +673,7 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
         inner += '</div>'
     elif typ == "list":
         items = content if content else [{"text": t} for t in scene.get("items", [])]
-        inner = (f'<div class="scene-stack">{HAIRLINE}'
+        inner = (f'<div class="scene-stack">{KICKER}{HAIRLINE}'
                  f'<h2 class="scene-heading">{text}</h2>')
         inner += '<ul class="scene-list">'
         for j, c in enumerate(items):
@@ -427,7 +684,7 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
     elif typ == "stats":
         stat_value = esc(scene.get("value", ""))
         stat_desc = esc(scene.get("description", ""))
-        inner = (f'<div class="scene-stack">{HAIRLINE}'
+        inner = (f'<div class="scene-stack">{KICKER}{HAIRLINE}'
                  f'<div class="scene-stat-value">{stat_value}</div>')
         if stat_desc:
             inner += f'<p class="scene-stat-desc">{stat_desc}</p>'
@@ -437,7 +694,7 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
         right_col = esc(scene.get("right", ""))
         left_items = scene.get("left_items", [])
         right_items = scene.get("right_items", [])
-        inner = (f'<div class="scene-stack">{HAIRLINE}'
+        inner = (f'<div class="scene-stack">{KICKER}{HAIRLINE}'
                  f'<h2 class="scene-heading">{text}</h2>')
         inner += '<div class="scene-comparison">'
         inner += f'<div class="comp-col"><h3>{left_col}</h3><ul>'
@@ -448,9 +705,73 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
         for c in right_items:
             inner += f'<li>{esc(c)}</li>'
         inner += '</ul></div></div></div>'
-    else:  # outro：反转强调拍——ink 实块擦入后文字反白（GSAP 编排）
-        inner = (f'<i class="invert-block"></i>'
-                 f'<h1 class="scene-title scene-inv">{text}</h1>')
+    elif typ == "lottie":
+        lsrc = scene.get("src")
+        if not isinstance(lsrc, str) or not lsrc.strip():
+            raise ValueError(
+                f"scene[{idx}] lottie.src 必须是非空本地路径")
+        lsrc = lsrc.strip()
+        ldata = _load_lottie_data(lsrc, idx)
+        try:
+            speed = float(scene.get("speed", 1.0))
+        except (TypeError, ValueError):
+            raise ValueError(f"scene[{idx}] lottie.speed 必须是数字")
+        if not 0.1 <= speed <= 4:
+            raise ValueError(f"scene[{idx}] lottie.speed 超出 0.1~4")
+        loop = scene.get("loop", True)
+        if isinstance(loop, str):
+            loop = loop.lower() not in ("false", "0", "no", "off", "")
+        loop = bool(loop)
+        position = {}
+        for key in ("x", "y"):
+            value = scene.get(key, 0.5)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"scene[{idx}] lottie.{key} 必须是数字")
+            if not 0 <= value <= 1:
+                raise ValueError(f"scene[{idx}] lottie.{key} 超出 0~1")
+            position[key] = float(value)
+        inner = (
+            f'<div class="scene-lottie-host" data-mc-id="lottie-{idx}"'
+            f' data-lottie-src="{esc(lsrc)}" data-start="{start_sec}"'
+            f' data-duration="{dur}" data-playback-rate="{speed}"'
+            f' data-lottie-loop="{"true" if loop else "false"}"'
+            f' data-lottie-x="{position["x"]:g}"'
+            f' data-lottie-y="{position["y"]:g}"'
+            f' style="--lottie-x:{position["x"] * 100:g}%;'
+            f'--lottie-y:{position["y"] * 100:g}%">'
+            f'<script type="application/json" id="lottie-data-{idx}">'
+            f'{ldata}</script></div>')
+    else:  # html 或 outro
+        if typ == "html":
+            raw_html = _sanitize_scene_html(scene.get("html") or "")
+            raw_css = scene.get("css") or ""
+            base_css = (
+                f"#scene-{idx} {{ background: {bg}; color: {color}; }}\n"
+                f"#scene-{idx} .scene-html-root {{ width: 100%; height: 100%; position: relative; z-index: 2; overflow: hidden; box-sizing: border-box; }}"
+            )
+            scoped_css = _scope_scene_css(raw_css, f"scene-{idx}") if raw_css else ""
+            if css_out is not None:
+                css_out.append(base_css + ("\n" + scoped_css if scoped_css else ""))
+            inner = f'<div class="scene-html-root">{raw_html}</div>'
+        else:  # outro：反转强调拍——ink 实块擦入后文字反白（GSAP 编排）
+            inner = (f'<i class="invert-block"></i>'
+                     f'<h1 class="scene-title scene-inv">{text}</h1>')
+
+    drag_attrs = ""
+    if typ != "lottie":
+        if typ == "html":
+            inner, drag_count = _mark_html_drag_roots(
+                inner, offsets, idx, element_offsets)
+        else:
+            drag_selector = {
+                "title": ".scene-stack", "text": ".scene-stack",
+                "quote": ".scene-stack", "list": ".scene-stack",
+                "stats": ".scene-stack", "comparison": ".scene-stack",
+                "outro": ".scene-inv",
+            }.get(typ, "")
+            inner, drag_count = _mark_drag_roots(inner, drag_selector, offsets)
+        if drag_count:
+            drag_attrs = ' data-mc-draggable="true"'
 
     # 视频背景元素（场景级 video 字段）：铺满场景层，文本浮在其上；
     # data-start/duration 供烘焙侧逐帧对位（video.currentTime 同步）与
@@ -495,9 +816,11 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
         image_tag = (f'  <img class="scene-image scene-image-{imode}"'
                      f' src="{isrc}" alt="">\n')
 
-    html = f'''  <div id="{scene_id}" class="clip scene scene-{typ}"
+    scene_style = (f' style="--lottie-bg:{bg}"' if typ == "lottie" else
+                   f' style="--mc-drag-x:{offsets["offset_x"]:g}px;--mc-drag-y:{offsets["offset_y"]:g}px"')
+    html = f'''  <div id="{scene_id}" class="clip scene scene-{typ}"{scene_style}
        data-start="{start_sec}" data-duration="{dur}" data-track-index="{idx}"
-       data-bg="{bg}">
+       data-bg="{bg}"{drag_attrs}>
 {image_tag}{video_tag}{inner}
 {caption_html}  </div>
 '''
@@ -546,6 +869,37 @@ def _element_anim_js(idx, typ, base):
             f'  tl.fromTo("{t} {sel}", {{y: 26, opacity: 0}}, '
             f'{{y: 0, opacity: 1, duration: 0.4, ease: "power2.out"}}, '
             f'{round(base + 0.5 + j * 0.14, 3)});')
+    if typ == "html":
+        L.append(
+            f'  if (document.querySelector("{t} .anim")) {{ '
+            f'tl.fromTo("{t} .anim", {{y: 28, opacity: 0}}, '
+            f'{{y: 0, opacity: 1, duration: 0.45, stagger: 0.11, ease: "power2.out"}}, '
+            f'{round(base + 0.15, 3)}); }}')
+        L.append(
+            f'  if (document.querySelector("{t} .anim-pop")) {{ '
+            f'tl.fromTo("{t} .anim-pop", {{scale: 0.72, opacity: 0}}, '
+            f'{{scale: 1, opacity: 1, duration: 0.48, stagger: 0.1, ease: "back.out(1.6)"}}, '
+            f'{round(base + 0.18, 3)}); }}')
+        L.append(
+            f'  if (document.querySelector("{t} .anim-left")) {{ '
+            f'tl.fromTo("{t} .anim-left", {{x: -48, opacity: 0}}, '
+            f'{{x: 0, opacity: 1, duration: 0.45, stagger: 0.1, ease: "power2.out"}}, '
+            f'{round(base + 0.15, 3)}); }}')
+        L.append(
+            f'  if (document.querySelector("{t} .anim-right")) {{ '
+            f'tl.fromTo("{t} .anim-right", {{x: 48, opacity: 0}}, '
+            f'{{x: 0, opacity: 1, duration: 0.45, stagger: 0.1, ease: "power2.out"}}, '
+            f'{round(base + 0.15, 3)}); }}')
+        L.append(
+            f'  if (document.querySelector("{t} .anim-bar")) {{ '
+            f'tl.fromTo("{t} .anim-bar", {{scaleX: 0, transformOrigin: "left center"}}, '
+            f'{{scaleX: 1, duration: 0.55, stagger: 0.12, ease: "power2.out"}}, '
+            f'{round(base + 0.22, 3)}); }}')
+        L.append(
+            f'  if (document.querySelector("{t} .anim-draw")) {{ '
+            f'tl.fromTo("{t} .anim-draw", {{strokeDasharray: 1000, strokeDashoffset: 1000}}, '
+            f'{{strokeDashoffset: 0, duration: 0.85, stagger: 0.15, ease: "power2.inOut"}}, '
+            f'{round(base + 0.2, 3)}); }}')
     return L
 
 
@@ -570,8 +924,61 @@ def _render_template_timeline(defn, scene):
     return SLOT_RE.sub(sub, frag)
 
 
+def _keyframes_js(scene, idx, start, enter):
+    """场景自定义关键帧 → GSAP object-form keyframes 语句（HF 同形）。
+
+    数据契约与 HyperFrames `GsapPercentageKeyframe` 一致：
+    `{percentage, properties, ease?}`，`keyframe_ease` = easeEach。
+    缺省/非法时返回 None，调用方照旧走 animation 预设——旧 spec 零影响。
+    """
+    raw = scene.get("keyframes")
+    if not isinstance(raw, list) or len(raw) < 2:
+        return None
+    steps = []
+    for kf in raw:
+        if not isinstance(kf, dict):
+            return None
+        try:
+            pct = float(kf.get("percentage"))
+        except (TypeError, ValueError):
+            return None
+        props = kf.get("properties")
+        if not isinstance(props, dict) or not props:
+            return None
+        if not 0.0 <= pct <= 100.0:
+            return None
+        for k, v in props.items():
+            if not isinstance(k, str) or not k.replace("_", "").isalnum():
+                return None
+            if not isinstance(v, (int, float, str)):
+                return None
+        steps.append((pct, kf, props))
+    steps.sort(key=lambda item: item[0])
+    # 首帧必须是 0%（GSAP 从元素当前状态补到首个 keyframe；没有 0% 会让
+    # 入场起点不受控、逐帧 seek 仍确定但视觉不是作者写的起点）。
+    if abs(steps[0][0]) > 1e-6:
+        return None
+    entries = []
+    for pct, kf, props in steps:
+        pct_s = str(int(pct)) if float(pct).is_integer() else str(round(pct, 3))
+        kv = ", ".join(
+            f"{k}: {json.dumps(v, ensure_ascii=False)}"
+            for k, v in props.items())
+        if kf.get("ease"):
+            kv += f', ease: {json.dumps(str(kf["ease"]), ensure_ascii=False)}'
+        entries.append(f'      "{pct_s}%": {{{kv}}}')
+    ease_each = scene.get("keyframe_ease")
+    opts = [f"    duration: {enter}"]
+    if isinstance(ease_each, str) and ease_each:
+        opts.append(f"    easeEach: {json.dumps(ease_each, ensure_ascii=False)}")
+    return (
+        f'  tl.to("#scene-{idx}", {{\n'
+        f'    keyframes: {{\n' + ",\n".join(entries) + f'\n    }},\n'
+        + ",\n".join(opts) + f'\n  }}, {start});')
+
+
 def gen_timeline_js(scenes, starts, durs, trans, trans_durs,
-                    caption_segments=None, registry=None):
+                    caption_segments=None, registry=None, transition_from=None):
     """GSAP 时间线：每场景入场动画（duration 进 toVars，4 参数正确形）。
     游标与 clip 窗口同源（starts/durs 由 compose 的场景计划传入，含
     转场重叠）。转场类型 → 前一场景的出场动画（fade/slide/wipe）。
@@ -592,18 +999,39 @@ def gen_timeline_js(scenes, starts, durs, trans, trans_durs,
             anim = DEFAULT_ANIMATION
         # 入场时长：转场场景钳到重叠窗宽（交叉期内完成过渡），其余 0.6s
         enter = 0.6
-        has_trans = idx > 0 and trans[idx] != "none" and trans_dur > 0
+        prev_override = (transition_from[idx]
+                         if isinstance(transition_from, (list, tuple)) and
+                         idx < len(transition_from) else None)
+        has_trans = ((idx > 0 or
+                      (isinstance(prev_override, int) and prev_override >= 0)) and
+                     trans[idx] != "none" and trans_dur > 0)
         if has_trans:
-            enter = max(0.3, min(0.6, trans_dur))
+            enter = (max(0.01, min(0.6, trans_dur))
+                     if isinstance(prev_override, int) and prev_override >= 0
+                     else max(0.3, min(0.6, trans_dur)))
+        # 显式定位的同轨重叠 fade：入场端必须线性。顺序场景的
+        # power2.out 在重叠 60% 时已到 ~0.94，原生视频层按 alpha 叠加会
+        # 把前段几乎完全盖住（蓝红交叉窗变纯红）。出场端保留 power1.in，
+        # 中段仍有足够前段像素透出，重叠末端仍精确切到后段。
+        positioned_overlap = (
+            has_trans and trans[idx] == "fade" and
+            scene.get("start") is not None)
+        enter_ease = "none" if positioned_overlap else "power2.out"
+        exit_ease = "power1.in"
         # 转场优先于 animation:"none"：进入侧若瞬间满不透明，前一场景的
         # 出场动画全被盖住，等于又变回硬切。声明了转场就回落默认淡入
         # （wipe 走下面的 clip-path 分支，不在此列）。
         if anim == "none" and has_trans and trans[idx] != "wipe":
             anim = DEFAULT_ANIMATION
         target = f"#scene-{idx}"
-        if anim == "none":
+        # 自定义关键帧优先于 animation/wipe 预设——作者显式给了逐帧
+        # 数据就照它渲染；缺省时下面所有分支逐字节保持原样。
+        kf_line = _keyframes_js(scene, idx, starts[idx], enter)
+        if kf_line:
+            lines.append(kf_line)
+        elif anim == "none" and not (has_trans and trans[idx] == "wipe"):
             pass  # 硬切进入：由 data-start 的可见性切换承担
-        elif idx > 0 and trans[idx] == "wipe":
+        elif has_trans and trans[idx] == "wipe":
             # wipe = 进入侧 clip-path 揭示（不淡入）：新场景从左向右盖在
             # 旧场景上，旧场景保持原样直到窗尾——真正的擦除语义。
             lines.append(
@@ -614,7 +1042,7 @@ def gen_timeline_js(scenes, starts, durs, trans, trans_durs,
             continue
         else:
             from_v, to_v = ANIMATIONS[anim]
-            to_v = to_v[:-1] + f', duration: {enter}, ease: "power2.out"}}'
+            to_v = to_v[:-1] + f', duration: {enter}, ease: "{enter_ease}"}}'
             lines.append(
                 f'  tl.fromTo("{target}", {from_v}, {to_v}, {starts[idx]});')
         # 元素接力编排（发丝线/主文/stagger/反转拍）：入场大半完成后
@@ -634,12 +1062,13 @@ def gen_timeline_js(scenes, starts, durs, trans, trans_durs,
                             .replace("{start}", str(starts[idx]))
                             .replace("{dur}", str(round(durs[idx], 3))))
                 lines.append(f"  /* tl[{typ}] */\n" + frag)
-        # 转场交叉：该场景入场的同时，前一场景按类型出场。prev 取上一个
-        # 非显式定位场景——多轨叠加层（scene.start 显式）不吃主轨交叉
-        # 动画（它有自己的独立淡入），否则会被主轨场景的入场误淡出。
+        # 转场交叉：进入场景入场的同时，同轨前一场景按类型出场。顺序主轨
+        # 回退到 idx-1；显式定位场景使用 compose 预先按时间排序得到的 predecessor。
         if has_trans:
-            prev_idx = idx - 1
-            while prev_idx > 0 and scenes[prev_idx].get("start") is not None:
+            prev_idx = (prev_override if isinstance(prev_override, int) and
+                        prev_override >= 0 else idx - 1)
+            while prev_idx > 0 and scenes[prev_idx].get("start") is not None and (
+                    not isinstance(prev_override, int) or prev_override < 0):
                 prev_idx -= 1
             prev = f"#scene-{prev_idx}"
             ov = min(trans_dur, durs[prev_idx])
@@ -651,10 +1080,18 @@ def gen_timeline_js(scenes, starts, durs, trans, trans_durs,
                 lines.append(
                     f'  tl.to("{prev}", {{x: 120, opacity: 0, duration: {ov}, '
                     f'ease: "power1.in"}}, {starts[idx]});')
+            elif trans[idx] == "zoom":
+                lines.append(
+                    f'  tl.to("{prev}", {{scale: 1.08, opacity: 0, duration: {ov}, '
+                    f'ease: "power1.in"}}, {starts[idx]});')
+            elif trans[idx] == "blur":
+                lines.append(
+                    f'  tl.to("{prev}", {{filter: "blur(8px)", opacity: 0, '
+                    f'duration: {ov}, ease: "power1.in"}}, {starts[idx]});')
             else:  # fade
                 lines.append(
                     f'  tl.to("{prev}", {{opacity: 0, duration: {ov}, '
-                    f'ease: "power1.in"}}, {starts[idx]});')
+                    f'ease: "{exit_ease}"}}, {starts[idx]});')
     # 分段字幕：每个 caption div 在自己的 [start, end) 窗口内 opacity=1。
     # 用 1ms 的 fromTo/to 而不是 CSS 动画——烘焙侧逐帧 seek 到任意 t，
     # GSAP 都会把这两条 tween 的状态正确还原。
@@ -707,6 +1144,34 @@ def _load_gsap():
     return src
 
 
+def _load_lottie_player():
+    """内联 lottie-web 轻量播放器，保证契约页离线可预览。"""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "assets", "hyperframes", "lottie_light.min.js")
+    if not os.path.isfile(path):
+        raise ValueError("缺少 Lottie 播放器 assets/hyperframes/lottie_light.min.js")
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read().replace("</script", "<\\/script")
+
+
+def _load_lottie_data(src, idx):
+    """读取本地 Lottie JSON 并内嵌，避开 file:// 预览的 fetch 限制。"""
+    if src.lower().startswith(("http://", "https://", "javascript:", "data:")):
+        raise ValueError(f"scene[{idx}] lottie.src 只允许本地文件路径")
+    full = src[7:] if src.startswith("file://") else src
+    if not os.path.isabs(full):
+        full = os.path.join(_spec_dir, full)
+    try:
+        with open(full, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        raise ValueError(f"scene[{idx}] lottie.src 无法读取：{src}（{e}）")
+    if not isinstance(data, dict) or not isinstance(data.get("layers"), list):
+        raise ValueError(f"scene[{idx}] lottie.src 不是有效 Lottie JSON：{src}")
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace(
+        "</", "<\\/")
+
+
 def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
     ver = str(spec.get("schema_version", SUPPORTED_SCHEMA))
     if ver != SUPPORTED_SCHEMA:
@@ -719,7 +1184,7 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
     # 直接调用 compose()（测试、Studio 之外的嵌入方）时 CLI 的 main 没跑过，
     # _gsap_src 还是空串——页面里就只剩 `const tl = gsap.timeline()`，一执行
     # 就抛 ReferenceError，所有入场/转场静默消失。首次使用时补加载。
-    global _gsap_src
+    global _gsap_src, _lottie_src
     if not _gsap_src:
         _gsap_src = _load_gsap()
     comp = spec.get("composition", {})
@@ -732,9 +1197,11 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
         height = int(comp.get("height", 1080))
     fps = int(comp.get("fps", 30))
     bg = esc(spec.get("background", "#000000"))
-    scenes = spec.get("scenes", [])
-    if not scenes:
-        raise ValueError("spec.scenes 不能为空")
+    scenes = spec.get("scenes") or []
+    has_lottie = any(isinstance(sc, dict) and sc.get("type") == "lottie"
+                     for sc in scenes)
+    if has_lottie and not _lottie_src:
+        _lottie_src = _load_lottie_player()
 
     # 场景计划（含转场重叠）：全局 transitions 段为默认，场景级
     # transition 字段覆盖；重叠窗内下一场景提前进入、上一场景按类型
@@ -750,45 +1217,80 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
                                          86400.0)
     cap_by_scene = {}
     trans_default = str(trans_cfg.get("type", "fade") or "none")
+    # 全局 transitions.type 是显式配置；定位重叠只在缺省时关闭自动 fade。
+    positioned_default = str(trans_cfg.get("type", "none") or "none")
+
+    def transition_for(scene):
+        default = trans_default if scene.get("start") is None else positioned_default
+        ttype = str(scene.get("transition") or default or "none")
+        if ttype not in ("fade", "slide-left", "slide-right", "wipe", "zoom", "blur", "none"):
+            ttype = "none"
+        sdur = trans_dur
+        if sdur <= 0 and scene.get("transition") and ttype != "none":
+            sdur = 0.5
+        return ttype, sdur
+
     scene_html_parts = []
     scene_starts = []
     starts = []
     durs = []
     trans = []
     trans_durs = []
-    cursor = 0.0
+    transition_from = []
+    scene_windows = []
+    planned_durations = []
+    planned_starts = []
+    timeline_groups = {}
+    track_cursors = {}
+    for idx, scene in enumerate(scenes):
+        ttype, sdur = transition_for(scene)
+        explicit = scene.get("start")
+        dur = _fit_scene_duration(scene, 3.0)
+        try:
+            track = float(scene.get("track") or 0)
+        except (TypeError, ValueError):
+            track = 0
+        group = timeline_groups.setdefault(track, [])
+        cursor = track_cursors.get(track, 0.0)
+        if explicit is not None:
+            pos_start = float(explicit)
+            track_cursors[track] = max(cursor, pos_start + dur)
+        else:
+            pos_start = cursor - sdur if group and ttype != "none" else cursor
+            track_cursors[track] = pos_start + dur
+        group.append((pos_start, idx, pos_start + dur))
+        scene_windows.append((ttype, sdur))
+        planned_durations.append(dur)
+        planned_starts.append(pos_start)
+    predecessors = {}
+    for group in timeline_groups.values():
+        group.sort(key=lambda item: (item[0], item[1]))
+        for pos, item in enumerate(group):
+            for prev_item in reversed(group[:pos]):
+                if prev_item[2] > item[0] + 0.001:
+                    predecessors[item[1]] = (
+                        prev_item[1], prev_item[2] - item[0])
+                    break
     registry = load_custom_templates(_spec_dir)
     tpl_css = []
     for idx, scene in enumerate(scenes):
-        ttype = (str(scene.get("transition") or trans_default) or "none")
-        if ttype not in ("fade", "slide-left", "slide-right", "wipe", "none"):
-            ttype = "none"
-        # 场景级转场的窗口：全局 transitions.duration 是默认值，但它为 0
-        # 时场景级 transition 会连窗口都没有——类型有了、重叠窗是 0，
-        # 面板上选了 slide / wipe 却"没反应"就是这条。显式声明转场的场景
-        # 回落到 0.5s；只吃全局默认的场景仍按 0 处理（旧 spec 行为不变）。
-        sdur = trans_dur
-        if sdur <= 0 and scene.get("transition") and ttype != "none":
-            sdur = 0.5
-        # 多轨显式定位（HF 多视频轨语义）：scene.start 存在 = 该场景绝对
-        # 定位（叠加层，可与主轨重叠），不占主轨游标、转场交叉跳过。
-        explicit = scene.get("start")
-        if explicit is not None:
-            pos_start = float(explicit)
-            trans_durs.append(0.0)
-        else:
-            if idx > 0:
-                # 转场归属进入侧：本场景提前 sdur 进入前一场景的尾窗
-                cursor -= (sdur if ttype != "none" else 0.0)
-            pos_start = cursor
-            trans_durs.append(sdur)
+        ttype, sdur = scene_windows[idx]
+        pos_start = planned_starts[idx]
+        prev_idx, overlap = predecessors.get(idx, (-1, 0.0))
+        if ttype == "none":
+            prev_idx, overlap = -1, 0.0
+        trans_durs.append(round(max(0.0, min(sdur,
+                                              planned_durations[prev_idx],
+                                              overlap)), 3)
+                          if prev_idx >= 0 else 0.0)
+        transition_from.append(prev_idx)
         scene_starts.append(pos_start)
         starts.append(pos_start)
         caption = None
         cap_segs = None
         if captions_on:
             local = scene.get("captions")
-            hint = _fit_scene_duration(scene, 3.0)
+            hint = planned_durations[idx]
             if isinstance(local, list) and local:
                 cap_segs = _norm_caption_segments(local, hint)
             elif global_caps:
@@ -800,20 +1302,68 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
                     caption = cap_text
         html, dur = gen_scene_html(scene, pos_start, idx, caption=caption,
                                    registry=registry, css_out=tpl_css,
-                                   caption_segments=cap_segs)
+                                   caption_segments=cap_segs,
+                                   duration=planned_durations[idx])
         if cap_segs:
             cap_by_scene[idx] = cap_segs
         scene_html_parts.append(html)
         durs.append(dur)
         trans.append(ttype)
-        if explicit is None:
-            cursor = pos_start + dur
-    total_duration = max([cursor] + [starts[i] + durs[i]
-                                     for i in range(len(scenes))])
+    total_duration = max(track_cursors.values(), default=0.0)
+    if total_duration <= 0:
+        # 空时间轴（场景被全部删除）仍是合法工程：给 1s 占位时长，
+        # 否则契约校验报 data-duration=0 错误，Studio 显示红色校验失败。
+        total_duration = 1.0
 
     # GSAP 时间线（含分段字幕的点亮/熄灭 tween）
     timeline_js = gen_timeline_js(scenes, starts, durs, trans, trans_durs,
-                                  cap_by_scene, registry=registry)
+                                  cap_by_scene, registry=registry,
+                                  transition_from=transition_from)
+    lottie_hook = ""
+    lottie_script = ""
+    if has_lottie:
+        lottie_hook = (
+            f'    tl.to({{}}, {{duration: {total_duration}}}, 0);\n'
+            '    tl.eventCallback("onUpdate", function () {\n'
+            '      if (window.__mcLottieSeek) window.__mcLottieSeek(tl.time());\n'
+            '    });')
+        lottie_script = f'''<script>{_lottie_src}</script>
+<script>
+(function () {{
+  if (window.cefQuery) {{ window.__mcLottieSeek = function () {{}}; return; }}
+  var nodes = Array.prototype.slice.call(
+    document.querySelectorAll("[data-lottie-src]"));
+  var items = [], current = 0;
+  function apply(item) {{
+    var node = item.node, anim = item.anim;
+    var start = parseFloat(node.getAttribute("data-start") || "0");
+    var speed = parseFloat(node.getAttribute("data-playback-rate") || "1");
+    var loop = node.getAttribute("data-lottie-loop") !== "false";
+    var local = Math.max(0, current - start);
+    var frame = local * anim.frameRate * (speed > 0 ? speed : 1);
+    var total = anim.totalFrames || 0;
+    if (loop && total > 0) frame = ((frame % total) + total) % total;
+    else frame = Math.min(Math.max(0, frame), Math.max(0, total - 1));
+    anim.goToAndStop(frame, true);
+  }}
+  window.__mcLottieSeek = function (sec) {{
+    current = Math.max(0, Number(sec) || 0);
+    for (var i = 0; i < items.length; i++) apply(items[i]);
+  }};
+  nodes.forEach(function (node) {{
+    var dataNode = node.querySelector('script[type="application/json"]');
+    if (!dataNode || !window.lottie) return;
+    try {{
+      var data = JSON.parse(dataNode.textContent);
+      var anim = lottie.loadAnimation({{container: node, renderer: "svg",
+        loop: false, autoplay: false, animationData: data}});
+      items.push({{node: node, anim: anim}});
+    }} catch (e) {{ console.warn("lottie load failed", e); }}
+  }});
+  window.__mcLottieSeek(current);
+}})();
+</script>
+'''
 
     # 手绘标注层（Draw 画笔 → 成片）：spec.annotations = [{points:
     # [[x,y]…]（0-1 归一化）, color, width}]——契约页 SVG 叠加
@@ -923,15 +1473,37 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
     # （画面由烘焙侧原生视频层供给，光栅只承载文字），video 元素本身
     # visibility:hidden 不进光栅——CEF OSR 的 <video> 合成不随 seek
     # 重绘（实测冻结），像素走 FFmpeg 原生解码。
+    design_dict = _resolve_design_dict(spec)
+    design_colors = design_dict.get("colors") or {}
+    spec_bg_default = design_colors.get("bg_primary") or spec.get("background", "#000000")
+    spec_ink_default = design_colors.get("text_primary") or "#ffffff"
     has_video = any(scene.get("video") for scene in scenes)
     body_bg = "transparent" if has_video else "var(--ground)"
+
+    def _contrast_ink(bg_hex):
+        """按 WCAG 亮度返回与背景对比的墨色（深底白字/浅底深字）。"""
+        h = str(bg_hex or "").lstrip('#')
+        if len(h) != 6:
+            return None
+        try:
+            r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+        except ValueError:
+            return None
+        lin = lambda c: c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+        lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        return "#18191C" if lum > 0.35 else "#FFFFFF"
+
     scene_styles = []
     for idx, scene in enumerate(scenes):
-        bg = esc(scene.get("bg", "#000000"))
-        color = esc(scene.get("text_color", "#ffffff"))
-        bg_style = "transparent" if scene.get("video") else bg
+        s_bg = esc(scene.get("bg", spec_bg_default))
+        # 文字色: 场景显式 text_color 优先；否则按该镜背景对比取墨色
+        # （品牌全局 ink 只适配单一底色，深浅交替的背景必须逐镜对比）
+        color = esc(scene.get("text_color") or _contrast_ink(s_bg)
+                    or spec_ink_default)
+        bg_style = "transparent" if scene.get("video") or scene.get("type") == "lottie" else s_bg
         scene_styles.append(
-            f'  #scene-{idx} {{ background: {bg_style}; color: {color}; }}')
+            f'  #scene-{idx} {{ background: {bg_style}; color: {color}; }}\n'
+            f'  #scene-{idx} > * {{ color: {color}; }}')
 
     design_root, design_scene = _design_css(spec, bg)
     style_block = "\n".join(scene_styles)
@@ -965,7 +1537,7 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
     font-family: var(--font-display);
   }}
   .scene {{
-    position: absolute; inset: 0;
+    position: absolute; inset: 0; isolation: isolate;
     display: flex; flex-direction: column;
     align-items: center; justify-content: center;
   }}
@@ -973,6 +1545,15 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
     position: absolute; inset: 0; width: 100%; height: 100%;
     object-fit: cover; visibility: hidden;
   }}
+  .scene-lottie-host {{
+    position: absolute;
+    left: var(--lottie-x, 50%); top: var(--lottie-y, 50%);
+    width: 84%; height: 84%;
+    transform: translate(-50%, -50%);
+    z-index: 1;
+  }}
+  .scene-lottie-host svg {{ width: 100%; height: 100%; }}
+  html.mc-studio .scene-lottie {{ background: var(--lottie-bg, transparent); }}
   .scene-image {{
     position: absolute; inset: 0; width: 100%; height: 100%;
     object-fit: cover; z-index: 0;
@@ -982,8 +1563,11 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
     right: 4%; bottom: 5%; max-width: 18%; max-height: 12%;
     opacity: .92;
   }}
-  .scene > :not(.scene-video) {{
+  .scene > :not(.scene-video):not(.scene-image):not(.scene-lottie-host) {{
     position: relative; z-index: 1;
+  }}
+  [data-mc-drag-root="true"] {{
+    translate: var(--mc-drag-x, 0px) var(--mc-drag-y, 0px) !important;
   }}
   .scene > .scene-caption {{
     position: absolute; left: 50%; transform: translateX(-50%);
@@ -1004,8 +1588,13 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
   }}
   .hairline {{
     display: block; width: 64px; height: 2px;
-    background: currentColor; opacity: .85;
+    background: var(--accent-d, currentColor); opacity: .85;
     transform-origin: left center; margin-bottom: 3.2vh;
+  }}
+  .scene-kicker {{
+    display: inline-block; font-size: 1.5vh; font-weight: 700;
+    letter-spacing: 0.16em; text-transform: uppercase;
+    opacity: 0.85; margin-bottom: 1.6vh;
   }}
   .scene-title {{
     font-size: 8vh; font-weight: 800; line-height: 1.14;
@@ -1063,13 +1652,14 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
        data-height="{height}" data-time-unit="s" data-fps="{fps}">
 {chr(10).join(scene_html_parts)}
   </div>
-{ann_svg}{audio_tag}{''.join(narr_audio)}{''.join(sfx_audio)}  <script>{_gsap_src}</script>
+{ann_svg}{audio_tag}{''.join(narr_audio)}{''.join(sfx_audio)}{lottie_script}  <script>{_gsap_src}</script>
   <script>
     window.__timelines = window.__timelines || {{}};
     if (window.SplitText) {{ gsap.registerPlugin(SplitText); }}
     if (window.ScrambleTextPlugin) {{ gsap.registerPlugin(ScrambleTextPlugin); }}
     const tl = gsap.timeline({{ paused: true }});
 {timeline_js}
+{lottie_hook}
     window.__timelines["{comp_id}"] = tl;
     tl.seek(0);
   </script>
@@ -1099,7 +1689,7 @@ def main():
         print(f"hf_compose: spec 不是合法 JSON：{e}", file=sys.stderr)
         sys.exit(1)
 
-    global _spec_dir, _gsap_src
+    global _spec_dir, _gsap_src, _lottie_src
     _spec_dir = os.path.dirname(os.path.abspath(args.spec)) or "."
     _gsap_src = _load_gsap()
     # 来源锚点：canonical JSON（键排序、非 ASCII 原文）的 sha256——

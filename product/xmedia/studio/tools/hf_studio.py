@@ -17,9 +17,11 @@
 
 import argparse
 import copy
+import base64
 import hashlib
 import shutil
 import json
+import mimetypes
 import os
 import re
 import shlex
@@ -43,6 +45,41 @@ IMPORT_MEDIA_EXTS = ({".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"} |
 FILE_EXTS = AUDIO_EXTS | IMPORT_MEDIA_EXTS | {
     ".txt", ".json", ".html", ".png", ".jpg", ".jpeg", ".webp", ".svg",
     ".js", ".css"}
+BUILTIN_LOTTIE_TEMPLATE = {
+    "name": "lottie-pulse",
+    "description": "内置 Lottie 动效：脉冲光环与呼吸核心",
+    "slots": ["src", "speed", "loop"],
+    "preview_html": (
+        '<div class="tpl-lottie-pulse">'
+        '<svg viewBox="0 0 512 512" aria-hidden="true">'
+        '<defs><radialGradient id="lottie-glow">'
+        '<stop offset="0" stop-color="#ff6ba8" stop-opacity=".55"/>'
+        '<stop offset="1" stop-color="#ff6ba8" stop-opacity="0"/>'
+        '</radialGradient></defs>'
+        '<circle cx="256" cy="256" r="210" fill="url(#lottie-glow)"/>'
+        '<circle class="lottie-ring" cx="256" cy="256" r="126" '
+        'fill="none" stroke="#ff6ba8" stroke-width="26"/>'
+        '<circle class="lottie-core" cx="256" cy="256" r="62" '
+        'fill="#ff6ba8"/>'
+        '</svg><strong>Lottie 动效</strong>'
+        '<span>脉冲 · 循环 · 本地 JSON</span></div>'),
+    "preview_css": (
+        '.tpl-lottie-pulse{height:100%;display:flex;flex-direction:column;'
+        'align-items:center;justify-content:center;gap:18px;'
+        'background:radial-gradient(circle at 50% 42%,#321b35 0%,'
+        '#11131a 58%,#0b0c12 100%);color:#fff;font-family:Inter,'
+        "'PingFang SC',sans-serif;}"
+        '.tpl-lottie-pulse svg{width:36%;height:60%;overflow:visible;}'
+        '.tpl-lottie-pulse strong{font-size:52px;letter-spacing:-.03em;}'
+        '.tpl-lottie-pulse span{font-size:25px;color:#c7a6bd;'
+        'letter-spacing:.08em;text-transform:uppercase;}'
+        '.lottie-ring,.lottie-core{transform-box:fill-box;'
+        'transform-origin:center;animation:lottie-pulse 1.2s '
+        'ease-in-out infinite alternate;}'
+        '.lottie-core{animation-delay:-.35s;}'
+        '@keyframes lottie-pulse{from{transform:scale(.82);opacity:.58;}'
+        'to{transform:scale(1.08);opacity:1;}}'),
+}
 # 契约页里 hf_compose 写入的绝对文件系统路径（assets/sfx/*.wav）在
 # file:// 烘焙下可用，但 HTTP 预览会把 "/Users/..." 当成 URL 绝对路径而
 # 404。服务模式下改写为这个只读映射前缀，契约文件本身保持不变。
@@ -106,6 +143,10 @@ def build_chrome(total_s, scenes, mix_url=""):
   #__mc-studio-time {{ min-width: 92px; text-align: right;
     font-variant-numeric: tabular-nums; }}
   [data-start] {{ cursor: pointer; }}
+  html.mc-studio-embed .scene-lottie-host {{ cursor: grab; touch-action: none; }}
+  html.mc-studio-embed .scene-lottie-host.mc-lottie-dragging {{ cursor: grabbing; }}
+  html.mc-studio-embed .scene [data-mc-drag-root="true"] {{ cursor: grab; touch-action: none; }}
+  html.mc-studio-embed .scene.mc-template-dragging [data-mc-drag-root="true"] {{ cursor: grabbing; }}
   .mc-studio-sel {{ outline: 3px solid #ff5c7a; outline-offset: -3px; }}
   /* Studio 实时预览是真实浏览器，没有 CEF 烘焙侧的原生视频层，
      必须让 .scene-video 可见；烘焙侧不注入本 chrome，不受影响。 */
@@ -146,6 +187,17 @@ def build_chrome(total_s, scenes, mix_url=""):
   // 嵌入 Studio 服务模式：父页自带传输条，内嵌 chrome 让位。
   var EMBED = /[?&]embed=1(?:&|$)/.test(location.search) &&
               window.parent !== window;
+  if (EMBED) {{ document.documentElement.classList.add("mc-studio-embed"); }}
+  // 重载代际 token：父页每次重载预览都换 URL 的 t=，这里给所有上行
+  // 消息附上本次加载的 t=。父页只接受当前代际——重组重载后旧文档的
+  // 迟到消息带旧 token 被丢弃，不会抢消费新文档的播放恢复状态。
+  // （WebKit 同源导航复用 Window 对象，父页无法靠 window 身份判新旧。）
+  var MC_TOKEN = (/[?&]t=(\\d+)/.exec(location.search) || ["", ""])[1];
+  function mcPost(data) {{
+    if (window.parent === window) {{ return; }}
+    data.mcStudioToken = MC_TOKEN;
+    try {{ window.parent.postMessage(data, "*"); }} catch (e) {{}}
+  }}
   var bar = document.getElementById("__mc-studio-bar");
   var btn = document.getElementById("__mc-studio-play");
   var label = document.getElementById("__mc-studio-time");
@@ -236,13 +288,13 @@ def build_chrome(total_s, scenes, mix_url=""):
         var p = el.play();
         var ok = function () {{
           try {{ el.pause(); el.currentTime = 0; }} catch (e) {{}}
-          el.muted = !audioOn;
+          if (playing) {{ el.muted = !audioOn; }}
           a.warming = false; a.warmed = true;
           setAudioAttr(a, "idle");
         }};
         var fail = function () {{
           try {{ el.pause(); el.currentTime = 0; }} catch (e) {{}}
-          el.muted = !audioOn;
+          if (playing) {{ el.muted = !audioOn; }}
           a.warming = false;
         }};
         if (p && p.then) {{ p.then(ok, fail); }} else {{ ok(); }}
@@ -250,12 +302,13 @@ def build_chrome(total_s, scenes, mix_url=""):
         // a.warming 永远为 true 而把这条音轨从 syncAudio 里排除掉。
         setTimeout(function () {{ if (a.warming) {{ fail(); }} }}, 800);
       }} catch (e) {{
-        el.muted = !audioOn;
+        if (playing) {{ el.muted = !audioOn; }}
         a.warming = false;
       }}
     }});
   }}
-  warmAudio();
+  // 仅预加载元数据，不在页面刚加载未播放时抢播所有音轨，避免 Safari 刷新瞬间漏出声。
+  AUDIOS.forEach(function (a) {{ try {{ a.el.muted = true; }} catch (e) {{}} }});
   // 音频参考时钟：取「与当前播放时间最接近」且确实在推进的音轨，换算回
   // 全局时间轴（秒）。无可用轨（静音 / 纯画面段 / 素材间隙 / 起播缓冲）
   // 时返回 -1，此时仍由 rAF 计时。
@@ -331,6 +384,7 @@ def build_chrome(total_s, scenes, mix_url=""):
       }}
       // 素材实长可能短于 data-duration（SFX 常见）：播完后停手，避免
       // 同一音效在窗口内被每帧重新 play() 反复重播。
+      el.muted = !audioOn;
       if (!forceSeek && (el.ended ||
           (isFinite(el.duration) && el.duration > 0 &&
            el.currentTime >= el.duration - 0.03))) {{
@@ -381,6 +435,10 @@ def build_chrome(total_s, scenes, mix_url=""):
         }} else if (typeof tl.seek === "function") {{ tl.seek(sec); }}
       }} catch (e) {{}}
     }});
+    // GSAP 定位会抑制回调，而 Lottie 只订阅 onUpdate，需显式补当前帧。
+    if (typeof window.__mcLottieSeek === "function") {{
+      try {{ window.__mcLottieSeek(sec + 1e-3); }} catch (e) {{}}
+    }}
     if (typeof window.__mcApplyTimeline === "function") {{
       try {{ window.__mcApplyTimeline(sec * 1000); }} catch (e) {{}}
     }} else if (typeof window.seek === "function") {{
@@ -455,7 +513,7 @@ def build_chrome(total_s, scenes, mix_url=""):
   }}
   function report() {{
     if (window.parent === window) {{ return; }}
-    try {{ window.parent.postMessage({{
+    mcPost({{
       mcStudioTime: t, total: TOTAL,
       frame: Math.round(t * FPS), frames: TOTAL_FR, fps: FPS,
       playing: playing, loop: loop, rate: rate, audio: audioState(),
@@ -464,7 +522,7 @@ def build_chrome(total_s, scenes, mix_url=""):
         frames: TOTAL_FR, fps: FPS, total: TOTAL,
         playing: playing, loop: loop, rate: rate, audio: audioState(),
         range: RANGE }}
-    }}, "*"); }} catch (e) {{}}
+    }});
   }}
   // 播放时钟：t 严格单调，只由 rAF 累加推进，正常播放时完全匀速。
   // 两种曾导致边界卡顿的做法都不再用：
@@ -639,6 +697,207 @@ def build_chrome(total_s, scenes, mix_url=""):
     }}
   }});
   var lastSel = null;
+  var lottieDrag = null, templateDrag = null, suppressClick = false;
+  function sceneIndex(scene) {{
+    if (!scene) {{ return -1; }}
+    for (var i = 0; i < SCENES.length; i++) {{
+      if (SCENES[i].id === scene.id) {{ return i; }}
+    }}
+    return -1;
+  }}
+  function playbackState() {{
+    return {{ playing: playing, loop: loop, rate: rate, muted: !audioOn }};
+  }}
+  function suppressDragClick() {{
+    suppressClick = true;
+    setTimeout(function () {{ suppressClick = false; }}, 0);
+  }}
+  function setLottiePosition(host, x, y) {{
+    host.style.setProperty("--lottie-x", (x * 100) + "%");
+    host.style.setProperty("--lottie-y", (y * 100) + "%");
+    host.setAttribute("data-lottie-x", String(x));
+    host.setAttribute("data-lottie-y", String(y));
+  }}
+  function moveLottie(ev) {{
+    if (!lottieDrag || ev.pointerId !== lottieDrag.pointerId) {{ return; }}
+    ev.preventDefault();
+    var rect = lottieDrag.rect;
+    var x = (ev.clientX - lottieDrag.offsetX - rect.left) / rect.width;
+    var y = (ev.clientY - lottieDrag.offsetY - rect.top) / rect.height;
+    lottieDrag.x = Math.max(0, Math.min(1, x));
+    lottieDrag.y = Math.max(0, Math.min(1, y));
+    if (Math.abs(ev.clientX - lottieDrag.pointerX) > 2 ||
+        Math.abs(ev.clientY - lottieDrag.pointerY) > 2) {{
+      lottieDrag.moved = true;
+    }}
+    setLottiePosition(lottieDrag.host, lottieDrag.x, lottieDrag.y);
+  }}
+  function finishLottieDrag(ev, commit) {{
+    if (!lottieDrag || ev.pointerId !== lottieDrag.pointerId) {{ return; }}
+    if (commit) {{ moveLottie(ev); }}
+    var drag = lottieDrag;
+    lottieDrag = null;
+    drag.host.classList.remove("mc-lottie-dragging");
+    if (drag.host.hasPointerCapture && drag.host.hasPointerCapture(ev.pointerId)) {{
+      drag.host.releasePointerCapture(ev.pointerId);
+    }}
+    if (!commit) {{
+      setLottiePosition(drag.host, drag.startX, drag.startY);
+      return;
+    }}
+    if (drag.moved) {{ suppressDragClick(); }}
+    var x = Math.round(drag.x * 10000) / 10000;
+    var y = Math.round(drag.y * 10000) / 10000;
+    setLottiePosition(drag.host, x, y);
+    mcPost({{
+      mcStudioLottiePosition: {{ idx: drag.idx, x: x, y: y,
+        playback: drag.playback }}
+    }});
+  }}
+  function templateContentNode(scene, target) {{
+    var node = target.closest('[data-mc-drag-root="true"]');
+    return node && scene.contains(node) ? node : null;
+  }}
+  function templateNodeVisible(node) {{
+    for (var current = node; current && current.nodeType === 1;
+         current = current.parentElement) {{
+      var style = getComputedStyle(current);
+      if (style.display === "none" || style.visibility === "hidden" ||
+          style.visibility === "collapse" || parseFloat(style.opacity) <= 0.05) {{
+        return false;
+      }}
+    }}
+    var rect = node.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }}
+  function templateNodeAtPoint(scene, x, y) {{
+    if (typeof document.elementsFromPoint === "function") {{
+      var hits = document.elementsFromPoint(x, y);
+      for (var i = 0; i < hits.length; i++) {{
+        var node = templateContentNode(scene, hits[i]);
+        if (node && templateNodeVisible(node)) {{ return node; }}
+      }}
+      return null;
+    }}
+    var target = document.elementFromPoint(x, y);
+    var fallback = target && templateContentNode(scene, target);
+    return fallback && templateNodeVisible(fallback) ? fallback : null;
+  }}
+  function templateOffset(node) {{
+    return {{
+      x: parseFloat(node.getAttribute("data-mc-offset-x")) || 0,
+      y: parseFloat(node.getAttribute("data-mc-offset-y")) || 0
+    }};
+  }}
+  function setTemplatePosition(node, x, y) {{
+    node.style.setProperty("--mc-drag-x", x + "px");
+    node.style.setProperty("--mc-drag-y", y + "px");
+    node.setAttribute("data-mc-offset-x", String(x));
+    node.setAttribute("data-mc-offset-y", String(y));
+  }}
+  function moveTemplate(ev) {{
+    if (!templateDrag || ev.pointerId !== templateDrag.pointerId) {{ return; }}
+    ev.preventDefault();
+    var drag = templateDrag;
+    if (Math.abs(ev.clientX - drag.pointerX) > 2 ||
+        Math.abs(ev.clientY - drag.pointerY) > 2) {{
+      drag.moved = true;
+    }}
+    drag.x = Math.max(-drag.rect.width, Math.min(drag.rect.width,
+        drag.startX + ev.clientX - drag.pointerX));
+    drag.y = Math.max(-drag.rect.height, Math.min(drag.rect.height,
+        drag.startY + ev.clientY - drag.pointerY));
+    setTemplatePosition(drag.node, drag.x, drag.y);
+  }}
+  function finishTemplateDrag(ev, commit) {{
+    if (!templateDrag || ev.pointerId !== templateDrag.pointerId) {{ return; }}
+    if (commit) {{ moveTemplate(ev); }}
+    var drag = templateDrag;
+    templateDrag = null;
+    drag.scene.classList.remove("mc-template-dragging");
+    if (drag.scene.hasPointerCapture && drag.scene.hasPointerCapture(ev.pointerId)) {{
+      drag.scene.releasePointerCapture(ev.pointerId);
+    }}
+    if (!commit) {{
+      setTemplatePosition(drag.node, drag.startX, drag.startY);
+      return;
+    }}
+    if (drag.moved) {{ suppressDragClick(); }}
+    var x = Math.round(drag.x * 100) / 100;
+    var y = Math.round(drag.y * 100) / 100;
+    setTemplatePosition(drag.node, x, y);
+    mcPost({{
+      mcStudioElementPosition: {{ idx: drag.idx, offsetX: x, offsetY: y,
+        key: drag.key || "", playback: drag.playback }}
+    }});
+  }}
+  document.addEventListener("pointerdown", function (ev) {{
+    if (!EMBED || ev.button !== 0 || lottieDrag || templateDrag) {{ return; }}
+    var host = ev.target.closest(".scene-lottie-host");
+    if (host) {{
+      var scene = host.closest(".scene");
+      var idx = sceneIndex(scene);
+      var rect = scene.getBoundingClientRect();
+      var hostRect = host.getBoundingClientRect();
+      if (idx < 0 || rect.width <= 0 || rect.height <= 0) {{ return; }}
+      var playback = playbackState();
+      var centerX = hostRect.left + hostRect.width / 2;
+      var centerY = hostRect.top + hostRect.height / 2;
+      lottieDrag = {{
+        pointerId: ev.pointerId, host: host, idx: idx, rect: rect,
+        pointerX: ev.clientX, pointerY: ev.clientY, moved: false,
+        offsetX: ev.clientX - centerX, offsetY: ev.clientY - centerY,
+        x: (centerX - rect.left) / rect.width,
+        y: (centerY - rect.top) / rect.height,
+        startX: (centerX - rect.left) / rect.width,
+        startY: (centerY - rect.top) / rect.height,
+        playback: playback
+      }};
+      host.classList.add("mc-lottie-dragging");
+      host.setPointerCapture(ev.pointerId);
+      ev.preventDefault();
+      mcPost({{ mcStudioSelect: idx }});
+      return;
+    }}
+    var templateScene = ev.target.closest(".scene");
+    var templateNode = templateScene && templateNodeAtPoint(
+      templateScene, ev.clientX, ev.clientY);
+    if (!templateScene ||
+        templateScene.getAttribute("data-mc-draggable") !== "true" ||
+        !templateNode) {{ return; }}
+    var templateIdx = sceneIndex(templateScene);
+    var templateRect = templateScene.getBoundingClientRect();
+    if (templateIdx < 0 || templateRect.width <= 0 || templateRect.height <= 0) {{ return; }}
+    var templatePlayback = playbackState();
+    var offset = templateOffset(templateNode);
+    templateDrag = {{
+      pointerId: ev.pointerId, scene: templateScene, node: templateNode,
+      idx: templateIdx, key: templateNode.getAttribute("data-mc-drag-id") || "",
+      rect: templateRect, pointerX: ev.clientX, pointerY: ev.clientY,
+      moved: false, startX: offset.x, startY: offset.y,
+      x: offset.x, y: offset.y, playback: templatePlayback
+    }};
+    templateScene.classList.add("mc-template-dragging");
+    templateScene.setPointerCapture(ev.pointerId);
+    ev.preventDefault();
+    mcPost({{ mcStudioSelect: templateIdx }});
+  }}, true);
+  document.addEventListener("pointermove", function (ev) {{
+    moveLottie(ev);
+    moveTemplate(ev);
+  }}, true);
+  document.addEventListener("pointerup", function (ev) {{
+    finishLottieDrag(ev, true);
+    finishTemplateDrag(ev, true);
+  }}, true);
+  document.addEventListener("pointercancel", function (ev) {{
+    finishLottieDrag(ev, false);
+    finishTemplateDrag(ev, false);
+  }}, true);
+  document.addEventListener("lostpointercapture", function (ev) {{
+    finishLottieDrag(ev, false);
+    finishTemplateDrag(ev, false);
+  }}, true);
   // 元素语义类 → spec 字段映射（元素级画布：点哪个元素，编辑器就
   // 定位到哪个字段）。自定义模板元素（data-tpl）按类名近似映射。
   var FIELD_BY_CLASS = [
@@ -655,16 +914,18 @@ def build_chrome(total_s, scenes, mix_url=""):
   document.addEventListener("click", function (ev) {{
     var el = ev.target.closest("[data-start]");
     if (!el || el.tagName === "AUDIO") {{ return; }}
+    var scene = el.closest(".scene");
+    if (!scene) {{ return; }}
     var idx = -1;
     for (var i = 0; i < SCENES.length; i++) {{
-      if (SCENES[i].id === el.id) {{ idx = i; break; }}
+      if (SCENES[i].id === scene.id) {{ idx = i; break; }}
     }}
     if (idx < 0) {{ return; }}
-    el.classList.add("mc-studio-sel");
-    if (lastSel && lastSel !== el) {{
+    scene.classList.add("mc-studio-sel");
+    if (lastSel && lastSel !== scene) {{
       lastSel.classList.remove("mc-studio-sel");
     }}
-    lastSel = el;
+    lastSel = scene;
     var field = "";
     var hit = ev.target.closest(
       ".scene-title,.scene-subtitle,.scene-body,.scene-item," +
@@ -678,24 +939,22 @@ def build_chrome(total_s, scenes, mix_url=""):
         }}
       }}
     }}
-    if (window.parent !== window) {{
-      try {{ window.parent.postMessage({{ mcStudioSelect: idx,
-        mcStudioField: field }}, "*");
-      }} catch (e) {{}}
-    }}
+    mcPost({{ mcStudioSelect: idx, mcStudioField: field }});
   }}, true);
   document.addEventListener("keydown", function (ev) {{
+    if (ev.target && (ev.target.isContentEditable ||
+        /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName || ""))) {{
+      return;
+    }}
     // 嵌入模式：快捷键统一交给父页预览区处理，避免两套逻辑抢焦点。
     if (EMBED) {{
       if (ev.code === "Space" || ev.code.indexOf("Arrow") === 0) {{
         ev.preventDefault();
       }}
-      if (window.parent !== window) {{
-        try {{ window.parent.postMessage({{
-          mcStudioKey: ev.code, shiftKey: ev.shiftKey,
-          metaKey: ev.metaKey, ctrlKey: ev.ctrlKey
-        }}, "*"); }} catch (e) {{}}
-      }}
+      mcPost({{
+        mcStudioKey: ev.code, shiftKey: ev.shiftKey,
+        metaKey: ev.metaKey, ctrlKey: ev.ctrlKey
+      }});
       return;
     }}
     if (ev.code === "Space" && ev.target === document.body) {{
@@ -786,6 +1045,14 @@ STUDIO_UI_PATH = os.path.join(TOOLS_DIR, "studio_ui.html")
 # LD_LIBRARY_PATH 指向自带库，与系统 ffmpeg 的插件依赖
 # （rubberband/zimg 等的 GLIBCXX 版本）冲突——实测抽帧/波形全数失败。
 # 统一剥掉该变量再 spawn（THUMB/waveform/bake 探测共用）。
+# 1x1 透明占位 PNG：Home 预览图（arc-preview/project-thumb）缺失时
+# 返回它而非 404——前端有色块兜底，但浏览器对 <img> 的 404 一定会刷
+# console 红字；透明图让兜底色块透出来，console 保持干净。
+_TRANSPARENT_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR4nGNg"
+    "YGBgAAAABQABh6FO1AAAAABJRU5ErkJggg==")
+
+
 def _ff_env():
     env = os.environ.copy()
     env.pop("LD_LIBRARY_PATH", None)
@@ -802,9 +1069,23 @@ def studio_ui():
     except OSError:
         return "<html><body><p>studio_ui.html 缺失</p></body></html>"
     tag = hashlib.md5(html.encode("utf-8")).hexdigest()[:6]
+    # 关键帧编辑器：独立分片经注入点加载，不改 studio_ui.html 产物，
+    # 也不动 build-order.json 的行号契约（详见 tools/web/src/timeline/keyframes.js）。
+    try:
+        with open(os.path.join(TOOLS_DIR, "web", "src", "styles",
+                               "keyframes.css"), "r", encoding="utf-8") as f:
+            kf_css = f.read()
+        with open(os.path.join(TOOLS_DIR, "web", "src", "timeline",
+                               "keyframes.js"), "r", encoding="utf-8") as f:
+            kf_js = f.read()
+        kf_inject = ("<style>" + kf_css + "</style>" +
+                     "<script>" + kf_js + "</script>")
+    except OSError:
+        kf_inject = ""
     return html.replace(
         "</body>",
-        '<div id="build-tag">build ' + tag + '</div>'
+        kf_inject +
+        '<div id="build-tag">构建 ' + tag + '</div>'
         '<script>(function(){'
         'if(location.search.indexOf("diag=1")>=0){'
         'history.replaceState(null,"",location.pathname);}})();</script></body>')
@@ -832,10 +1113,14 @@ class StudioServer:
                          if self.contract_path else ".")
         self.port = port
         self.no_sfx = no_sfx
+        self._lock = threading.RLock()
         self.job = None
         self.job_seq = 0
         self.agent_jobs = {}       # agent chat job 表（id → 状态）
         self.agent_chat_seq = 0
+        self.digital_human_jobs = {}
+        self.digital_human_seq = 0
+        self._llm_config = {}      # 运行期 OpenAI 兼容 API 配置（仅存内存）
         self.current_html = ""
         if self.contract_path:
             with open(self.contract_path, "r", encoding="utf-8") as f:
@@ -1211,30 +1496,32 @@ class StudioServer:
 
     def _compose(self):
         """当前 spec → 契约 HTML（进程内复用 hf_compose），写回契约文件。"""
-        import hf_compose
-        import hf_validate
-        spec = self.current_spec
-        if spec is None:
-            raise RuntimeError("未绑定 spec")
-        sha = hashlib.sha256(json.dumps(
-            spec, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
-        hf_compose._spec_dir = os.path.dirname(self.spec_path) or "."
-        hf_compose._gsap_src = hf_compose._load_gsap()
-        html = hf_compose.compose(spec, spec_sha=sha, no_sfx=self.no_sfx)
-        findings, errors, warnings, infos = hf_validate.validate(html)
-        with open(self.contract_path, "w", encoding="utf-8") as f:
-            f.write(html)
-        self.current_html = html
-        scenes = parse_scenes(html)
-        total = parse_total(html, scenes)
-        return {
-            "ok": errors == 0,
-            "errors": errors,
-            "duration": total,
-            "scenes": scenes,
-            "sha": sha[:16],
-            "findings": [{"level": lv, "message": msg} for lv, msg in findings],
-        }
+        with self._lock:
+            import hf_compose
+            import hf_validate
+            spec = self.current_spec
+            if spec is None:
+                raise RuntimeError("未绑定 spec")
+            self._materialize_lottie_assets(spec)
+            sha = hashlib.sha256(json.dumps(
+                spec, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+            hf_compose._spec_dir = os.path.dirname(self.spec_path) or "."
+            hf_compose._gsap_src = hf_compose._load_gsap()
+            html = hf_compose.compose(spec, spec_sha=sha, no_sfx=self.no_sfx)
+            findings, errors, warnings, infos = hf_validate.validate(html)
+            with open(self.contract_path, "w", encoding="utf-8") as f:
+                f.write(html)
+            self.current_html = html
+            scenes = parse_scenes(html)
+            total = parse_total(html, scenes)
+            return {
+                "ok": errors == 0,
+                "errors": errors,
+                "duration": total,
+                "scenes": scenes,
+                "sha": sha[:16],
+                "findings": [{"level": lv, "message": msg} for lv, msg in findings],
+            }
 
     def _dims(self, spec):
         import hf_compose
@@ -1244,61 +1531,78 @@ class StudioServer:
             return hf_compose.FORMAT_PRESETS[fmt]
         return (int(comp.get("width", 1080)), int(comp.get("height", 1920)))
 
-    def _start_bake(self, opts=None):
-        opts = opts or {}
-        if self.job and self.job["proc"].poll() is None:
+    @staticmethod
+    def _playwright_bake_cmd(url, out, total, fps, w, h):
+        pw_bake = os.path.join(TOOLS_DIR, "hf_pw_bake.mjs")
+        node_bin = shutil.which("node")
+        if not (node_bin and os.path.isfile(pw_bake)):
             raise RuntimeError(
-                "上一次导出还在进行中——导出面板已恢复进度显示，"
-                "请等它完成后再点渲染")
-        import hf_compose
-        spec = self.current_spec or {}
-        w, h = self._dims(spec)
-        fps = int(opts.get("fps") or spec.get("composition", {}).get("fps", 30))
-        fps = min(max(fps, 12), 60)
-        # 质量档：540p/720p/1080p/项目尺寸——按画幅比例等比缩放（偶数对齐，
-        # 编码器要求）；非法值回退项目尺寸。
-        quality = str(opts.get("quality") or "project")
-        targets = {"540p": 540, "720p": 720, "1080p": 1080}
-        if quality in targets:
-            short = min(w, h)
-            if short > 0:
-                scale = targets[quality] / short
-                w = max(2, int(w * scale) // 2 * 2)
-                h = max(2, int(h * scale) // 2 * 2)
-        fmt = str(opts.get("fmt") or "mp4").lower()
-        if fmt not in ("mp4", "webm", "mov"):
-            fmt = "mp4"
-        total = parse_total(self.current_html, parse_scenes(self.current_html))
-        stem = self.spec_path and os.path.splitext(
-            os.path.basename(self.spec_path))[0].replace(".narrated", "") or "out"
-        # 产物命名对齐 HF Export：<项目> <日期 时间>.<ext>
-        stamp = time.strftime("%Y-%m-%d %H.%M")
-        out = os.path.join(os.path.dirname(self.contract_path),
-                           f"{stem} {stamp}.{fmt}")
-        url = "file://" + urllib.parse.quote(self.contract_path)
-        # 烘焙二进制由 xmedia 统一探测（build/bin → build/<preset>/bin）。
-        # 以前这里硬编码 build/bin/html_bake.app：干净 clone 首次构建后
-        # 二进制在 build/<preset>/bin，导出会以 FileNotFoundError 失败，
-        # 而 CEF 关掉的构建里根本没有这个目标。探测不到就明确说怎么办，
-        # 不要让用户从 errno 里猜。
-        import xmedia
-        bake = xmedia.bake_bin()
-        if not bake:
-            raise RuntimeError(
-                "找不到 html_bake——先构建（cmake --build build --target "
-                "html_bake；需要 XMEDIA_ENABLE_CEF=ON + CEF distro）")
-        cmd = [
-            bake,
+                "找不到 Playwright 导出脚本或 node（请安装 node 与 Playwright 浏览器）")
+        return [
+            node_bin, pw_bake,
             "--url", url, "--out", out,
             "--seconds", f"{total:.2f}", "--fps", str(fps),
-            "--width", str(w), "--height", str(h), "--clock", "seek", "--paint-wait", "1500",
+            "--width", str(w), "--height", str(h),
         ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True)
-        self.job = {"id": self.job_seq, "proc": proc, "out": out,
-                    "start": time.time(), "tail": ""}
-        self.job_seq += 1
-        return self.job["id"]
+
+    def _start_bake(self, opts=None):
+        opts = opts or {}
+        with self._lock:
+            if self.job and self.job["proc"].poll() is None:
+                raise RuntimeError(
+                    "上一次导出还在进行中——导出面板已恢复进度显示，"
+                    "请等它完成后再点渲染")
+            import hf_compose
+            spec = self.current_spec or {}
+            w, h = self._dims(spec)
+            fps = int(opts.get("fps") or spec.get("composition", {}).get("fps", 30))
+            fps = min(max(fps, 12), 60)
+            # 质量档：540p/720p/1080p/项目尺寸——按画幅比例等比缩放（偶数对齐，
+            # 编码器要求）；非法值回退项目尺寸。
+            quality = str(opts.get("quality") or "project")
+            targets = {"540p": 540, "720p": 720, "1080p": 1080}
+            if quality in targets:
+                short = min(w, h)
+                if short > 0:
+                    scale = targets[quality] / short
+                    w = max(2, int(w * scale) // 2 * 2)
+                    h = max(2, int(h * scale) // 2 * 2)
+            fmt = str(opts.get("fmt") or "mp4").lower()
+            if fmt not in ("mp4", "webm", "mov"):
+                fmt = "mp4"
+            total = parse_total(self.current_html, parse_scenes(self.current_html))
+            stem = self.spec_path and os.path.splitext(
+                os.path.basename(self.spec_path))[0].replace(".narrated", "") or "out"
+            # 产物命名对齐 HF Export：<项目> <日期 时间>.<ext>
+            stamp = time.strftime("%Y-%m-%d %H.%M")
+            out = os.path.join(os.path.dirname(self.contract_path),
+                               f"{stem} {stamp}.{fmt}")
+            url = "file://" + urllib.parse.quote(self.contract_path)
+            if total <= 0:
+                raise RuntimeError("视频总时长为 0s，请至少保留 1 个场景后再导出")
+            import xmedia
+            bake_args = (url, out, total, fps, w, h)
+            bake = xmedia.bake_bin()
+            # 网页场景（iframe）CEF 烘焙不会等 iframe 加载、也拦 file:// 子目录
+            # 资源，导出会是空白；含 iframe 时强制走 Playwright（已等待加载）。
+            has_iframe = any("<iframe" in (sc.get("html") or "")
+                             for sc in (spec.get("scenes") or []))
+            if bake and not has_iframe:
+                cmd = [
+                    bake,
+                    "--url", url, "--out", out,
+                    "--seconds", f"{total:.2f}", "--fps", str(fps),
+                    "--width", str(w), "--height", str(h), "--clock", "seek", "--paint-wait", "1500",
+                ]
+            else:
+                cmd = self._playwright_bake_cmd(*bake_args)
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
+            self.job = {"id": self.job_seq, "proc": proc, "out": out,
+                        "start": time.time(), "tail": "", "bake_args": bake_args,
+                        "fallback": False, "output_read": False}
+            self.job_seq += 1
+            return self.job["id"]
 
     def _set_ref_video(self, path):
         """双屏同钟对照的参考视频：登记进外部素材白名单（预览页可直接
@@ -1337,11 +1641,11 @@ class StudioServer:
         notes = [f"参考分析：{report.get('shots')} 镜 / "
                  f"{report.get('duration')}s → 同节奏骨架",
                  f"对照表：{report.get('shots_json')}"
-                 "（Storyboard 逐镜审阅可看连拍帧）"]
+                 "（“分镜”逐镜审阅可看连拍帧）"]
         if report.get("captions"):
-            notes.append("ASR 字幕已挂全局 captions（Script 页签逐词改）")
+            notes.append("ASR 字幕已挂全局 captions（可在“台词”页签逐词修改）")
         out = self._apply_spec(spec)
-        notes.append("骨架文案是占位——逐镜改词用 Storyboard / Script 页签，"
+        notes.append("骨架文案是占位——逐镜改词用“分镜 / 台词”页签，"
                      "或直接告诉我每段要说什么")
         return {"notes": notes, "spec": out.get("spec", spec),
                 "composed": out.get("composed")}
@@ -1547,12 +1851,16 @@ class StudioServer:
             except (OSError, json.JSONDecodeError, ValueError):
                 continue
             sb = spec.get("storyboard") or {}
+            first = (spec.get("scenes") or [{}])[0]
             out.append({"name": name,
                         "arc": sb.get("arc", ""),
                         "message": (sb.get("message")
-                                    or (spec.get("scenes") or [{}])[0]
-                                    .get("text", ""))[:60],
+                                    or first.get("text", ""))[:60],
                         "scenes": len(spec.get("scenes") or []),
+                        # 封面回退：首场景背景色 + 标题，供前端渲染 CSS 封面
+                        "bg": first.get("bg") or "#0f1117",
+                        "title": (first.get("text") or first.get("title")
+                                  or sb.get("message") or name)[:40],
                         "updated": time.strftime(
                             "%Y-%m-%d %H:%M",
                             time.localtime(os.path.getmtime(spec_file)))})
@@ -1599,41 +1907,374 @@ class StudioServer:
         root = os.path.realpath(self._projects_root())
         if not d.startswith(root + os.sep) or not os.path.isdir(d):
             raise RuntimeError(f"项目 {name} 不存在")
-        if self.spec_path and os.path.dirname(
-                os.path.abspath(self.spec_path)) == d:
-            # 打开中的项目：解绑（前端跳 Home 重建上下文）
-            self.contract_path = None
-            self.spec_path = None
-            self.spec_dir = None
-            self.current_spec = {}
-            self.current_html = ""
-        shutil.rmtree(d)
+        with self._lock:
+            if self.spec_path and os.path.realpath(
+                    os.path.dirname(self.spec_path)) == d:
+                # 打开中的项目：解绑（前端跳 Home 重建上下文）
+                self.contract_path = None
+                self.spec_path = None
+                self.spec_dir = None
+                self.current_spec = {}
+                self.current_html = ""
+            shutil.rmtree(d)
         return {"ok": True, "name": name}
 
-    def _brand_delete(self, body):
-        """品牌 kit 删除：JSON + 专属 logo/截图文件；default pin 指向
-        该 kit 时一并清除。"""
-        import shutil
-        name = str(body.get("name") or "").strip()
-        if not re.fullmatch(r"[\w\-]+", name or ""):
+    def _resolve_brand_stem(self, raw):
+        raw = str(raw or "").strip()
+        if not raw or "/" in raw or "\\" in raw or ".." in raw:
             raise RuntimeError("品牌名不合法")
-        d = os.path.expanduser(os.environ.get(
-            "XMEDIA_BRAND_DIR", "~/.xmedia/brands"))
-        d = os.path.realpath(d)
+        d = os.path.realpath(self._brands_dir())
+        if os.path.isfile(os.path.join(d, raw + ".json")):
+            return d, raw
+        if os.path.isdir(d):
+            for fn in sorted(os.listdir(d)):
+                if fn.endswith(".json"):
+                    try:
+                        b = json.load(open(os.path.join(d, fn), encoding="utf-8"))
+                        if str(b.get("name") or "") == raw:
+                            return d, fn[:-5]
+                    except (OSError, json.JSONDecodeError):
+                        pass
+        return d, raw
+
+    def _brand_delete(self, body):
+        """品牌 kit 删除：JSON + 专属 logo/截图/多页面图/上下文文档；清理 default pin。"""
+        raw = str(body.get("name") or "").strip()
+        d, stem = self._resolve_brand_stem(raw)
+        rels = {stem + ".json",
+                "assets/" + stem + "-logo.png",
+                "assets/" + stem + "-logo.jpg",
+                "assets/" + stem + "-logo.svg",
+                "assets/" + stem + "-logo.webp",
+                "assets/" + stem + "-logo.ico",
+                "shots/" + stem + "-home.jpg",
+                "shots/" + stem + "-mid.jpg",
+                "shots/" + stem + "-low.jpg"}
+        jpath = os.path.realpath(os.path.join(d, stem + ".json"))
+        if jpath.startswith(d + os.sep) and os.path.isfile(jpath):
+            try:
+                bdata = json.load(open(jpath, encoding="utf-8"))
+                for k in ("logo_image", "screenshot"):
+                    val = str(bdata.get(k) or "").strip()
+                    if val and not os.path.isabs(val):
+                        rels.add(val)
+                for sf in (bdata.get("product_surfaces") or []):
+                    sp = str((sf or {}).get("path") or "").strip()
+                    if sp and not os.path.isabs(sp):
+                        rels.add(sp)
+                for cf in (bdata.get("context_files") or []):
+                    cp = str((cf or {}).get("path") or "").strip()
+                    if cp and not os.path.isabs(cp):
+                        rels.add(cp)
+                        rels.add(cp + ".txt")
+                for ff in (bdata.get("font_files") or []):
+                    fp_ = str((ff or {}).get("path") or "").strip()
+                    if fp_ and not os.path.isabs(fp_):
+                        rels.add(fp_)
+                for af in (bdata.get("audio_files") or []):
+                    ap = str((af or {}).get("path") or "").strip()
+                    if ap and not os.path.isabs(ap):
+                        rels.add(ap)
+            except (OSError, json.JSONDecodeError):
+                pass
         removed = []
-        for rel in (name + ".json", "assets/" + name + "-logo.png",
-                    "assets/" + name + "-logo.jpg",
-                    "assets/" + name + "-logo.svg",
-                    "assets/" + name + "-logo.webp",
-                    "shots/" + name + "-home.jpg"):
+        for rel in sorted(rels):
             fp = os.path.realpath(os.path.join(d, rel))
             if fp.startswith(d + os.sep) and os.path.isfile(fp):
                 os.remove(fp)
                 removed.append(rel)
         pin = os.path.join(d, ".default")
-        if os.path.isfile(pin) and open(pin, encoding="utf-8").read().strip() == name:
+        if os.path.isfile(pin) and open(pin, encoding="utf-8").read().strip() in (stem, raw):
             os.remove(pin)
-        return {"ok": True, "name": name, "removed": removed}
+        return {"ok": True, "name": raw, "removed": removed}
+
+    def _brand_update(self, body):
+        """在线编辑 Brand Kit：颜色与角色/描述/Voice/规则/Logo/产品截图/参考文档。"""
+        import base64
+        d, stem = self._resolve_brand_stem(body.get("name"))
+        jpath = os.path.realpath(os.path.join(d, stem + ".json"))
+        if not (jpath.startswith(d + os.sep) and os.path.isfile(jpath)):
+            raise RuntimeError("品牌套件不存在")
+        brand = json.load(open(jpath, encoding="utf-8"))
+
+        if "colors" in body and isinstance(body["colors"], list):
+            clean = []
+            for item in body["colors"][:20]:
+                if not isinstance(item, dict):
+                    continue
+                hx = str(item.get("hex") or "").strip().lower()
+                if not re.fullmatch(r"#[0-9a-f]{6}", hx):
+                    continue
+                clean.append({
+                    "hex": hx,
+                    "role": str(item.get("role") or "").strip()[:24],
+                    "var": str(item.get("var") or "").strip()[:48],
+                })
+            brand["colors"] = clean
+            pri = [c["hex"] for c in clean if c.get("role") in ("primary", "secondary", "accent")]
+            rest = [c["hex"] for c in clean if c["hex"] not in pri]
+            if pri or rest:
+                brand["palette"] = (pri + rest)[:4]
+        if "background" in body and re.fullmatch(r"#[0-9a-fA-F]{6}", str(body["background"]).strip()):
+            brand["background"] = str(body["background"]).strip().lower()
+        if "text_color" in body and re.fullmatch(r"#[0-9a-fA-F]{6}", str(body["text_color"]).strip()):
+            brand["text_color"] = str(body["text_color"]).strip().lower()
+        if "description" in body:
+            brand["description"] = str(body["description"] or "").strip()[:1000]
+        if "voice" in body and isinstance(body["voice"], dict):
+            v = brand.get("voice") if isinstance(brand.get("voice"), dict) else {}
+            nv = body["voice"]
+            for k in ("tone", "tagline", "positioning"):
+                if k in nv:
+                    v[k] = str(nv[k] or "").strip()[:300]
+            for k in ("say", "never_say"):
+                if k in nv and isinstance(nv[k], list):
+                    v[k] = [str(x).strip()[:160] for x in nv[k] if str(x).strip()][:20]
+            brand["voice"] = v
+        if "rules" in body and isinstance(body["rules"], dict):
+            dos = [str(x).strip()[:200] for x in (body["rules"].get("dos") or []) if str(x).strip()][:20]
+            donts = [str(x).strip()[:200] for x in (body["rules"].get("donts") or []) if str(x).strip()][:20]
+            brand["rules"] = {"dos": dos, "donts": donts}
+            brand["rules_txt"] = dos + donts
+
+        def _decode_data_url(data_url, max_bytes=4_000_000):
+            s = str(data_url or "")
+            if "," not in s or not s.startswith("data:"):
+                raise ValueError("上传内容须为 base64 data URL")
+            raw_b = base64.b64decode(s.split(",", 1)[1], validate=True)
+            if len(raw_b) > max_bytes:
+                raise ValueError("文件超过 4MB 上限")
+            return raw_b
+
+        if isinstance(body.get("upload_logo"), dict):
+            up = body["upload_logo"]
+            ext = os.path.splitext(str(up.get("filename") or "logo.png"))[1].lower()
+            if ext not in (".png", ".jpg", ".jpeg", ".svg", ".webp", ".ico"):
+                raise ValueError("不支持的徽标格式")
+            data_bytes = _decode_data_url(up.get("data_url"))
+            os.makedirs(os.path.join(d, "assets"), exist_ok=True)
+            dest = os.path.join(d, "assets", f"{stem}-logo{ext}")
+            with open(dest, "wb") as f:
+                f.write(data_bytes)
+            brand["logo_image"] = os.path.relpath(dest, d)
+
+        if isinstance(body.get("add_surface"), dict):
+            up = body["add_surface"]
+            ext = os.path.splitext(str(up.get("filename") or "surface.jpg"))[1].lower()
+            if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+                raise ValueError("截图仅支持 png/jpg/webp")
+            data_bytes = _decode_data_url(up.get("data_url"))
+            os.makedirs(os.path.join(d, "shots"), exist_ok=True)
+            tag = f"{stem}-surf-{int(time.time() * 1000) % 1000000}{ext}"
+            dest = os.path.join(d, "shots", tag)
+            with open(dest, "wb") as f:
+                f.write(data_bytes)
+            rel = "shots/" + tag
+            surfs = brand.setdefault("product_surfaces", [])
+            surfs.append({
+                "path": rel,
+                "label": str(up.get("label") or up.get("filename") or "产品界面截图")[:60],
+            })
+            if not brand.get("screenshot"):
+                brand["screenshot"] = rel
+
+        if body.get("remove_surface"):
+            rp = str(body["remove_surface"]).strip()
+            brand["product_surfaces"] = [
+                s for s in (brand.get("product_surfaces") or [])
+                if (s or {}).get("path") != rp
+            ]
+            fp = os.path.realpath(os.path.join(d, rp))
+            shots_root = os.path.realpath(os.path.join(d, "shots"))
+            if fp.startswith(shots_root + os.sep) and os.path.isfile(fp):
+                os.remove(fp)
+            if brand.get("screenshot") == rp:
+                surfs = brand.get("product_surfaces") or []
+                brand["screenshot"] = surfs[0]["path"] if surfs else ""
+
+        if isinstance(body.get("text_styles"), list):
+            clean_ts = []
+            for item in body["text_styles"][:16]:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    sz = max(8, min(200, int(item.get("size") or 16)))
+                    fw = max(100, min(950, int(item.get("weight") or 400)))
+                    lh = max(0.8, min(3.0, float(item.get("line_height") or 1.4)))
+                except (TypeError, ValueError):
+                    continue
+                clean_ts.append({
+                    "role": str(item.get("role") or "body")[:24],
+                    "font_family": str(item.get("font_family") or "")[:80],
+                    "size": sz,
+                    "weight": fw,
+                    "line_height": round(lh, 2),
+                    "sample": str(item.get("sample") or "")[:60],
+                    "count": int(item.get("count") or 1),
+                })
+            brand["text_styles"] = clean_ts
+
+        if isinstance(body.get("components"), list):
+            clean_cp = []
+            for item in body["components"][:20]:
+                if not isinstance(item, dict):
+                    continue
+                clean_cp.append({
+                    "kind": str(item.get("kind") or "button")[:24],
+                    "selector": str(item.get("selector") or ".custom")[:60],
+                    "label": str(item.get("label") or "")[:32],
+                    "bg": str(item.get("bg") or "")[:40],
+                    "bg_image": str(item.get("bg_image") or "")[:140],
+                    "color": str(item.get("color") or "")[:40],
+                    "border": str(item.get("border") or "")[:60],
+                    "shadow": str(item.get("shadow") or "")[:90],
+                    "radius": str(item.get("radius") or "")[:24],
+                    "padding": str(item.get("padding") or "")[:32],
+                    "font_size": int(item.get("font_size") or 14),
+                    "font_weight": int(item.get("font_weight") or 400),
+                })
+            brand["components"] = clean_cp
+
+        def _extract_pdf_text(raw_b):
+            import zlib
+            chunks = []
+            for sm in re.finditer(rb"stream\r?\n(.*?)\r?\n?endstream", raw_b, re.S):
+                part = sm.group(1)
+                for candidate in (part,):
+                    try:
+                        candidate = zlib.decompress(part)
+                    except Exception:
+                        pass
+                    for tm in re.finditer(rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj", candidate):
+                        raw_s = tm.group(1).replace(rb"\(", b"(").replace(rb"\)", b")").replace(rb"\\", b"\\")
+                        txt_s = (raw_s[2:].decode("utf-16-be", "ignore")
+                                 if raw_s.startswith(b"\xfe\xff")
+                                 else raw_s.decode("utf-8", "ignore"))
+                        txt_s = txt_s.strip()
+                        if txt_s:
+                            chunks.append(txt_s)
+            out_txt = " ".join(chunks).strip()
+            if not out_txt:
+                ascii_runs = re.findall(rb"[A-Za-z0-9\u4e00-\u9fff ,.;:!?%()/_-]{6,}", raw_b)
+                out_txt = " ".join(r.decode("utf-8", "ignore") for r in ascii_runs[:120]).strip()
+            return out_txt[:40_000]
+
+        if isinstance(body.get("upload_font"), dict):
+            up = body["upload_font"]
+            fname = os.path.basename(str(up.get("filename") or "font.woff2")).strip()
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in (".woff2", ".woff", ".ttf", ".otf"):
+                raise ValueError("字体仅支持 woff2/woff/ttf/otf")
+            data_bytes = _decode_data_url(up.get("data_url"), max_bytes=8_000_000)
+            safe_n = re.sub(r"[^\w.\-]", "_", fname)[:48] or ("font" + ext)
+            fdir = os.path.join(d, "fonts", stem)
+            os.makedirs(fdir, exist_ok=True)
+            dest = os.path.join(fdir, safe_n)
+            with open(dest, "wb") as f:
+                f.write(data_bytes)
+            rel = os.path.relpath(dest, d)
+            fam = str(up.get("family") or os.path.splitext(safe_n)[0]).strip()[:80]
+            wt = max(100, min(950, int(up.get("weight") or 400)))
+            ffs = [x for x in (brand.get("font_files") or []) if (x or {}).get("path") != rel]
+            ffs.append({"path": rel, "family": fam, "weight": wt, "bytes": len(data_bytes)})
+            brand["font_files"] = ffs
+            fams = list(brand.get("fonts") or [])
+            if fam and fam not in fams:
+                fams.insert(0, fam)
+                brand["fonts"] = fams[:8]
+
+        if body.get("remove_font"):
+            rp = str(body["remove_font"]).strip()
+            brand["font_files"] = [
+                x for x in (brand.get("font_files") or []) if (x or {}).get("path") != rp
+            ]
+            fp = os.path.realpath(os.path.join(d, rp))
+            fonts_root = os.path.realpath(os.path.join(d, "fonts"))
+            if fp.startswith(fonts_root + os.sep) and os.path.isfile(fp):
+                os.remove(fp)
+
+        if isinstance(body.get("upload_audio"), dict):
+            up = body["upload_audio"]
+            fname = os.path.basename(str(up.get("filename") or "audio.mp3")).strip()
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in (".mp3", ".wav", ".m4a", ".aac", ".ogg"):
+                raise ValueError("音频仅支持 mp3/wav/m4a/aac/ogg")
+            data_bytes = _decode_data_url(up.get("data_url"), max_bytes=8_000_000)
+            safe_n = re.sub(r"[^\w.\-]", "_", fname)[:40] or ("audio" + ext)
+            os.makedirs(os.path.join(d, "assets"), exist_ok=True)
+            dest = os.path.join(d, "assets", f"{stem}-audio-{safe_n}")
+            with open(dest, "wb") as f:
+                f.write(data_bytes)
+            rel = os.path.relpath(dest, d)
+            afs = [x for x in (brand.get("audio_files") or []) if (x or {}).get("path") != rel]
+            afs.append({
+                "path": rel,
+                "name": safe_n,
+                "kind": str(up.get("kind") or "sting")[:24],
+                "bytes": len(data_bytes),
+            })
+            brand["audio_files"] = afs
+
+        if body.get("remove_audio"):
+            rp = str(body["remove_audio"]).strip()
+            brand["audio_files"] = [
+                x for x in (brand.get("audio_files") or []) if (x or {}).get("path") != rp
+            ]
+            fp = os.path.realpath(os.path.join(d, rp))
+            assets_root = os.path.realpath(os.path.join(d, "assets"))
+            if fp.startswith(assets_root + os.sep) and os.path.isfile(fp):
+                os.remove(fp)
+
+        if isinstance(body.get("add_context_file"), dict):
+            cf = body["add_context_file"]
+            fname = os.path.basename(str(cf.get("filename") or "notes.md")).strip()
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in (".md", ".txt", ".json", ".csv", ".yaml", ".yml", ".pdf"):
+                raise ValueError("参考文档仅支持 md/txt/json/csv/yaml/pdf")
+            safe_n = re.sub(r"[^\w.\-]", "_", fname)[:48] or ("note" + ext)
+            cdir = os.path.join(d, "context", stem)
+            os.makedirs(cdir, exist_ok=True)
+            dest = os.path.join(cdir, safe_n)
+            if ext == ".pdf" and cf.get("data_url"):
+                pdf_bytes = _decode_data_url(cf.get("data_url"), max_bytes=8_000_000)
+                with open(dest, "wb") as f:
+                    f.write(pdf_bytes)
+                txt = _extract_pdf_text(pdf_bytes)
+                with open(dest + ".txt", "w", encoding="utf-8") as tf:
+                    tf.write(txt)
+                size_b = len(pdf_bytes)
+            else:
+                txt = str(cf.get("content") or "")[:40_000]
+                with open(dest, "w", encoding="utf-8") as f:
+                    f.write(txt)
+                size_b = len(txt.encode("utf-8"))
+            rel = os.path.relpath(dest, d)
+            cfs = [x for x in (brand.get("context_files") or []) if (x or {}).get("path") != rel]
+            cfs.append({
+                "path": rel,
+                "name": safe_n,
+                "bytes": size_b,
+                "excerpt": re.sub(r"\s+", " ", txt).strip()[:280] or "（PDF 已存盘，待查阅）",
+            })
+            brand["context_files"] = cfs
+
+        if body.get("remove_context_file"):
+            rp = str(body["remove_context_file"]).strip()
+            brand["context_files"] = [
+                x for x in (brand.get("context_files") or [])
+                if (x or {}).get("path") != rp
+            ]
+            fp = os.path.realpath(os.path.join(d, rp))
+            ctx_root = os.path.realpath(os.path.join(d, "context"))
+            if fp.startswith(ctx_root + os.sep) and os.path.isfile(fp):
+                os.remove(fp)
+            if os.path.isfile(fp + ".txt") and fp.startswith(ctx_root + os.sep):
+                os.remove(fp + ".txt")
+
+        with open(jpath, "w", encoding="utf-8") as f:
+            json.dump(brand, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        return {"ok": True, "brand": brand}
 
     def open_project(self, name):
         """Home → 编辑视图：重绑到项目目录的契约页/spec（单用户本地
@@ -1644,14 +2285,15 @@ class StudioServer:
         if not (re.fullmatch(r"[\w\-]+", name or "")
                 and os.path.isfile(html) and os.path.isfile(spec)):
             raise RuntimeError(f"项目 {name} 不存在")
-        self.contract_path = html
-        self.spec_path = spec
-        self.spec_dir = d
-        with open(html, "r", encoding="utf-8") as f:
-            self.current_html = f.read()
-        self.current_spec = self._load_spec()
-        self._register_spec_paths(self.current_spec)
-        self._mix_key = None
+        with self._lock:
+            self.contract_path = html
+            self.spec_path = spec
+            self.spec_dir = d
+            with open(html, "r", encoding="utf-8") as f:
+                self.current_html = f.read()
+            self.current_spec = self._load_spec()
+            self._register_spec_paths(self.current_spec)
+            self._mix_key = None
 
     def _project_create(self, body):
         """一句话新建项目：Arc 叙事计划 → 骨架 spec → 契约页 → 可编辑。"""
@@ -1661,10 +2303,12 @@ class StudioServer:
         name = str(body.get("name") or "").strip()
         arc = str(body.get("arc") or "launch")
         message = str(body.get("message") or "").strip()
+        blank = bool(body.get("blank"))
         if not name:
             # Home 表单承诺「项目名（可选，默认自动）」：自动名 = Arc +
             # 时间戳（正则合法 + 可读），冲突追加序号。
-            name = f"{arc}-{time.strftime('%m%d-%H%M%S')}"
+            prefix = "video" if blank else arc
+            name = f"{prefix}-{time.strftime('%m%d-%H%M%S')}"
             root = self._projects_root()
             k = 2
             while os.path.isdir(os.path.join(root, name)):
@@ -1672,24 +2316,41 @@ class StudioServer:
                 k += 1
         if not re.fullmatch(r"[\w\-]+", name):
             raise RuntimeError("项目名只能是字母/数字/下划线/连字符")
-        if arc not in hf_storyboard.ARCS:
+        if not blank and arc not in hf_storyboard.ARCS:
             raise RuntimeError(f"未知 Arc「{arc}」")
-        if not message:
+        if not blank and not message:
             raise RuntimeError("缺 message（一句话论点）")
         d = os.path.join(self._projects_root(), name)
         if os.path.isdir(d):
             raise RuntimeError(f"项目 {name} 已存在")
         os.makedirs(d, exist_ok=True)
-        spec = hf_storyboard.build(
-            arc, message, audience=str(body.get("audience") or ""),
-            mood=str(body.get("mood") or ""),
-            fmt=str(body.get("format") or "9:16"),
-            fps=int(body.get("fps") or 30),
-            voice=str(body.get("voice") or "Tingting"))
-        spec["composition"]["id"] = name
+        if blank:
+            # 编辑器内「新建视频」：空白工程 + 一个标题占位镜，不跑向导
+            spec = {
+                "schema_version": "1.0",
+                "composition": {"id": name,
+                                "format": str(body.get("format") or "16:9"),
+                                "fps": int(body.get("fps") or 30)},
+                "sfx": {"enabled": True},
+                "transitions": {"type": "fade", "duration": 0.45},
+                "scenes": [{
+                    "type": "title", "kicker": "NEW PROJECT",
+                    "text": "新视频",
+                    "subtitle": "在左侧对话或属性面板开始编辑",
+                    "duration": 3, "bg": "#0f1117",
+                    "animation": "fade_in_up", "transition": "fade"}],
+            }
+        else:
+            spec = hf_storyboard.build(
+                arc, message, audience=str(body.get("audience") or ""),
+                mood=str(body.get("mood") or ""),
+                fmt=str(body.get("format") or "9:16"),
+                fps=int(body.get("fps") or 30),
+                voice=str(body.get("voice") or "Tingting"))
+            spec["composition"]["id"] = name
         # 品牌 kit 注入（HF brand kits 语义）：Make Something 向导显式
         # 选 kit > workspace default pin > 无品牌保持 Arc 默认色板。
-        brand_name = str(body.get("brand") or "").strip()
+        brand_name = "" if blank else str(body.get("brand") or "").strip()
         if not brand_name:
             try:
                 broot = os.path.expanduser(os.environ.get(
@@ -1716,64 +2377,295 @@ class StudioServer:
             json.dump(spec, f, ensure_ascii=False, indent=1)
             f.write("\n")
         # 手动绑定（open_project 要求契约页已生成，而这里正是要生成它）
-        self.contract_path = os.path.join(d, "contract.html")
-        self.spec_path = spec_file
-        self.spec_dir = d
-        self.current_spec = spec
-        self._register_spec_paths(spec)
-        self._compose()   # 写项目目录的 contract.html
-        findings, errors, _, _ = hf_validate.validate(self.current_html)
+        with self._lock:
+            self.contract_path = os.path.join(d, "contract.html")
+            self.spec_path = spec_file
+            self.spec_dir = d
+            self.current_spec = spec
+            self._register_spec_paths(spec)
+            self._compose()   # 写项目目录的 contract.html
+            findings, errors, _, _ = hf_validate.validate(self.current_html)
         # 首剪的听觉维度（HF first-cut 产出"能看能听"的一条）：旁白
         # 后台生成——用户跳进编辑器时分镜已就绪，TTS 完成后刷新即见。
-        # 线程失败静默（无 say/音色环境 TTS 失败是常态）。
-        threading.Thread(target=self._safe_tts, daemon=True).start()
+        # 线程失败静默（无 say/音色环境 TTS 失败是常态）。空白工程不跑。
+        if not blank:
+            threading.Thread(target=self._safe_tts, args=(spec_file,),
+                             daemon=True).start()
         return {"name": name, "url": "/project/" + name,
                 "scenes": len(spec.get("scenes") or []),
                 "errors": errors}
 
-    def _safe_tts(self):
+    def _safe_tts(self, expected_spec_path=None):
         try:
-            self._run_tts()
-            self._compose()
+            self._run_tts(expected_spec_path=expected_spec_path)
         except Exception:
             pass
 
     def _cancel_bake(self):
         """终止进行中的导出（Export 面板的取消渲染）。"""
-        if not self.job or self.job["proc"].poll() is not None:
-            raise RuntimeError("无进行中的导出任务")
-        self.job["cancelled"] = True
-        self.job["proc"].terminate()
-        return {"cancelled": True}
+        with self._lock:
+            if not self.job or self.job["proc"].poll() is not None:
+                raise RuntimeError("无进行中的导出任务")
+            self.job["cancelled"] = True
+            self.job["proc"].terminate()
+            return {"cancelled": True}
 
     def _job_status(self, job_id):
-        if not self.job or self.job["id"] != job_id:
-            raise RuntimeError("无此任务")
-        proc = self.job["proc"]
-        running = proc.poll() is None
-        if not running and self.job["tail"] == "":
-            out = proc.stdout.read()
-            self.job["rc"] = proc.returncode
-            self.job["tail"] = out.strip()[-800:]
-            m = re.search(r"html_bake: (\S+\.mp4)", self.job["tail"])
-            if m:
-                self.job["out"] = m.group(1)
-        return {"running": running, "rc": self.job.get("rc", -1),
-                "cancelled": bool(self.job.get("cancelled")),
-                "out": self.job["out"], "elapsed": time.time() - self.job["start"],
-                "tail": self.job["tail"]}
+        with self._lock:
+            if not self.job or self.job["id"] != job_id:
+                raise RuntimeError("无此任务")
+            proc = self.job["proc"]
+            running = proc.poll() is None
+            if not running and not self.job["output_read"]:
+                output = proc.stdout.read().strip()
+                self.job["rc"] = proc.returncode
+                self.job["output_read"] = True
+                self.job["tail"] = (self.job["tail"] + "\n" + output).strip()[-800:]
+                if (self.job["rc"] != 0 and not self.job.get("cancelled")
+                        and not self.job["fallback"]):
+                    try:
+                        fallback_cmd = self._playwright_bake_cmd(*self.job["bake_args"])
+                        self.job["proc"] = subprocess.Popen(
+                            fallback_cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+                    except (OSError, RuntimeError) as exc:
+                        self.job["tail"] = (
+                            self.job["tail"] + "\nPlaywright 回退失败：" + str(exc))[-800:]
+                    else:
+                        self.job["fallback"] = True
+                        self.job["rc"] = -1
+                        self.job["output_read"] = False
+                        running = True
+                m = re.search(r"html_bake: (\S+\.mp4)", self.job["tail"])
+                if m:
+                    self.job["out"] = m.group(1)
+            return {"running": running, "rc": self.job.get("rc", -1),
+                    "cancelled": bool(self.job.get("cancelled")),
+                    "fallback": bool(self.job["fallback"]),
+                    "out": self.job["out"],
+                    "elapsed": time.time() - self.job["start"],
+                    "tail": self.job["tail"]}
 
     # ---- Agent / ASR / 素材导入（对位 Remotion「Make videos agentically」）----
     def _spec_root(self):
         return os.path.dirname(self.spec_path) if self.spec_path else self.spec_dir
 
-    def _apply_spec(self, spec):
-        """外部（Agent / import / LLM）产出的 spec 统一走校验 → 写回 → 重组。"""
+    def _materialize_lottie_assets(self, spec):
+        project_root = os.path.realpath(self._spec_root())
+        builtin_root = os.path.realpath(os.path.join(ROOT_DIR, "assets", "lottie"))
+        for scene in (spec.get("scenes") or []):
+            if not isinstance(scene, dict) or scene.get("type") != "lottie":
+                continue
+            src = scene.get("src")
+            if not isinstance(src, str) or os.path.isabs(src):
+                continue
+            normalized = src.replace("\\", "/")
+            if not normalized.startswith("assets/lottie/"):
+                continue
+            dest = os.path.realpath(os.path.join(project_root, normalized))
+            builtin = os.path.realpath(os.path.join(ROOT_DIR, normalized))
+            if not dest.startswith(project_root + os.sep):
+                continue
+            if not builtin.startswith(builtin_root + os.sep):
+                continue
+            if os.path.isfile(dest) or not os.path.isfile(builtin):
+                continue
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copyfile(builtin, dest)
+
+    def _apply_spec(self, spec, record=True):
+        """外部（Agent / import / LLM）产出的 spec 统一走校验 → 写回 → 重组。
+        撤销回放不记新快照（否则撤销栈会被撤销操作自身污染）。"""
         import hf_agent
         hf_agent.validate_spec(spec, self._spec_root())
-        self._record_run()
+        if record:
+            self._record_run()
         self._write_spec(spec)
         return self._compose()
+
+    def _import_web_scene(self, body):
+        """导入网页为 html 场景：本地 html 文件（data URL，存 assets/web/）
+        或外部网址（iframe src）。iframe 内可跑 JS、可加载整站。"""
+        if self.current_spec is None:
+            raise RuntimeError("未绑定 spec 文件")
+        import html as _html
+        import urllib.parse
+        root = self._spec_root()
+        url = str(body.get("url") or "").strip()
+        src = ""
+        if body.get("data"):
+            raw = str(body["data"])
+            name = os.path.basename(str(body.get("name") or "web.html"))
+            if not name.lower().endswith((".html", ".htm")):
+                name += ".html"
+            m = re.match(r"data:([^;,]*)(;base64)?,(.*)$", raw, re.S)
+            if not m:
+                raise RuntimeError("无效的 html 文件数据")
+            data = (base64.b64decode(m.group(3)) if m.group(2)
+                    else urllib.parse.unquote_to_bytes(m.group(3)))
+            d = os.path.join(root, "assets", "web")
+            os.makedirs(d, exist_ok=True)
+            safe = re.sub(r"[^\w.\-]", "_", name) or "web.html"
+            with open(os.path.join(d, safe), "wb") as fh:
+                fh.write(data)
+            src = "assets/web/" + safe
+        elif url:
+            if not re.match(r"^https?://", url, re.I):
+                raise RuntimeError("网址需以 http:// 或 https:// 开头")
+            src = url
+        else:
+            raise RuntimeError("请填写网址或选择本地 html 文件")
+        try:
+            dur = float(body.get("duration") or 6)
+        except (TypeError, ValueError):
+            dur = 6.0
+        dur = max(0.5, dur)
+        iframe = ('<iframe src="%s" style="width:100%%;height:100%%;border:0;'
+                  'display:block;background:#000" loading="lazy"></iframe>'
+                  % _html.escape(src, quote=True))
+        spec = copy.deepcopy(self.current_spec)
+        scenes = spec.setdefault("scenes", [])
+        scenes.append({"type": "html", "html": iframe, "css": "",
+                       "duration": dur, "bg": body.get("bg") or "#000000",
+                       "animation": "none", "transition": "none"})
+        composed = self._apply_spec(spec)
+        return {"scene_index": len(scenes) - 1, "src": src,
+                "composed": composed, "spec": self.current_spec}
+
+    def _digital_human_catalog(self):
+        import hf_digital_human
+        return hf_digital_human.catalog(self._spec_root())
+
+    def _digital_human_upload(self, body):
+        import hf_digital_human
+        return hf_digital_human.save_avatar(
+            self._spec_root(), body.get("name"), body.get("data"))
+
+    def _digital_human_avatar(self, avatar_id):
+        import hf_digital_human
+        root = self._spec_root()
+        avatar = next((a for a in hf_digital_human.list_avatars(root)
+                       if a["id"] == avatar_id), None)
+        if avatar is None:
+            raise RuntimeError("未知人物素材")
+        if avatar.get("file"):
+            full = hf_digital_human.avatar_file(root, avatar_id)
+            ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            with open(full, "rb") as fh:
+                return fh.read(), ctype
+        label = avatar["name"].replace("Presenter ", "P")
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320">'
+               '<rect width="320" height="320" rx="28" fill="#172033"/>'
+               f'<circle cx="160" cy="120" r="58" fill="{avatar["color"]}"/>'
+               f'<path d="M52 320v-52a108 108 0 0 1 216 0v52" fill="{avatar["color"]}"/>'
+               f'<text x="160" y="300" text-anchor="middle" fill="white" '
+               f'font-family="sans-serif" font-size="30">{label}</text></svg>')
+        return svg, "image/svg+xml"
+
+    def _start_digital_human(self, body):
+        import hf_digital_human
+        if self.current_spec is None:
+            raise RuntimeError("未绑定 spec 文件")
+        root = os.path.realpath(self._spec_root())
+        opts = hf_digital_human.normalize_options(body.get("options"), root)
+        with self._lock:
+            job_id = self.digital_human_seq
+            self.digital_human_seq += 1
+            job = {"id": job_id, "options": opts, "project": root,
+                   "spec_path": self.spec_path, "running": True, "done": False,
+                   "progress": 0, "stage": "等待生成", "error": None,
+                   "inserted": False, "scene_index": None, "cached": False,
+                   "auto_insert": bool(body.get("auto_insert", True)),
+                   "start": time.time()}
+            self.digital_human_jobs[job_id] = job
+        threading.Thread(target=self._digital_human_thread, args=(job,),
+                         daemon=True).start()
+        return {"id": job_id, **self._digital_human_status(job_id)}
+
+    def _digital_human_thread(self, job):
+        import hf_digital_human
+        root = job["project"]
+        try:
+            def progress(value, stage):
+                with self._lock:
+                    job["progress"] = value
+                    job["stage"] = stage
+            opts, rel, duration, cached = hf_digital_human.generate(
+                job["options"], root, progress)
+            full = os.path.realpath(os.path.join(root, rel))
+            with self._lock:
+                job.update({"output": rel, "duration": duration,
+                            "cached": cached})
+                self.external_files.add(full)
+            if job["auto_insert"]:
+                self._insert_digital_human(job["id"])
+        except Exception as exc:
+            with self._lock:
+                job["error"] = str(exc)
+                job["stage"] = "生成失败"
+        finally:
+            with self._lock:
+                job["running"] = False
+                job["done"] = True
+
+    def _digital_human_status(self, job_id):
+        with self._lock:
+            job = self.digital_human_jobs.get(job_id)
+            if job is None:
+                raise RuntimeError("无此数字人任务")
+            result = {k: v for k, v in job.items() if k != "spec_path"}
+            result["elapsed"] = round(time.time() - job["start"], 2)
+            if job.get("output"):
+                full = os.path.realpath(os.path.join(job["project"], job["output"]))
+                result["preview_url"] = EXTERNAL_ASSET_PREFIX + full
+            return result
+
+    def _insert_digital_human(self, job_id, after_index=None):
+        import hf_agent
+        with self._lock:
+            job = self.digital_human_jobs.get(job_id)
+            if job is None or not job.get("output"):
+                raise RuntimeError("数字人尚未生成完成")
+            if job.get("inserted"):
+                return {"scene_index": job["scene_index"], "inserted": False}
+            if (not self.spec_path or
+                    os.path.realpath(self._spec_root()) != job["project"]):
+                raise RuntimeError("项目已切换，请返回原项目插入数字人")
+            spec = copy.deepcopy(self.current_spec)
+            scenes = spec.get("scenes") or []
+            if after_index is None:
+                pos = len(scenes)
+            else:
+                after_index = int(after_index)
+                if not 0 <= after_index < len(scenes):
+                    raise ValueError("插入位置无效")
+                pos = after_index + 1
+            opts = job["options"]
+            scene = {"type": "html", "html": "", "css": "", "bg": "#000000",
+                     "duration": job["duration"], "animation": "none",
+                     "transition": "none", "video": job["output"],
+                     "digital_human": {**opts, "job_id": job_id,
+                                       "output": job["output"]}}
+            if pos:
+                anchor = scenes[pos - 1]
+                if "start" in anchor or int(anchor.get("track") or 0) > 0:
+                    meta = (parse_scenes(self.current_html) or [None] * len(scenes))[pos - 1]
+                    end = (float(meta.get("start", 0)) if meta else 0) + \
+                        float(anchor.get("duration") or job["duration"])
+                    scene["track"] = int(anchor.get("track") or 0)
+                    scene["start"] = round(end, 3)
+            scenes.insert(pos, scene)
+            spec["scenes"] = scenes
+            hf_agent.validate_spec(spec, self._spec_root())
+            self._record_run("插入 AI 数字人")
+            self._write_spec(spec)
+            composed = self._compose()
+            if not composed.get("ok"):
+                raise RuntimeError("数字人已写入，但契约校验未通过")
+            job["inserted"] = True
+            job["scene_index"] = pos
+            return {"scene_index": pos, "inserted": True,
+                    "duration": job["duration"]}
 
     PROJECT_RUNS_MAX = 20
 
@@ -1816,31 +2708,41 @@ class StudioServer:
         """撤销第 idx 轮（0-based）：恢复该轮之前的状态，丢弃该轮及之后
         的所有轮（时间线一致性）。"""
         runs = self._load_runs()
-        if not (0 <= idx < len(runs)):
-            raise RuntimeError(f"run {idx} 不存在（共 {len(runs)} 轮）")
+        if not runs:
+            raise RuntimeError("当前没有可撤销的历史记录")
+        if idx is None or not (0 <= idx < len(runs)):
+            idx = len(runs) - 1
         run = runs[idx]
         spec_before = run.get("spec_before")
         if not isinstance(spec_before, dict) or not spec_before.get("scenes"):
             raise RuntimeError(f"run {idx} 没有可恢复的快照")
         runs = runs[:idx]
         self._save_runs(runs)
-        return self._apply_spec(spec_before)
+        self._restore_trash(run.get("gc_batch"))  # 只恢复这轮清理的资源
+        return self._apply_spec(spec_before, record=False)
 
-    def _run_tts(self):
-        if self.spec_path is None:
-            raise RuntimeError("未绑定 spec 文件")
+    def _run_tts(self, expected_spec_path=None):
+        with self._lock:
+            spec_path = self.spec_path
+            if spec_path is None:
+                raise RuntimeError("未绑定 spec 文件")
+            if expected_spec_path and spec_path != expected_spec_path:
+                return {"generated": "", "spec": self.current_spec}
         proc = subprocess.run(
             [sys.executable, os.path.join(TOOLS_DIR, "hf_tts.py"),
-             self.spec_path, "-o", self.spec_path],
+             spec_path, "-o", spec_path],
             capture_output=True, text=True, timeout=600)
         if proc.returncode != 0:
             raise RuntimeError(proc.stderr[-400:] or "TTS 失败")
-        self.current_spec = self._load_spec()
-        # 旁白字幕依赖 narration——重组契约页把字幕 DOM 带进去
-        # （不重组的话预览/导出里字幕永远不出现，用户观感"TTS 没用"）。
-        self._compose()
-        return {"generated": proc.stdout.strip()[-200:],
-                "spec": self.current_spec}
+        with self._lock:
+            if expected_spec_path and self.spec_path != expected_spec_path:
+                return {"generated": "", "spec": self.current_spec}
+            self.current_spec = self._load_spec()
+            # 旁白字幕依赖 narration——重组契约页把字幕 DOM 带进去
+            # （不重组的话预览/导出里字幕永远不出现，用户观感"TTS 没用"）。
+            self._compose()
+            return {"generated": proc.stdout.strip()[-200:],
+                    "spec": self.current_spec}
 
     def _run_import(self, opts):
         import hf_import
@@ -2060,20 +2962,30 @@ class StudioServer:
                                        encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
                     continue
-                b["_default"] = (f[:-5] == pinned)
+                base_name = f[:-5]
+                b["_id"] = base_name
+                b["_default"] = (base_name == pinned)
                 # Files 清单（HF kit 的 Files 分类）：该 kit 专属的
                 # 落盘文件（JSON/logo/截图），相对路径+大小。
-                base_name = f[:-5]
                 files = []
                 for rel in (f, "assets/" + base_name + "-logo.png",
                             "assets/" + base_name + "-logo.jpg",
                             "assets/" + base_name + "-logo.svg",
                             "assets/" + base_name + "-logo.webp",
-                            "shots/" + base_name + "-home.jpg"):
+                            "shots/" + base_name + "-home.jpg",
+                            "shots/" + base_name + "-mid.jpg",
+                            "shots/" + base_name + "-low.jpg"):
                     fp = os.path.join(d, rel)
                     if os.path.isfile(fp):
                         files.append({"path": rel,
                                       "bytes": os.path.getsize(fp)})
+                seen_f = {x["path"] for x in files}
+                for extra in ((b.get("product_surfaces") or []) + (b.get("context_files") or []) +
+                              (b.get("font_files") or []) + (b.get("audio_files") or [])):
+                    rp = str((extra or {}).get("path") or "").strip()
+                    if rp and rp not in seen_f and os.path.isfile(os.path.join(d, rp)):
+                        seen_f.add(rp)
+                        files.append({"path": rp, "bytes": os.path.getsize(os.path.join(d, rp))})
                 b["_files"] = files
                 kits.append(b)
         return {"brands": kits}
@@ -2084,6 +2996,8 @@ class StudioServer:
         url = str(body.get("url") or "").strip()
         if not url:
             raise ValueError("需要 url")
+        if url.lower().startswith("file://"):
+            raise ValueError("HTTP 接口不允许扫描本地 file:// URL")
         name = re.sub(r"[^\w\-]", "", str(body.get("name") or ""))[:24]
         if not name:
             host = url.split("//", 1)[-1].split("/", 1)[0]
@@ -2112,6 +3026,8 @@ class StudioServer:
         """default pin（HF brand kits 的 default 语义）：新项目创建时
         自动应用该品牌；name 为空 = 取消 pin。"""
         name = str(body.get("name") or "").strip()
+        if name and not re.fullmatch(r"[\w\-]+", name):
+            raise ValueError("品牌名不合法")
         d = self._brands_dir()
         os.makedirs(d, exist_ok=True)
         pin = os.path.join(d, ".default")
@@ -2125,14 +3041,359 @@ class StudioServer:
             fh.write(name + "\n")
         return {"ok": True, "default": name}
 
-    def _run_agent(self, message):
+    def _brand_create_video(self, body):
+        """基于已扫描品牌（站点核心文案 + 截图 + Logo + 色板）一键创建宣传视频项目。"""
         import hf_agent
-        result = hf_agent.handle(message, self.current_spec, self._spec_root())
+        import hf_storyboard
+        import hf_validate
+        name = str(body.get("name") or "").strip()
+        if not name or not re.fullmatch(r"[\w\-]+", name):
+            raise ValueError("品牌名不合法")
+        bdir = self._brands_dir()
+        bfile = os.path.join(bdir, name + ".json")
+        if not os.path.isfile(bfile):
+            raise ValueError(f"品牌 {name} 不存在")
+        brand = json.load(open(bfile, encoding="utf-8"))
+        summary = brand.get("site_summary") or {}
+        vdict = brand.get("voice") if isinstance(brand.get("voice"), dict) else {}
+        hero = str(summary.get("hero_title") or brand.get("logo_text") or name).strip()
+        sub = str(vdict.get("tagline") or summary.get("hero_subtitle") or summary.get("description") or brand.get("description") or "品牌官网核心亮点").strip()
+        bullets = [str(b).strip() for b in (summary.get("bullets") or vdict.get("say") or []) if str(b).strip()]
+        host = str(brand.get("source_url") or "").split("//")[-1].split("/")[0]
+
+        fmt = str(body.get("format") or "16:9")
+        if fmt not in ("16:9", "9:16", "1:1", "4:5"):
+            fmt = "16:9"
+        slug = re.sub(r"[^\w\-]", "-", f"{name}-launch").strip("-")[:28]
+        proj_dir = self._projects_root()
+        os.makedirs(proj_dir, exist_ok=True)
+        cand = slug
+        n = 2
+        while os.path.exists(os.path.join(proj_dir, cand)):
+            cand = f"{slug}-{n}"
+            n += 1
+        d = os.path.join(proj_dir, cand)
+        os.makedirs(os.path.join(d, "assets"), exist_ok=True)
+
+        # 把品牌 logo 和网站首屏截图拷贝进项目 assets/，确保离线沙箱播放与导出可用
+        logo_rel = ""
+        li = brand.get("logo_image") or ""
+        if li:
+            src_logo = os.path.join(bdir, li) if not os.path.isabs(li) else li
+            if os.path.isfile(src_logo):
+                dst_logo = os.path.join(d, "assets", os.path.basename(src_logo))
+                shutil.copy2(src_logo, dst_logo)
+                logo_rel = "assets/" + os.path.basename(src_logo)
+                brand["logo_src"] = logo_rel
+        surf_cands = []
+        if brand.get("screenshot"):
+            surf_cands.append((brand["screenshot"], "首页首屏概览"))
+        for sf in (brand.get("product_surfaces") or []):
+            sp = (sf or {}).get("path")
+            if sp and all(sp != x[0] for x in surf_cands):
+                surf_cands.append((sp, (sf or {}).get("label") or "核心界面"))
+        surface_rels = []
+        for sp, slbl in surf_cands[:3]:
+            src_shot = os.path.join(bdir, sp) if not os.path.isabs(sp) else sp
+            if os.path.isfile(src_shot):
+                dst_shot = os.path.join(d, "assets", "brand-" + os.path.basename(src_shot))
+                shutil.copy2(src_shot, dst_shot)
+                surface_rels.append(("assets/" + os.path.basename(dst_shot), slbl))
+        shot_rel = surface_rels[0][0] if surface_rels else ""
+
+        pal = brand.get("palette") or ["#1a1a2e", "#16213e", "#0f3460"]
+        bg_c = brand.get("background") or pal[0]
+        ink_c = brand.get("text_color") or "#f0f0f5"
+        tts_v = brand.get("tts_voice") or (brand.get("voice") if isinstance(brand.get("voice"), str) else "Tingting")
+        spec = hf_storyboard.build("launch", hero, fmt=fmt, voice=tts_v)
+        scenes = [
+            {
+                "type": "title",
+                "kicker": host.upper() if host else name.upper(),
+                "text": hero[:60],
+                "subtitle": sub[:100],
+                "duration": 3.5,
+                "bg": bg_c,
+                "text_color": ink_c,
+                "animation": "fade_in_up",
+            },
+            {
+                "type": "list",
+                "kicker": "CORE HIGHLIGHTS",
+                "text": "为什么选择 " + (brand.get("logo_text") or name),
+                "items": bullets[:3] if bullets else [
+                    sub[:32] or "更简洁直观的使用体验",
+                    "开箱即用，效率大幅提升",
+                    "全流程确定性品质交付",
+                ],
+                "duration": 4.0,
+                "bg": pal[0],
+                "text_color": "#ffffff",
+                "animation": "slide_in_left",
+                "transition": "fade",
+            },
+        ]
+        if shot_rel:
+            scenes.append({
+                "type": "text",
+                "kicker": "LIVE PREVIEW",
+                "text": (hero[:36] + " · 真实界面一览") if hero else "官网实景概览",
+                "content": [{"text": (summary.get("description") or sub)[:70]}],
+                "image": {"src": shot_rel, "mode": "backdrop"},
+                "duration": 3.8,
+                "bg": bg_c,
+                "text_color": "#ffffff",
+                "animation": "zoom_in",
+                "transition": "wipe",
+            })
+        if len(surface_rels) >= 2:
+            scenes.append({
+                "type": "text",
+                "kicker": "FEATURE TOUR",
+                "text": surface_rels[1][1],
+                "content": [{"text": (bullets[1] if len(bullets) > 1 else sub)[:70]}],
+                "image": {"src": surface_rels[1][0], "mode": "backdrop"},
+                "duration": 3.5,
+                "bg": bg_c,
+                "text_color": "#ffffff",
+                "animation": "fade_in_up",
+                "transition": "slide-left",
+            })
+        scenes.append({
+            "type": "stats",
+            "kicker": "BY THE NUMBERS",
+            "value": (bullets[0][:12] if bullets and re.search(r"\d", bullets[0]) else "10×"),
+            "description": bullets[-1][:48] if bullets else "全面提速工作流程",
+            "duration": 3.2,
+            "bg": pal[min(1, len(pal) - 1)],
+            "text_color": "#ffffff",
+            "animation": "pop_in",
+            "transition": "slide-left",
+        })
+        scenes.append({
+            "type": "outro",
+            "text": brand.get("outro_text") or (f"立即访问 {host}" if host else f"探索 {name}"),
+            "duration": 2.8,
+            "bg": pal[min(2, len(pal) - 1)],
+            "text_color": "#ffffff",
+            "animation": "fade_in",
+            "transition": "fade",
+        })
+        spec["scenes"] = scenes
+        spec["background"] = bg_c
+        spec["composition"]["id"] = cand
+        spec["transitions"] = {"type": "fade", "duration": 0.45}
+        spec, _ = hf_agent.apply_brand(spec, brand)
+
+        spec_file = os.path.join(d, "spec.json")
+        with open(spec_file, "w", encoding="utf-8") as f:
+            json.dump(spec, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        with self._lock:
+            self.contract_path = os.path.join(d, "contract.html")
+            self.spec_path = spec_file
+            self.spec_dir = d
+            self.current_spec = spec
+            self._register_spec_paths(spec)
+            self._compose()
+            _, errors, _, _ = hf_validate.validate(self.current_html)
+        return {"ok": True, "name": cand, "url": "/project/" + cand,
+                "scenes": len(scenes), "errors": errors}
+
+    def _scan_media_files(self, root_dir, extra_exts=None):
+        """扫描项目目录下可用本地图片/音视频相对路径（排除缓存）。"""
+        out = []
+        if not root_dir or not os.path.isdir(root_dir):
+            return out
+        exts = {".jpg", ".jpeg", ".png", ".webp", ".svg", ".gif",
+                ".mp4", ".mov", ".webm", ".mp3", ".wav", ".m4a"}
+        if extra_exts:
+            exts = exts | set(extra_exts)
+        base_depth = root_dir.rstrip(os.sep).count(os.sep)
+        for cur, dirs, files in os.walk(root_dir):
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".")
+                             and d not in ("__thumbs__", "node_modules"))
+            if cur.count(os.sep) - base_depth > 2:
+                dirs[:] = []
+                continue
+            for fn in sorted(files):
+                if fn.startswith("."):
+                    continue
+                is_lottie = False
+                if os.path.splitext(fn)[1].lower() == ".json":
+                    try:
+                        with open(os.path.join(cur, fn), "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                        is_lottie = (isinstance(data, dict) and
+                                     isinstance(data.get("layers"), list) and
+                                     "fr" in data)
+                    except (OSError, json.JSONDecodeError):
+                        pass
+                if os.path.splitext(fn)[1].lower() in exts or is_lottie:
+                    rel = os.path.relpath(os.path.join(cur, fn), root_dir)
+                    out.append(rel)
+                    if len(out) >= 80:
+                        return out
+        return out
+
+    def _scan_project_files(self, root_dir):
+        """扫描项目目录下所有工程文件与媒体资产（含 json/html/md/jsonl 等）。"""
+        return self._scan_media_files(
+            root_dir,
+            extra_exts={".json", ".html", ".md", ".txt", ".jsonl", ".css", ".js", ".srt", ".vtt"},
+        )
+
+    # 生成资源清理：删场景后把不再被 spec 引用的 TTS 缓存移到
+    # <项目>/.trash/<批次>/；时间轴清空时连旧导出与素材库（assets/、
+    # imported/）一起清。不直接删盘——撤销或手工都能找回。
+    _GEN_EXPORT_RE = re.compile(
+        r"^spec .+\.(?:mp4|webm|mov|html_elements\.json)$")
+    _GEN_ROOT_FILES = ("spec.voice.m4a", "spec.script.txt", "spec.narrated.json")
+
+    def _trash_root(self):
+        root = self.spec_dir
+        return os.path.join(root, ".trash") if root else None
+
+    def _gc_orphan_assets(self, include_exports=False):
+        """清理 spec 不再引用的生成资源，返回 {moved, batch}。
+        include_exports=True（时间轴已清空）时一并清理旧导出与素材库。"""
+        root = self.spec_dir
+        if not root or not os.path.isdir(root) or self.current_spec is None:
+            return {"moved": [], "batch": None}
+        spec_text = json.dumps(self.current_spec, ensure_ascii=False)
+        candidates = []
+        scan_dirs = ["voice"]
+        if include_exports:
+            scan_dirs += ["assets", "imported"]
+        for sub in scan_dirs:
+            base = os.path.join(root, sub)
+            if not os.path.isdir(base):
+                continue
+            for cur, dirs, files in os.walk(base):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                for fn in files:
+                    if not fn.startswith("."):
+                        candidates.append(
+                            os.path.relpath(os.path.join(cur, fn), root))
+        if include_exports:
+            for fn in sorted(os.listdir(root)):
+                p = os.path.join(root, fn)
+                if (os.path.isfile(p) and not fn.startswith(".") and
+                        (self._GEN_EXPORT_RE.match(fn) or
+                         fn in self._GEN_ROOT_FILES)):
+                    candidates.append(fn)
+        batch = time.strftime("%Y%m%d-%H%M%S")
+        dest_root = os.path.join(self._trash_root(), batch)
+        n = 1
+        while os.path.exists(dest_root):   # 同一秒内多次清理不能合并批次
+            batch = time.strftime("%Y%m%d-%H%M%S") + f"-{n}"
+            dest_root = os.path.join(self._trash_root(), batch)
+            n += 1
+        moved = []
+        for rel in candidates:
+            if rel in spec_text or os.path.basename(rel) in spec_text:
+                continue
+            src = os.path.join(root, rel)
+            dest = os.path.join(dest_root, rel)
+            try:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.move(src, dest)
+                moved.append(rel)
+            except OSError:
+                continue
+        if moved:
+            try:
+                with open(os.path.join(dest_root, "manifest.json"),
+                          "w", encoding="utf-8") as f:
+                    json.dump({"ts": batch, "files": moved}, f,
+                              ensure_ascii=False)
+            except OSError:
+                pass
+        return {"moved": moved, "batch": batch if moved else None}
+
+    def _restore_trash(self, batch):
+        """撤销时把 .trash 中指定批次搬回原位（不覆盖现有文件）。"""
+        trash = self._trash_root()
+        root = self.spec_dir
+        if not batch or not trash or not root or not os.path.isdir(trash):
+            return 0
+        restored = 0
+        bdir = os.path.join(trash, batch)
+        if os.path.isdir(bdir):
+            for cur, dirs, files in os.walk(bdir):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                for fn in files:
+                    if cur == bdir and fn == "manifest.json":
+                        continue
+                    src = os.path.join(cur, fn)
+                    dest = os.path.join(root, os.path.relpath(src, bdir))
+                    if os.path.exists(dest):
+                        continue
+                    try:
+                        os.makedirs(os.path.dirname(dest) or root,
+                                    exist_ok=True)
+                        shutil.move(src, dest)
+                        restored += 1
+                    except OSError:
+                        continue
+            shutil.rmtree(bdir, ignore_errors=True)
+        return restored
+
+    def _set_run_gc_batch(self, batch):
+        """把本次清理批次记到刚压入的 run 上，撤销时只回滚这一批。"""
+        if not batch:
+            return
+        runs = self._load_runs()
+        if not runs:
+            return
+        runs[-1]["gc_batch"] = batch
+        self._save_runs(runs)
+
+    def _effective_llm_config(self):
+        with self._lock:
+            cfg = dict(self._llm_config)
+        # 三级回退: 内存 → 环境变量 → 持久化文件（~/.xmedia/llm.json）
+        if not cfg.get("endpoint"):
+            cfg = {"endpoint": str(cfg.get("endpoint") or "")}
+            cfg_path = os.path.expanduser("~/.xmedia/llm.json")
+            try:
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+            except (OSError, ValueError):
+                pass
+        ep = str(cfg.get("endpoint") or os.environ.get(
+            "XMEDIA_LLM_ENDPOINT", "")).strip()
+        key = str(cfg.get("api_key") or os.environ.get(
+            "XMEDIA_LLM_API_KEY", "")).strip()
+        model = str(cfg.get("model") or os.environ.get(
+            "XMEDIA_LLM_MODEL", "deepseek-v4-flash")).strip() or "deepseek-v4-flash"
+        return {"endpoint": ep, "api_key": key, "model": model,
+                "configured": bool(ep)}
+
+    def _run_agent(self, message, context=None, on_step=None, on_phase=None,
+                   should_cancel=None):
+        import hf_agent
+        with self._lock:
+            before_scenes = copy.deepcopy(
+                (self.current_spec or {}).get("scenes") or [])
+            cur_spec = copy.deepcopy(self.current_spec)
+            spec_root = self._spec_root()
+            llm_cfg = self._effective_llm_config()
+            hist = self._chat_history_tail()
+        result = hf_agent.handle(
+            message, cur_spec, spec_root, context=context,
+            history=hist, llm_config=llm_cfg, on_step=on_step,
+            on_phase=on_phase, should_cancel=should_cancel)
         out = {"reply": result.get("reply", ""), "mode": result.get("mode"),
-               "action": result.get("action")}
+               "action": result.get("action"),
+               "suggestions": result.get("suggestions") or [],
+               "choices": result.get("choices") or []}
         if "spec" in result:
+            self._record_run(message, result.get("mode") or "api")
             out["composed"] = self._apply_spec(result["spec"])
             out["spec"] = self.current_spec
+            out["diff"] = self._spec_diff_summary(
+                before_scenes, (self.current_spec or {}).get("scenes") or [])
         action, args = result.get("action"), result.get("args") or {}
         try:
             if action == "tts":
@@ -2146,12 +3407,12 @@ class StudioServer:
                 out["asr"] = self._run_asr(args)
             elif action == "reference":
                 out["reference"] = self._run_reference(args)
+            elif action == "digital_human":
+                out["digital_human"] = self._start_digital_human(args)
             elif action == "recompose":
                 out["composed"] = self._compose()
         except Exception as e:
             emsg = str(e)
-            # 目录不存在属于「用户输入问题」，回成普通助手提示，避免前端弹出
-            # 红色「请求失败」；其余（compose 失败等）仍作为 error 上报。
             if action == "import" and emsg.startswith("素材目录不存在"):
                 out["reply"] = emsg
                 out["mode"] = "help"
@@ -2159,6 +3420,22 @@ class StudioServer:
                 out["error"] = emsg
                 out.setdefault("reply", "")
                 out["reply"] += f"（动作执行失败：{emsg}）"
+        steps = [{"kind": "think", "label": "解析指令并匹配处理规则",
+                  "status": "done"}]
+        if "spec" in result:
+            steps.append({"kind": "edit",
+                          "label": "应用 spec 变更并热重组预览",
+                          "status": "done"})
+        if action:
+            steps.append({"kind": "check", "label": f"执行动作：{action}",
+                          "status": "done"})
+        if out.get("error"):
+            steps.append({"kind": "stop", "label": "动作执行失败",
+                          "status": "done"})
+        out["steps"] = steps
+        self._chat_log(message, out.get("reply", ""), out.get("mode") or "rule",
+                       diff=out.get("diff"), suggestions=out.get("suggestions"),
+                       choices=out.get("choices"), steps=steps)
         return out
 
     AGENT_CHAT_TIMEOUT_S = 900
@@ -2202,8 +3479,8 @@ class StudioServer:
                 return {"cli": name, "cmd": cmd, "path": path}
         return {"cli": None}
 
-    def _chat_history_tail(self):
-        path = os.path.join(self._spec_root(), "chat.jsonl")
+    def _chat_history_tail(self, limit=None):
+        path = os.path.join(self._spec_root() or ".", "chat.jsonl")
         rounds = []
         try:
             with open(path, "r", encoding="utf-8") as f:
@@ -2216,21 +3493,71 @@ class StudioServer:
                             pass
         except OSError:
             pass
-        return rounds[-self.AGENT_HISTORY_ROUNDS:]
+        n = self.AGENT_HISTORY_ROUNDS if limit is None else limit
+        return rounds[-n:]
 
-    def _chat_log(self, message, reply, backend):
+    def _clear_chat_history(self):
+        root = self._spec_root()
+        if not root:
+            return {"ok": True}
+        path = os.path.join(root, "chat.jsonl")
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            pass
+        return {"ok": True}
+
+    def _chat_log(self, message, reply, backend, diff=None, steps=None,
+                  suggestions=None, choices=None, thinking=None):
         """对话历史持久化：<spec 根>/chat.jsonl 逐行追加（失败不阻塞）。"""
-        path = os.path.join(self._spec_root(), "chat.jsonl")
+        root = self._spec_root()
+        if not root or not os.path.isdir(root):
+            return
+        path = os.path.join(root, "chat.jsonl")
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+               "backend": backend, "user": message, "assistant": reply}
+        if diff:
+            rec["diff"] = diff
+        if steps:
+            rec["steps"] = steps[-8:]
+        if thinking:
+            # 流式过程留档：刷新页面后仍可展开查看（限 4000 字符）
+            rec["thinking"] = str(thinking)[-4000:]
+        if suggestions:
+            rec["suggestions"] = suggestions[:4]
+        if choices:
+            rec["choices"] = choices[:4]
         try:
             with open(path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(
-                    {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                     "backend": backend, "user": message,
-                     "assistant": reply}, ensure_ascii=False) + "\n")
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         except OSError:
             pass
 
-    def _agent_chat_body(self, message, probe):
+    @staticmethod
+    def _format_context_block(context):
+        if not isinstance(context, dict) or not context:
+            return ""
+        parts = []
+        idx = context.get("scene_index")
+        if isinstance(idx, int) and not isinstance(idx, bool) and idx >= 0:
+            parts.append(f"- 当前选中镜头：第 {idx + 1} 镜（spec.scenes[{idx}]）")
+        t = context.get("current_time")
+        if isinstance(t, (int, float)) and not isinstance(t, bool) and t >= 0:
+            parts.append(f"- 当前播放头位置：{t:.2f}s")
+        cap = context.get("selected_caption_idx")
+        if isinstance(cap, int) and not isinstance(cap, bool) and cap >= 0:
+            parts.append(f"- 当前选中字幕段：第 {cap + 1} 段（captions.segments[{cap}]）")
+        box = context.get("draw_bounds")
+        if isinstance(box, (list, tuple)) and len(box) == 4:
+            parts.append(
+                f"- 用户在预览画面圈选了归一化区域（左上→右下比例）："
+                f"x={box[0]:.0%}~{box[2]:.0%}, y={box[1]:.0%}~{box[3]:.0%}")
+        if not parts:
+            return ""
+        return "\n【当前界面焦点上下文（代词如「这里/这镜」默认指此位置）】\n" + "\n".join(parts) + "\n"
+
+    def _agent_chat_body(self, message, probe, context=None):
         """agent prompt 构造（路径/skill 工作流/叙事纪律/历史）。"""
         spec_path = self.spec_path or ""
         root = self._spec_root()
@@ -2254,11 +3581,19 @@ class StudioServer:
                     rules = brand.get("rules") or {}
                     dos = rules.get("dos") or []
                     donts = rules.get("donts") or []
-                    if dos or donts:
+                    vdict = brand.get("voice") if isinstance(brand.get("voice"), dict) else {}
+                    bdesc = brand.get("description") or ""
+                    cfs = brand.get("context_files") or []
+                    if dos or donts or vdict or bdesc or cfs:
                         brand_rules = (
                             "\n【品牌规则（brand kit，必须遵守）】\n"
+                            + (f"- 品牌描述：{bdesc}\n" if bdesc else "")
+                            + (f"- 表达语调：{vdict.get('tone')}\n" if vdict.get("tone") else "")
+                            + (f"- 推荐口号/用词：{'、'.join(vdict.get('say') or [])}\n" if vdict.get("say") else "")
+                            + (f"- 禁止表达：{'、'.join(vdict.get('never_say') or [])}\n" if vdict.get("never_say") else "")
                             + ("".join(f"- 应该：{d}\n" for d in dos))
-                            + ("".join(f"- 禁止：{d}\n" for d in donts)))
+                            + ("".join(f"- 禁止：{d}\n" for d in donts))
+                            + ("".join(f"- 参考文档[{c.get('name')}]: {c.get('excerpt', '')[:200]}\n" for c in cfs[:3])))
         except (OSError, json.JSONDecodeError, ValueError):
             pass
         # 叙事纪律注入：spec.storyboard.direction 存在时（HF Storyboard
@@ -2292,6 +3627,21 @@ class StudioServer:
                              "agent）改过的话，在那些改动之上继续，永不撤销"
                              "人的修改\n")
                 break
+        ctx_block = self._format_context_block(context)
+        presets_hint = ""
+        try:
+            import hf_compose
+            presets = hf_compose._design_presets()
+            if presets:
+                presets_hint = "\n【可用设计预设（spec.design 可填预设名）】" + "、".join(
+                    f"{k}({(v.get('description') or '').split('：')[0]})"
+                    for k, v in sorted(presets.items()))
+        except Exception:
+            pass
+        media_hint = ""
+        media_files = self._scan_media_files(root)
+        if media_files:
+            media_hint = "\n【项目可用本地素材】" + "、".join(media_files[:20])
         return (
             "你在 xmedia-kit Studio 的 agent 模式里，与用户一起编辑这个"
             "文件夹里的视频项目。像终端里的编码 agent 一样读用户消息。\n"
@@ -2302,6 +3652,7 @@ class StudioServer:
             "【文件白名单】只编辑 spec.json 与 contract.html（以及你自己"
             "创建的临时文件）；chat.jsonl / project.json / __thumbs__/ 是"
             "应用自己的，读可以、永不删除或改动。\n"
+            f"{hist_note}"
             "【历史感知】改一个已存在的项目前，看 project.json 的 runs："
             "你上一次编辑之后由人或其他 agent 做的改动，要在那些改动之上"
             "继续，永不撤销它们。\n"
@@ -2322,7 +3673,7 @@ class StudioServer:
             f"- 【skill 工作流】大改动（新项目/多场景结构）先读 "
             f"{ROOT_DIR}/skills/launch/SKILL.md 按其 Order 执行；技能"
             "清单里没有的技能，看 skills/ 目录下有没有对应的 SKILL.md\n"
-            f"{brand_rules}{discipline}\n"
+            f"{presets_hint}{media_hint}{brand_rules}{discipline}{ctx_block}\n"
             f"最近对话（供参考）：\n{hist_txt}\n\n用户请求：{message}\n")
 
     def _spec_diff_summary(self, before_scenes, after_scenes):
@@ -2339,158 +3690,398 @@ class StudioServer:
                     out.append(f"镜{i+1}.{k}: {sb_} → {sa_}")
         return out[:10]
 
-    def _start_agent_chat(self, message):
-        """agent chat job 化：后台线程驱动 CLI，前端轮询 tail——
-        HF 的 agent 过程可视化（"正在改第 2 镜…"实时可见）。"""
+    def _start_agent_chat(self, message, context=None):
+        """agent chat job 化：已配置 API 模型时优先由 API 模型驱动；否则驱动本地 CLI。"""
+        llm_cfg = self._effective_llm_config()
+        if llm_cfg.get("configured"):
+            model_name = llm_cfg.get("model") or "API"
+            with self._lock:
+                job_id = self.agent_chat_seq
+                self.agent_chat_seq += 1
+                job = {"id": job_id, "message": message, "agent": model_name,
+                       "running": True, "tail": f"正在调用 {model_name} 生成方案与画面…",
+                       "reply": "",
+                       "steps": [
+                           {"kind": "think", "label": f"接入 {model_name}", "status": "done"},
+                           {"kind": "edit", "label": "构思分镜与自由 HTML 排版", "status": "running"}
+                       ],
+                       "spec_updated": False, "error": None, "done": False,
+                       "cancelled": False, "proc": None, "diff": [],
+                       "thinking": "", "started_at": time.time(),
+                       "spec_dir": self.spec_dir}
+                self.agent_jobs[job_id] = job
+            th = threading.Thread(
+                target=self._llm_agent_chat_thread,
+                args=(job, message, model_name, context),
+                daemon=True)
+            th.start()
+            return {"job": job_id, "agent": model_name}
         probe = self._agent_probe()
         if not probe["cli"]:
             return {"job": None, "agent": "none", "mode": "help",
-                    "reply": "本机未检测到可用的 agent CLI（claude / codex）。\n"
-                             "接入方式二选一：\n"
-                             "1. 安装 Claude Code / CodeBuddy 后重启 Studio\n"
-                             "2. 外部 agent + skill 驱动：.agents/skills/"
-                             "xmedia-ai-video/SKILL.md\n"
-                             "3. 继续用「规则引擎」模式"}
-        job_id = self.agent_chat_seq
-        self.agent_chat_seq += 1
-        spec_path = self.spec_path or ""
-        before_scenes = json.loads(json.dumps(
-            (self.current_spec or {}).get("scenes") or []))
-        job = {"id": job_id, "message": message, "agent": probe["cli"],
-               "running": True, "tail": "（启动 agent…）", "reply": "",
-               "spec_updated": False, "error": None, "done": False,
-               "diff": []}
-        self.agent_jobs[job_id] = job
+                    "reply": "本机未检测到可用的智能体 CLI（claude / codebuddy / codex）。\n"
+                             "接入方式三选一：\n"
+                             "1. 点击对话框右上角「⚙ API 设置」配置兼容大模型接口即刻使用\n"
+                             "2. 安装 Claude Code / CodeBuddy / Codex CLI 后重启 Studio\n"
+                             "3. 切回「规则引擎」使用内置快捷指令与上下文改镜"}
+        with self._lock:
+            job_id = self.agent_chat_seq
+            self.agent_chat_seq += 1
+            spec_path = self.spec_path or ""
+            before_scenes = copy.deepcopy(
+                (self.current_spec or {}).get("scenes") or [])
+            job = {"id": job_id, "message": message, "agent": probe["cli"],
+                   "running": True, "tail": "正在启动本地智能体…", "reply": "",
+                   "steps": [{"kind": "think", "label": f"启动 {probe['cli']}",
+                              "status": "running"}],
+                   "spec_updated": False, "error": None, "done": False,
+                   "cancelled": False, "proc": None, "diff": [],
+                   "thinking": "", "started_at": time.time(),
+                   "spec_dir": self.spec_dir}
+            self.agent_jobs[job_id] = job
         th = threading.Thread(
             target=self._agent_chat_thread,
-            args=(job, message, probe, spec_path, before_scenes),
+            args=(job, message, probe, spec_path, before_scenes, context),
             daemon=True)
         th.start()
         return {"job": job_id, "agent": probe["cli"]}
 
+    def _llm_agent_chat_thread(self, job, message, model_name, context=None):
+        """后台线程调用已配置的 OpenAI 兼容 API 模型（如 DeepSeek）完成多步创作、TTS 合成与热重组。"""
+        import hf_agent
+
+        def _cancelled():
+            return bool(job.get("cancelled"))
+
+        def _on_step(step_idx, label, status):
+            with self._lock:
+                steps = job["steps"]
+                while len(steps) <= step_idx:
+                    steps.append({"kind": "edit", "label": label, "status": "running"})
+                steps[step_idx] = {
+                    "kind": "edit" if step_idx in (1, 2) else "check",
+                    "label": label,
+                    "status": status,
+                }
+                job["tail"] = label + ("…" if status == "running" else "")
+
+        try:
+            # 流式决策过程: LLM 增量实时写入 tail，前端 650ms 轮询即见
+            stream_buf = []
+
+            def on_phase(piece):
+                stream_buf.append(str(piece))
+                with self._lock:
+                    job["tail"] = ("…" + "".join(stream_buf))[-260:]
+                    # 保留完整流式过程（截断尾部 8000 字符），任务结束后可展开查看
+                    job["thinking"] = "".join(stream_buf)[-8000:]
+
+            out = self._run_agent(message, context=context, on_step=_on_step,
+                                  on_phase=on_phase,
+                                  should_cancel=_cancelled)
+            has_spec = "spec" in out
+            tts_note = ""
+            if (has_spec and out.get("mode") == "llm-multistep"
+                    and not _cancelled()):
+                scenes = (self.current_spec or {}).get("scenes") or []
+                if any(isinstance(s.get("narration"), str) and not s["narration"].lower().endswith((".wav", ".mp3", ".m4a")) for s in scenes):
+                    _on_step(3, "合成自然人声旁白 (Edge-TTS) 并对齐时长", "running")
+                    try:
+                        tts_res = self._run_tts()
+                        self._compose()
+                        _on_step(3, "已合成自然人声旁白并对齐时间轴", "done")
+                        if tts_res and tts_res.get("generated"):
+                            tts_note = f"（已自动合成 {tts_res['generated']} 段自然人声旁白并拟合时长）"
+                    except Exception:
+                        _on_step(3, "旁白合成跳过，已保留文字字幕与默认节奏", "done")
+
+            with self._lock:
+                if job.get("cancelled"):
+                    for st in job["steps"]:
+                        st["status"] = "done"
+                    job["steps"].append({"kind": "stop", "label": "已手动中止", "status": "done"})
+                    job["reply"] = "已取消本轮智能体执行。"
+                    job["error"] = "cancelled"
+                    return
+                for st in job["steps"]:
+                    st["status"] = "done"
+                if has_spec:
+                    job["steps"].append({"kind": "check", "label": "校验 spec 并热重组预览", "status": "done"})
+                job["spec_updated"] = has_spec
+                job["diff"] = out.get("diff") or []
+                job["reply"] = (out.get("reply") or "已完成") + tts_note
+                job["error"] = out.get("error")
+                job["tail"] = job["reply"][:120]
+            self._chat_log(message, job["reply"], model_name,
+                           thinking=job.get("thinking"))
+        except hf_agent.AgentCancelled:
+            with self._lock:
+                for st in job["steps"]:
+                    st["status"] = "done"
+                job["steps"].append({"kind": "stop", "label": "已手动中止",
+                                     "status": "done"})
+                job["reply"] = "已取消本轮智能体执行。"
+                job["error"] = "cancelled"
+                job["tail"] = job["reply"]
+        except Exception as e:
+            with self._lock:
+                for st in job["steps"]:
+                    st["status"] = "done"
+                if job.get("cancelled"):
+                    job["steps"].append({"kind": "stop", "label": "已手动中止",
+                                         "status": "done"})
+                    job["reply"] = "已取消本轮智能体执行。"
+                    job["error"] = "cancelled"
+                else:
+                    job["reply"] = f"调用 {model_name} 失败：{e}"
+                    job["error"] = str(e)
+                job["tail"] = job["reply"][:120]
+        finally:
+            with self._lock:
+                job["running"] = False
+                job["done"] = True
+
+    def _cancel_agent_chat(self, job_id):
+        with self._lock:
+            job = self.agent_jobs.get(job_id)
+            if job is None:
+                raise RuntimeError("无此智能体任务")
+            job["cancelled"] = True
+            proc = job.get("proc")
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        return {"cancelled": True, "id": job_id}
+
+    @staticmethod
+    def _classify_tool_step(name):
+        low = str(name or "").lower()
+        if any(k in low for k in ("read", "glob", "grep", "ls", "list", "view")):
+            return "read", f"读取/检索 ({name})"
+        if any(k in low for k in ("write", "edit", "replace", "patch")):
+            return "edit", f"编辑项目文件 ({name})"
+        if any(k in low for k in ("bash", "shell", "cmd", "run", "exec")):
+            return "check", f"执行命令与校验 ({name})"
+        return "tool", f"调用工具 {name}"
+
     def _agent_chat_thread(self, job, message, probe, spec_path,
-                           before_scenes):
+                           before_scenes, context=None):
         cli = probe["cli"]
         root = self._spec_root()
-        prompt = self._agent_chat_body(message, probe)
+        prompt = self._agent_chat_body(message, probe, context=context)
         spec_mtime_before = (os.path.getmtime(spec_path)
                              if spec_path and os.path.exists(spec_path)
                              else 0)
         self._record_run(message, cli)   # agent 改文件前压快照
+        proc = None
+        parsed = False
+        raw_lines = []
+        texts = []
+        tool_steps = []
+        is_error = False
+        import selectors
+        sel = None
         try:
             proc = subprocess.Popen(
                 probe["cmd"] + [prompt], stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True, cwd=root or ".")
-        except OSError as e:
-            job.update({"running": False, "done": True,
-                        "reply": f"agent 启动失败：{e}", "error": "spawn"})
-            self._chat_log(message, job["reply"], cli)
-            return
-        tail_lines = []
-        texts = []          # assistant text 块累积（= 回复）
-        tool_steps = []     # 工具步骤（tail 显示）
-        is_error = False
-        import selectors
-        sel = selectors.DefaultSelector()
-        sel.register(proc.stdout, selectors.EVENT_READ)
-        deadline = time.time() + self.AGENT_CHAT_TIMEOUT_S
-        buf = ""
-        idle = 0   # 无新输出的轮询计数（0.5s/轮，挂起兜底用）
-        while True:
-            if time.time() > deadline:
-                proc.kill()
-                job.update({"running": False, "done": True,
-                            "reply": f"agent 运行超时"
-                                     f"（{self.AGENT_CHAT_TIMEOUT_S}s）",
-                            "error": "timeout"})
-                self._chat_log(message, "（agent 运行超时）", cli)
-                return
-            events = sel.select(timeout=0.5)
-            eof = False
-            for key, _ in events:
-                line = key.fileobj.readline()
-                if line == "":
-                    eof = True   # stdout 关闭 = agent 输出完成
+            with self._lock:
+                job["proc"] = proc
+                if job.get("cancelled"):
+                    proc.terminate()
+            sel = selectors.DefaultSelector()
+            sel.register(proc.stdout, selectors.EVENT_READ)
+            deadline = time.time() + self.AGENT_CHAT_TIMEOUT_S
+            last_out_at = time.time()
+            while True:
+                with self._lock:
+                    if job.get("cancelled"):
+                        if proc.poll() is None:
+                            proc.terminate()
+                        break
+                if time.time() > deadline:
+                    proc.kill()
+                    with self._lock:
+                        job["error"] = "timeout"
+                        job["reply"] = f"智能体运行超时（{self.AGENT_CHAT_TIMEOUT_S}s）"
+                    self._chat_log(message, job["reply"], cli,
+                                   thinking=job.get("thinking"))
+                    return
+                events = sel.select(timeout=0.5)
+                eof = False
+                for key, _ in events:
+                    line = key.fileobj.readline()
+                    if line == "":
+                        eof = True
+                        break
+                    last_out_at = time.time()
+                    line = line.strip()
+                    if not line:
+                        continue
+                    raw_lines.append(line[:240])
+                    with self._lock:
+                        job["thinking"] = "\n".join(raw_lines)[-8000:]
+                    obj = None
+                    try:
+                        obj = json.loads(line)
+                    except (json.JSONDecodeError, ValueError):
+                        with self._lock:
+                            job["tail"] = "\n".join(raw_lines[-6:])
+                        continue
+                    etype = obj.get("type")
+                    if etype == "assistant":
+                        msg_obj = obj.get("message") or {}
+                        for c in (msg_obj.get("content") or []):
+                            ctype = c.get("type")
+                            if ctype == "text" and c.get("text"):
+                                texts.append(c["text"])
+                                with self._lock:
+                                    for st in job["steps"]:
+                                        st["status"] = "done"
+                                    job["tail"] = c["text"][:300]
+                            elif ctype == "tool_use":
+                                tname = c.get("name", "?")
+                                kind, label = self._classify_tool_step(tname)
+                                tool_steps.append(label)
+                                with self._lock:
+                                    for st in job["steps"]:
+                                        st["status"] = "done"
+                                    job["steps"].append(
+                                        {"kind": kind, "label": label,
+                                         "status": "running"})
+                                    job["tail"] = label
+                    elif etype == "result":
+                        if obj.get("result"):
+                            texts.append(str(obj.get("result") or ""))
+                        is_error = bool(obj.get("is_error"))
+                        parsed = True
+                if eof or proc.poll() is not None:
                     break
-                line = line.strip()
-                if not line:
-                    continue
-                # stream-json 事件流（claude/codebuddy 同构）：逐行 JSON，
-                # assistant 的 text 块实时进 tail（HF 过程可视化）、
-                # tool_use 显示工具步骤、result 是最终回复。
-                obj = None
+                # 兜底：若已收到文本或结果事件且超过 40s 再无任何输出，视作结束
+                if (texts or parsed) and time.time() - last_out_at >= 40:
+                    proc.kill()
+                    break
+            proc.wait()
+            with self._lock:
+                was_cancelled = bool(job.get("cancelled"))
+            if was_cancelled:
+                with self._lock:
+                    for st in job["steps"]:
+                        st["status"] = "done"
+                    job["steps"].append({"kind": "stop", "label": "已手动中止",
+                                         "status": "done"})
+                    job["reply"] = "已取消本轮智能体执行。"
+                    job["error"] = "cancelled"
+                self._chat_log(message, "已取消本轮智能体执行。", cli,
+                               thinking=job.get("thinking"))
+                return
+            reply = (texts[-1] if texts else "").strip() or (
+                "\n".join(tool_steps[-3:]) or "（智能体无文本输出）")
+            spec_changed = (bool(spec_path) and os.path.exists(spec_path) and
+                            os.path.getmtime(spec_path) > spec_mtime_before)
+            # CLI 启动/登录失败且 LLM 已配置（⚙ API / 环境变量）→ 自动
+            # 回退到规则引擎 + 已配置的大模型，而不是把错误甩给用户。
+            cli_broken = ((proc.returncode != 0 and not parsed) or is_error or
+                          bool(re.search(r"not logged in|please run /login|"
+                                         r"authentication required",
+                                         reply, re.I)))
+            if cli_broken and self._effective_llm_config().get("configured"):
+                rule_out = self._run_agent(message)
+                with self._lock:
+                    job["spec_updated"] = "spec" in rule_out
+                    job["reply"] = (
+                        f"（{cli} 启动失败：{str(reply)[:80]}——"
+                        "已回退到规则引擎 + 已配置的大模型）\n"
+                        + str(rule_out.get("reply", "")))[:2000]
+                    job["diff"] = self._spec_diff_summary(
+                        before_scenes,
+                        (self.current_spec or {}).get("scenes") or [])
+                    job["error"] = None
+                self._chat_log(message, job["reply"], cli + "+fallback",
+                               thinking=job.get("thinking"))
+                return
+            if proc.returncode != 0 and not parsed:
+                err_tail = "\n".join(raw_lines[-8:]) or reply
+                with self._lock:
+                    job["spec_updated"] = spec_changed
+                    job["reply"] = err_tail[-800:] or "智能体非零退出"
+                    job["error"] = f"exit {proc.returncode}"
+                self._chat_log(message, job["reply"], cli,
+                               thinking=job.get("thinking"))
+                return
+            diff = []
+            if spec_changed:
+                with self._lock:
+                    self.current_spec = self._load_spec()
+                    self._compose()
+                    diff = self._spec_diff_summary(
+                        before_scenes,
+                        (self.current_spec or {}).get("scenes") or [])
+            with self._lock:
+                for st in job["steps"]:
+                    st["status"] = "done"
+                job["spec_updated"] = spec_changed
+                if is_error:
+                    job["error"] = ("智能体上报错误（常见为 CLI 配置的模型不可用："
+                                    "请检查模型或登录态）")
+                job["reply"] = reply[-2000:] or "（智能体无输出）"
+                job["diff"] = diff
+            self._chat_log(message, job["reply"], cli, diff=diff,
+                           thinking=job.get("thinking"),
+                           steps=job.get("steps"))
+        except Exception as e:
+            with self._lock:
+                job["error"] = str(e)
+                job["reply"] = f"智能体执行异常：{e}"
+            self._chat_log(message, job["reply"], cli,
+                           thinking=job.get("thinking"))
+        finally:
+            if sel is not None:
                 try:
-                    obj = json.loads(line)
-                except (json.JSONDecodeError, ValueError):
-                    tail_lines.append(line[:120])
-                    job["tail"] = "\n".join(tail_lines[-6:])
+                    sel.close()
+                except Exception:
+                    pass
+            with self._lock:
+                job["proc"] = None
+                job["running"] = False
+                job["done"] = True
+                for st in job["steps"]:
+                    st["status"] = "done"
+
+    def _active_agent_job(self):
+        """当前项目仍在运行的智能体任务：页面刷新后据此接回轮询。"""
+        root = os.path.realpath(self.spec_dir) if self.spec_dir else ""
+        with self._lock:
+            for job_id in sorted(self.agent_jobs):
+                job = self.agent_jobs[job_id]
+                if not job.get("running"):
                     continue
-                etype = obj.get("type")
-                if etype == "assistant":
-                    msg = obj.get("message") or {}
-                    for c in (msg.get("content") or []):
-                        ctype = c.get("type")
-                        if ctype == "text" and c.get("text"):
-                            texts.append(c["text"])
-                            job["tail"] = c["text"][:300]
-                        elif ctype == "tool_use":
-                            step = "[工具] " + c.get("name", "?")
-                            tool_steps.append(step)
-                            job["tail"] = step
-                elif etype == "result":
-                    texts.append(str(obj.get("result") or ""))
-                    is_error = bool(obj.get("is_error"))
-                    parsed = True
-            if eof or proc.poll() is not None:
-                break
-            if not events:
-                idle += 1
-            # 挂起兜底：stdout 长时间无新行且进程未退（agent 完成后偶发
-            # 挂住，实测）——40s 无新行视为完成，收 tail。
-            if buf and idle >= 80:
-                proc.kill()
-                break
-        proc.wait()
-        # stream-json 收集的 texts 最后一条 = agent 的最终回复；
-        # is_error 已在事件流里提取。
-        reply = (texts[-1] if texts else "").strip() or \
-            ("\n".join(tool_steps[-3:]) or "（agent 无文本输出）")
-        spec_changed = (bool(spec_path) and os.path.exists(spec_path) and
-                        os.path.getmtime(spec_path) > spec_mtime_before)
-        job["spec_updated"] = spec_changed
-        if proc.returncode != 0 and not parsed:
-            job.update({"running": False, "done": True,
-                        "reply": (proc.stderr or reply_raw)[-600:]
-                                  or "agent 非零退出",
-                        "error": f"exit {proc.returncode}"})
-            self._chat_log(message, job["reply"], cli)
-            return
-        if is_error:
-            job["error"] = ("agent 上报错误（常见为 CLI 配置的模型不可用："
-                            "claude --model 换可用模型）")
-        job["reply"] = reply[-1500:] or "（agent 无输出）"
-        job["done"] = True
-        # spec 被改 → 重载重组 + diff 摘要（线程内完成，前端轮询到 done）
-        if spec_changed:
-            self.current_spec = self._load_spec()
-            self._compose()
-            job["diff"] = self._spec_diff_summary(before_scenes,
-                                                  self.current_spec.get(
-                                                      "scenes") or [])
-        self._chat_log(message, job["reply"], cli)
+                jroot = job.get("spec_dir")
+                if root and jroot and os.path.realpath(jroot) != root:
+                    continue
+                return {"job": job_id, "agent": job.get("agent"),
+                        "started_at": job.get("started_at") or time.time()}
+        return {"job": None}
 
     def _agent_chat_status(self, job_id):
-        job = self.agent_jobs.get(job_id)
-        if job is None:
-            raise RuntimeError("无此 agent 任务")
-        return {"running": job.get("running", False),
-                "done": job.get("done", False),
-                "agent": job.get("agent"),
-                "tail": job.get("tail", ""),
-                "reply": job.get("reply", ""),
-                "spec_updated": job.get("spec_updated", False),
-                "diff": job.get("diff", []),
-                "error": job.get("error")}
+        with self._lock:
+            job = self.agent_jobs.get(job_id)
+            if job is None:
+                raise RuntimeError("无此智能体任务")
+            return {"running": bool(job.get("running", False)),
+                    "done": bool(job.get("done", False)),
+                    "cancelled": bool(job.get("cancelled", False)),
+                    "started_at": job.get("started_at"),
+                    "agent": job.get("agent"),
+                    "tail": job.get("tail", ""),
+                    "steps": list(job.get("steps") or []),
+                    "thinking": job.get("thinking", ""),
+                    "reply": job.get("reply", ""),
+                    "spec_updated": bool(job.get("spec_updated", False)),
+                    "diff": list(job.get("diff") or []),
+                    "error": job.get("error")}
 
 
 def make_handler(server_ref):
@@ -2516,11 +4107,29 @@ def make_handler(server_ref):
             if path == "/":
                 # Home 模式（--home 启动）= 项目管理页（稳定启动器）；
                 # 直接指定契约页启动 = 编辑视图（旧行为兼容）。
+                # 已有项目时根路径直接进最近编辑的项目，不再停在项目管理页
+                # （管理/向导仍可从 /home 或左栏「项目」面板进入）。
                 if srv.home_mode or not srv.contract_path:
-                    self._send(200, home_html(srv._projects_list()),
-                               "text/html; charset=utf-8")
+                    projects = srv._projects_list()
+                    if srv.home_mode and projects:
+                        latest = max(projects,
+                                     key=lambda p: p.get("updated") or "")
+                        self.send_response(302)
+                        self.send_header(
+                            "Location", "/project/" +
+                            urllib.parse.quote(latest["name"]))
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    else:
+                        self._send(200, home_html(projects),
+                                   "text/html; charset=utf-8")
                 else:
                     self._send(200, studio_ui(), "text/html; charset=utf-8")
+            elif path == "/home":
+                # 双模式通用的项目列表页：编辑器顶栏「‹ Home」的落点——
+                # contract 模式下 "/" 是编辑器本身，面包屑需要独立路由。
+                self._send(200, home_html(srv._projects_list()),
+                           "text/html; charset=utf-8")
             elif path.startswith("/project/"):
                 name = urllib.parse.unquote(
                     path[len("/project/"):]).strip("/")
@@ -2534,54 +4143,95 @@ def make_handler(server_ref):
                 import hf_compose
                 registry = hf_compose.load_custom_templates(
                     srv._spec_root())
-                self._json({"templates": [
-                    {"name": d.get("name", ""),
-                     "description": d.get("description", ""),
-                     "slots": d.get("slots", [])}
-                    for d in sorted(registry.values(),
-                                    key=lambda x: x.get("name", ""))]})
-            elif path == "/api/inspirations":
-                # 灵感库（HF Inspirations 的本地对应）：内置示例 brief
-                # 一键新建——冷启动不用从零想 brief。
-                self._json({"inspirations": [
-                    {"id": "launch-20s", "arc": "launch",
-                     "title": "20 秒产品发布片",
-                     "hint": "Hook → 亮点 → 证明 → CTA 的标准四段",
-                     "message": "给团队发布我们的新工作流「一次搞定」，"
-                                "把发布节奏压缩到 20 秒"},
-                    {"id": "explainer-101", "arc": "explainer",
-                     "title": "一分钟讲清一件事",
-                     "hint": "What → Why → How 的科普节奏",
-                     "message": "讲清楚我们的确定性视频管线是怎么工作的"},
-                    {"id": "listicle-3", "arc": "listicle",
-                     "title": "三个理由清单体",
-                     "hint": "numbered enumeration，条目逐一点亮",
-                     "message": "换掉手工剪辑的三个理由"},
-                    {"id": "compare-orbit", "arc": "comparison",
-                     "title": "新旧方案对比",
-                     "hint": "之前/之后 双列擦入，证明差异化",
-                     "message": "手工剪辑对比确定性合成「一次合成永不翻车」"},
-                    {"id": "problem-fix", "arc": "problem-solution",
-                     "title": "痛点-方案钩子",
-                     "hint": "Hook 抛问题 → 方案反转 → 证明",
-                     "message": "切片发布还在被手工流程拖慢「从半天到一分钟」"},
-                ]})
+                items = []
+                for d in sorted(registry.values(),
+                                key=lambda x: x.get("name", "")):
+                    sample = dict(d.get("defaults") or {})
+                    for s in (d.get("slots") or []):
+                        sample.setdefault(s, s.replace("_", " ").title())
+                    inner, css = hf_compose.render_custom_template(d, sample, 0)
+                    items.append({
+                        "name": d.get("name", ""),
+                        "description": d.get("description", ""),
+                        "slots": d.get("slots", []),
+                        "preview_html": inner,
+                        "preview_css": css,
+                    })
+                items.insert(0, dict(BUILTIN_LOTTIE_TEMPLATE))
+                self._json({"templates": items})
+            elif path == "/api/digital-human/catalog":
+                self._json(srv._digital_human_catalog())
+            elif path.startswith("/api/digital-human/avatar/"):
+                avatar_id = urllib.parse.unquote(
+                    path[len("/api/digital-human/avatar/"):])
+                data, ctype = srv._digital_human_avatar(avatar_id)
+                self._send(200, data, ctype)
+            elif path.startswith("/api/digital-human/jobs/"):
+                job_id = urllib.parse.unquote(
+                    path[len("/api/digital-human/jobs/"):])
+                self._json(srv._digital_human_status(int(job_id)))
             elif path == "/api/brands":
                 self._json(srv._brands_list())
             elif path.startswith("/api/brand-shot/"):
-                # 品牌网页截图（scan 时 html_bake 烘的首屏视觉证据）
-                nm = path[len("/api/brand-shot/"):]
-                if not re.fullmatch(r"[\w\-]+", nm or ""):
+                # 品牌网页截图 / 多区域 product_surfaces
+                nm = urllib.parse.unquote(path[len("/api/brand-shot/"):])
+                if not re.fullmatch(r"[\w.\-]+", nm or ""):
                     self._send(404, "not found", "text/plain")
                     return
-                broot = os.path.expanduser(os.environ.get(
-                    "XMEDIA_BRAND_DIR", "~/.xmedia/brands"))
-                jpg = os.path.join(broot, "shots", nm + "-home.jpg")
-                if not os.path.isfile(jpg):
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                broot = os.path.realpath(srv._brands_dir())
+                shots_root = os.path.realpath(os.path.join(broot, "shots"))
+                req_file = (q.get("file") or [""])[0].strip()
+                if req_file:
+                    target = os.path.realpath(os.path.join(broot, req_file))
+                    if not (target.startswith(shots_root + os.sep) and os.path.isfile(target)):
+                        self._send(404, "not found", "text/plain")
+                        return
+                else:
+                    target = os.path.join(shots_root, nm + "-home.jpg")
+                    if not os.path.isfile(target):
+                        jpath = os.path.join(broot, nm + ".json")
+                        if os.path.isfile(jpath):
+                            try:
+                                sh = str(json.load(open(jpath, encoding="utf-8")).get("screenshot") or "")
+                                if sh:
+                                    cand = os.path.realpath(os.path.join(broot, sh))
+                                    if cand.startswith(shots_root + os.sep):
+                                        target = cand
+                            except Exception:
+                                pass
+                if not os.path.isfile(target):
                     self._send(404, "not found", "text/plain")
                     return
-                with open(jpg, "rb") as fh:
-                    self._send(200, fh.read(), "image/jpeg")
+                ext = os.path.splitext(target)[1].lower()
+                ctype = {".png": "image/png", ".webp": "image/webp"}.get(ext, "image/jpeg")
+                with open(target, "rb") as fh:
+                    self._send(200, fh.read(), ctype)
+            elif path.startswith("/api/brand-file/"):
+                nm = urllib.parse.unquote(path[len("/api/brand-file/"):])
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                rel = (q.get("path") or [""])[0].strip()
+                raw_mode = (q.get("raw") or [""])[0] == "1"
+                broot, _stem = srv._resolve_brand_stem(nm)
+                fp = os.path.realpath(os.path.join(broot, rel))
+                if not (rel and fp.startswith(broot + os.sep) and os.path.isfile(fp)):
+                    self._send(404, "not found", "text/plain")
+                    return
+                ext = os.path.splitext(fp)[1].lower()
+                if raw_mode:
+                    mime = {
+                        ".woff2": "font/woff2", ".woff": "font/woff",
+                        ".ttf": "font/ttf", ".otf": "font/otf",
+                        ".mp3": "audio/mpeg", ".wav": "audio/wav",
+                        ".m4a": "audio/mp4", ".aac": "audio/aac",
+                        ".ogg": "audio/ogg", ".pdf": "application/pdf",
+                    }.get(ext, "application/octet-stream")
+                    with open(fp, "rb") as fh:
+                        self._send(200, fh.read(), mime)
+                    return
+                txt_src = fp + ".txt" if (ext == ".pdf" and os.path.isfile(fp + ".txt")) else fp
+                with open(txt_src, "r", encoding="utf-8", errors="replace") as fh:
+                    self._json({"ok": True, "path": rel, "text": fh.read(40_000)})
             elif path.startswith("/api/brand-logo/"):
                 self._serve_brand_logo(path[len("/api/brand-logo/"):])
             elif path.startswith("/api/project-thumb/"):
@@ -2599,7 +4249,8 @@ def make_handler(server_ref):
                         with open(jpg, "rb") as fh:
                             self._send(200, fh.read(), "image/jpeg")
                         return
-                self._send(404, "not found", "text/plain")
+                # 无分镜帧产物（html_bake 未跑）→ 透明占位，前端色块兜底
+                self._send(200, _TRANSPARENT_PNG, "image/png")
             elif path.startswith("/api/arc-preview/"):
                 arc = path[len("/api/arc-preview/"):]
                 if not re.fullmatch(r"[\w\-]+", arc or ""):
@@ -2608,7 +4259,8 @@ def make_handler(server_ref):
                 jpg = os.path.expanduser(
                     f"~/.xmedia/arc-previews/{arc}.jpg")
                 if not os.path.isfile(jpg):
-                    self._send(404, "not found", "text/plain")
+                    # 无预览产物 → 透明占位（Arc 卡自带渐变条兜底）
+                    self._send(200, _TRANSPARENT_PNG, "image/png")
                     return
                 with open(jpg, "rb") as f:
                     self._send(200, f.read(), "image/jpeg")
@@ -2617,57 +4269,102 @@ def make_handler(server_ref):
                     self.path).query)
                 self._json(srv._agent_chat_status(
                     int((q.get("id") or ["0"])[0])))
+            elif path == "/api/agent/chat/active":
+                self._json(srv._active_agent_job())
+            elif path == "/api/agent/history":
+                self._json({"history": srv._chat_history_tail(limit=40)})
+            elif path == "/api/agent/config":
+                cfg = srv._effective_llm_config()
+                self._json({"endpoint": cfg["endpoint"],
+                            "model": cfg["model"],
+                            "configured": cfg["configured"]})
             elif path == "/api/projects":
                 self._json({"projects": srv._projects_list()})
             elif path == "/api/state":
                 import hf_validate
+                with srv._lock:
+                    cur_html = srv.current_html
+                    cur_spec = copy.deepcopy(srv.current_spec)
+                    cur_spec_path = srv.spec_path
+                    ref_video = srv.ref_video
+                    last_import_dir = srv.last_import_dir
+                    spec_root = srv._spec_root()
+                    runs = srv._load_runs()
+                    can_undo = bool(srv._undo_spec)
+                    undo_label = srv._undo_label
                 findings, errors, _, _ = hf_validate.validate(
-                    srv.current_html, spec=srv.current_spec)
-                scenes = parse_scenes(srv.current_html)
-                audios = parse_audio_tracks(srv.current_html)
-                total = parse_total(srv.current_html, scenes)
-                w, h = srv._dims(srv.current_spec or {})
-                self._json({"spec": srv.current_spec,
-                            "spec_path": srv.spec_path,
+                    cur_html, spec=cur_spec)
+                scenes = parse_scenes(cur_html)
+                audios = parse_audio_tracks(cur_html)
+                total = parse_total(cur_html, scenes)
+                w, h = srv._dims(cur_spec or {})
+                llm_cfg = srv._effective_llm_config()
+                presets = []
+                try:
+                    import hf_compose
+                    for k, v in sorted(hf_compose._design_presets().items()):
+                        c = v.get("colors") or {}
+                        presets.append({
+                            "name": k,
+                            "description": v.get("description", ""),
+                            "bg": c.get("bg_primary", ""),
+                            "ink": c.get("text_primary", ""),
+                            "accent": c.get("accent", ""),
+                        })
+                except Exception:
+                    pass
+                media_files = srv._scan_media_files(spec_root)
+                project_files = srv._scan_project_files(spec_root)
+                self._json({"spec": cur_spec,
+                            "spec_path": cur_spec_path,
                             "duration": total, "scenes": scenes,
                             "audios": audios,
                             "width": w, "height": h,
                             "errors": errors,
-                            "agent": {"llm": bool(os.environ.get(
-                                "XMEDIA_LLM_ENDPOINT")), "mcp": True,
-                                "cli": srv._agent_probe()["cli"]},
+                            "presets": presets,
+                            "media_files": media_files,
+                            "project_files": project_files,
+                            "agent": {"llm": llm_cfg["configured"],
+                                      "llm_model": llm_cfg["model"],
+                                      "llm_endpoint": llm_cfg["endpoint"],
+                                      "mcp": True,
+                                      "cli": srv._agent_probe()["cli"]},
                             "ref_video": (EXTERNAL_ASSET_PREFIX +
-                                          srv.ref_video)
-                                          if srv.ref_video else None,
+                                          ref_video)
+                                          if ref_video else None,
                             "runs": [{"idx": i, "ts": r.get("ts", ""),
                                       "message": r.get("message", ""),
                                       "backend": r.get("backend", "")}
-                                     for i, r in enumerate(srv._load_runs())],
+                                     for i, r in enumerate(runs)],
                             "import": {
-                                "last_dir": srv.last_import_dir,
-                                "spec_dir": srv._spec_root(),
+                                "last_dir": last_import_dir,
+                                "spec_dir": spec_root,
                                 "upload_max_mb":
                                     MAX_UPLOAD_BYTES // (1024 * 1024),
-                                "can_undo": bool(srv._undo_spec),
-                                "undo_label": srv._undo_label},
+                                "can_undo": can_undo,
+                                "undo_label": undo_label},
                             "findings": [{"level": lv, "message": msg}
                                          for lv, msg in findings]})
             elif path == PREVIEW_MIX_URL:
                 self._serve_mix()
             elif path == "/preview":
-                mix_url = PREVIEW_MIX_URL if srv.preview_mix() else ""
-                self._send(200, inject(srv.current_html, for_http=True,
+                with srv._lock:
+                    mix_url = PREVIEW_MIX_URL if srv.preview_mix() else ""
+                    cur_html = srv.current_html
+                    ext_files = set(srv.external_files)
+                self._send(200, inject(cur_html, for_http=True,
                                        mix_url=mix_url,
-                                       external_files=srv.external_files),
+                                       external_files=ext_files),
                            "text/html; charset=utf-8")
             elif path == "/api/job/current":
                 # 进行中的导出任务（expOpen 恢复进度显示用）：
                 # job 还在跑 → {job: id}；无/已结束 → {job: None}。
-                j = srv.job
-                if j and j.get("proc") and j["proc"].poll() is None:
-                    self._json({"job": j["id"], "out": j.get("out", "")})
-                else:
-                    self._json({"job": None})
+                with srv._lock:
+                    j = srv.job
+                    if j and j.get("proc") and j["proc"].poll() is None:
+                        self._json({"job": j["id"], "out": j.get("out", "")})
+                    else:
+                        self._json({"job": None})
             elif path == "/api/job":
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 try:
@@ -2733,7 +4430,14 @@ def make_handler(server_ref):
         def do_POST(self):
             path = urllib.parse.urlparse(self.path).path
             srv = server_ref
-            length = int(self.headers.get("Content-Length", 0))
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                self._json({"error": "无效 Content-Length"}, 400)
+                return
+            if length < 0:
+                self._json({"error": "无效 Content-Length"}, 400)
+                return
             # 文件选择器走 multipart，不是 JSON——先于 JSON 解析单独处理。
             if path == "/api/import/upload":
                 if length > MAX_UPLOAD_BYTES:
@@ -2747,6 +4451,9 @@ def make_handler(server_ref):
                 except (RuntimeError, OSError, ValueError) as e:
                     self._json({"error": str(e)}, 400)
                 return
+            if length > 10 * 1024 * 1024:
+                self._json({"error": "请求体过大"}, 400)
+                return
             try:
                 body = json.loads(self.rfile.read(length) or b"{}")
             except json.JSONDecodeError as e:
@@ -2754,9 +4461,23 @@ def make_handler(server_ref):
                 return
             try:
                 if path == "/api/recompose":
-                    srv.current_spec = body["spec"]
-                    srv._write_spec(srv.current_spec)
-                    self._json(srv._compose())
+                    with srv._lock:
+                        prev = srv.current_spec or {}
+                        prev_scenes = len(prev.get("scenes") or [])
+                        new_spec = body["spec"]
+                        new_scenes = len((new_spec or {}).get("scenes") or [])
+                        if new_scenes < prev_scenes:
+                            # 删场景可撤销：先压快照，再写新 spec
+                            srv._record_run("删除场景", "studio")
+                        srv.current_spec = new_spec
+                        srv._write_spec(new_spec)
+                        result = srv._compose()
+                        if new_scenes < prev_scenes:
+                            result["gc"] = srv._gc_orphan_assets(
+                                include_exports=(new_scenes == 0))
+                            srv._set_run_gc_batch(
+                                (result.get("gc") or {}).get("batch"))
+                        self._json(result)
                 elif path == "/api/reference/video":
                     self._json(srv._set_ref_video(
                         str(body.get("path") or "")))
@@ -2772,34 +4493,33 @@ def make_handler(server_ref):
                 elif path == "/api/brand/delete":
                     self._json(srv._brand_delete(body))
                 elif path == "/api/annotation/add":
-                    if not isinstance(srv.current_spec, dict):
-                        raise RuntimeError("未绑定 spec 文件")
-                    # 手绘标注原子追加（Draw 笔划的持久化）：服务端
-                    # append 消除前端 read-modify-write 竞态——连续
-                    # 快速笔划不再互相覆盖丢笔划。
                     import hf_agent
                     strokes = body.get("strokes") or []
                     if not isinstance(strokes, list) or not strokes:
                         raise ValueError("strokes 必须是非空数组")
-                    spec = srv.current_spec
-                    spec["annotations"] = (spec.get("annotations") or []) + \
-                        [s for s in strokes if isinstance(s, dict) and
-                         isinstance(s.get("points"), list) and
-                         len(s["points"]) >= 2]
-                    hf_agent.validate_spec(spec, srv._spec_root())
-                    srv._write_spec(spec)
-                    srv._compose()
-                    self._json({"ok": True,
-                                "count": len(spec["annotations"])})
+                    with srv._lock:
+                        if not isinstance(srv.current_spec, dict):
+                            raise RuntimeError("未绑定 spec 文件")
+                        spec = srv.current_spec
+                        spec["annotations"] = (spec.get("annotations") or []) + \
+                            [s for s in strokes if isinstance(s, dict) and
+                             isinstance(s.get("points"), list) and
+                             len(s["points"]) >= 2]
+                        hf_agent.validate_spec(spec, srv._spec_root())
+                        srv._write_spec(spec)
+                        srv._compose()
+                        self._json({"ok": True,
+                                    "count": len(spec["annotations"])})
                 elif path == "/api/annotation/clear":
-                    if not isinstance(srv.current_spec, dict):
-                        raise RuntimeError("未绑定 spec 文件")
                     import hf_agent
-                    spec = srv.current_spec
-                    spec["annotations"] = []
-                    hf_agent.validate_spec(spec, srv._spec_root())
-                    srv._write_spec(spec)
-                    srv._compose()
+                    with srv._lock:
+                        if not isinstance(srv.current_spec, dict):
+                            raise RuntimeError("未绑定 spec 文件")
+                        spec = srv.current_spec
+                        spec["annotations"] = []
+                        hf_agent.validate_spec(spec, srv._spec_root())
+                        srv._write_spec(spec)
+                        srv._compose()
                     self._json({"ok": True})
                 elif path == "/api/reveal":
                     # 在 Finder 中定位导出产物（本地产品实用项）。
@@ -2850,6 +4570,10 @@ def make_handler(server_ref):
                 elif path == "/api/project/undo":
                     self._json({"composed": srv._undo_run(
                         int(body.get("run", -1)))})
+                elif path == "/api/assets/gc":
+                    with srv._lock:
+                        self._json(srv._gc_orphan_assets(
+                            include_exports=bool(body.get("include_exports"))))
                 elif path == "/api/asr":
                     import hf_asr
                     media = os.path.expanduser(str(
@@ -2867,17 +4591,71 @@ def make_handler(server_ref):
                     self._json(res)
                 elif path == "/api/import":
                     self._json(srv._run_import(body))
+                elif path == "/api/web-scene":
+                    self._json(srv._import_web_scene(body))
                 elif path == "/api/import/undo":
                     self._json(srv._undo_import())
+                elif path == "/api/digital-human/upload":
+                    self._json(srv._digital_human_upload(body))
+                elif path == "/api/digital-human/jobs":
+                    self._json(srv._start_digital_human(body))
+                elif path == "/api/digital-human/jobs/insert":
+                    raw_id = body.get("id")
+                    self._json(srv._insert_digital_human(
+                        int(raw_id) if raw_id is not None else -1,
+                        body.get("after_index")))
                 elif path == "/api/brand/scan":
                     self._json(srv._brand_scan_api(body))
                 elif path == "/api/brand/default":
                     self._json(srv._brand_default(body))
+                elif path == "/api/brand/update":
+                    self._json(srv._brand_update(body))
+                elif path == "/api/brand/create-video":
+                    self._json(srv._brand_create_video(body))
                 elif path == "/api/agent":
-                    self._json(srv._run_agent(str(body.get("message") or "")))
+                    ctx = body.get("context") if isinstance(
+                        body.get("context"), dict) else None
+                    self._json(srv._run_agent(
+                        str(body.get("message") or ""), context=ctx))
                 elif path == "/api/agent/chat":
+                    ctx = body.get("context") if isinstance(
+                        body.get("context"), dict) else None
                     self._json(srv._start_agent_chat(
-                        str(body.get("message") or "")))
+                        str(body.get("message") or ""), context=ctx))
+                elif path == "/api/agent/chat/cancel":
+                    self._json(srv._cancel_agent_chat(
+                        int(body.get("id") or 0)))
+                elif path == "/api/agent/history/clear":
+                    self._json(srv._clear_chat_history())
+                elif path == "/api/agent/config":
+                    ep = str(body.get("endpoint") or "").strip()
+                    if ep and not ep.lower().startswith(("http://", "https://")):
+                        raise ValueError("LLM 接口地址须以 http:// 或 https:// 开头")
+                    api_key = str(body.get("api_key") or "").strip()
+                    with srv._lock:
+                        old = dict(srv._llm_config or {})
+                        # Key 留空 = 保留现有 Key（前端承诺"留空保持不变"）
+                        srv._llm_config = {
+                            "endpoint": ep,
+                            "api_key": api_key or str(old.get("api_key") or ""),
+                            "model": str(body.get("model") or "").strip(),
+                        }
+                    # 持久化到用户目录（600 权限，仓库外），重启自动恢复
+                    try:
+                        cfg_path = os.path.expanduser("~/.xmedia/llm.json")
+                        os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
+                        if ep:
+                            with open(cfg_path, "w", encoding="utf-8") as f:
+                                json.dump(srv._llm_config, f, ensure_ascii=False)
+                            os.chmod(cfg_path, 0o600)
+                        elif os.path.isfile(cfg_path):
+                            os.remove(cfg_path)   # 清空配置 = 清除持久化
+                    except OSError:
+                        pass
+                    cfg = srv._effective_llm_config()
+                    self._json({"ok": True, "configured": cfg["configured"],
+                                "endpoint": cfg["endpoint"],
+                                "model": cfg["model"]})
                 else:
                     self._json({"error": "unknown endpoint"}, 404)
             except (RuntimeError, ValueError, OSError, KeyError) as e:
@@ -3189,16 +4967,16 @@ h1 {{ font-size: 22px; margin: 0 0 4px }}
 <h1>xmedia Studio</h1>
 <div class="sub">做个东西 → 分镜审阅 → 导出 MP4（全部本地、确定性管线）</div>
 <div class="mk">
-  <div class="mk-step" id="mk-step-label">1 of 3 · 你想做个什么？</div>
-  <div class="mk-grid" role="group" aria-label="你想做个什么？">{arc_cards}</div>
+  <div class="mk-step" id="mk-step-label">第 1/3 步 · 你想做什么？</div>
+  <div class="mk-grid" role="group" aria-label="你想做什么？">{arc_cards}</div>
   <div class="mk-fields" id="mk-fields" style="display:none">
-    <div class="mk-step">2 of 3 · 这条片子说什么</div>
+    <div class="mk-step">第 2/3 步 · 这条片子讲述什么</div>
     <textarea id="message" placeholder="一句话说你要做什么视频，例如：把切片发布从半天缩短到一分钟「切片工作流」"></textarea>
     <div class="mk-row">
       <input id="audience" placeholder="受众（可选）">
       <input id="mood" placeholder="音乐/能量（可选）">
     </div>
-    <div class="mk-step" style="margin-top:8px">3 of 3 · 品牌（可选）</div>
+    <div class="mk-step" style="margin-top:8px">第 3/3 步 · 品牌（可选）</div>
     <div class="mk-row">
       <select id="brand"><option value="">不用品牌（默认色板）</option></select>
       <input id="name" placeholder="项目名（可选，默认自动）" style="flex:1">
@@ -3208,8 +4986,8 @@ h1 {{ font-size: 22px; margin: 0 0 4px }}
   <div id="msg"></div>
 </div>
 <div class="guide">
-  <div class="g-step"><b>1</b> 选一个叙事类型 → 一句话 brief →「合成首剪」（5 个商业叙事 Arc）</div>
-  <div class="g-step"><b>2</b> 编辑页左栏「对话」说一句话改内容 ·「分镜」逐镜看真实帧（卡上直接改文案/时长）</div>
+  <div class="g-step"><b>1</b> 选一个叙事类型 → 一句话创意简报 →「合成首剪」（5 个商业叙事类型）</div>
+  <div class="g-step"><b>2</b> 编辑页左栏「对话」说一句话改内容 · 预览区「分镜」全局逐镜审阅真实帧</div>
   <div class="g-step"><b>3</b> 顶栏「导出 MP4」选画质/格式/帧率出片（全部本地、确定性管线）</div>
 </div>
 <h2 style="font-size:15px">项目</h2>
@@ -3230,7 +5008,7 @@ h1 {{ font-size: 22px; margin: 0 0 4px }}
     }});
     fields.style.display = "flex";
     label.textContent = "已选「" + btn.querySelector("b").textContent +
-                        "」· 2 of 3 这条片子说什么";
+                        "」· 第 2/3 步：这条片子讲述什么";
     /* sentence 引导（HF 把挑选合成一句话的本地对应）：按 Arc 换
        完整例句作 placeholder——用户改句子而不是从空白填表 */
     document.getElementById("message").placeholder = {{

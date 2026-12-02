@@ -150,10 +150,12 @@ kit 按 `avcodec_find_encoder_by_name` 查找，要的是**编码器名**而非�
 - **进程**：`python3 studio/tools/hf_studio.py --serve --home --port 8120`（stdlib
   ThreadingHTTPServer，只绑 127.0.0.1）。编辑器 UI 与 REST API 由 Studio **自己提供**，
   浏览器直连——宿主只做监督与入口分发，**不代理任何 studio 字节**（与 MediaMTX 边界同构）。
-- **vendored 切片 + 漂移闸门**：`scripts/sync-studio.mjs` 从 kit 检出同步 68 个文件到
-  `studio/`（副本独立运行）：14 个清单文件 + `docs/HF_COMPOSE.md`（agent 的 schema 参考）、
-  `assets/sfx`/`templates`/`tools/design-presets`/`skills/launch` 目录（含 SKILL.md 与
-  references/scripts）+ `gsap.min.js`/`gsap-plugins.min.js`（文字动效）。两处**机械变换**
+- **vendored 切片 + 漂移闸门**：`scripts/sync-studio.mjs` 从 kit 检出同步 46 个文件到
+  `studio/`（副本独立运行）：15 个清单文件（含数字人 `hf_digital_human.py`）+
+  `docs/HF_COMPOSE.md`（agent 的 schema 参考）、
+  `assets/sfx`/`assets/hyperframes`（Lottie 播放器）/`templates`/`tools/design-presets`/
+  `skills/launch` 目录（含 SKILL.md 与 references/scripts）+
+  `gsap.min.js`/`gsap-plugins.min.js`（文字动效）。两处**机械变换**
   均断言锚点：T1 `bake_bin()` 接缝（env `XMEDIA_BAKE_BIN` → 产品
   `engine/build/xmedia-bake[.app]` 探测，导出/分镜帧因此走产品烘焙管线）；T2 守卫——
   上游已把 agent 提示词的机器路径改为动态 `ROOT_DIR`（指向同步副本根），守卫确保
