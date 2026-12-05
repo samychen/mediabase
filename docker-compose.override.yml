@@ -1,0 +1,41 @@
+# docker-compose.override.yml - Local development overrides
+# Usage: docker compose -f docker-compose.yml -f docker-compose.override.yml up
+# This file is gitignored by default (add to .gitignore if needed)
+
+services:
+  studio:
+    build:
+      context: .
+      dockerfile: Dockerfile.studio
+    volumes:
+      # Hot reload Studio source
+      - ./product/xmedia/studio/tools:/app/studio:ro
+      - ./product/xmedia/studio/templates:/app/studio/templates:ro
+    environment:
+      - PYTHONUNBUFFERED=1
+    # Override entrypoint for development (auto-reload on file change)
+    # command: ["python3", "-m", "watchfiles", "--filter", "*.py", "studio.py", "--serve", "--home", "--port", "8120"]
+
+  host:
+    build:
+      context: .
+      dockerfile: Dockerfile.host
+    volumes:
+      # Mount built artifacts for testing
+      - ./build:/app:ro
+    environment:
+      - NODE_ENV=development
+
+  nginx:
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+
+  # Add a dev-only service for xmedia-kit building
+  # xmedia-kit-builder:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile.xmedia-bake
+  #   profiles: [dev-build]
+  #   volumes:
+  #     - ./product/xmedia/engine:/src:ro
+  #     - ./xmedia-kit-linux:/artifacts

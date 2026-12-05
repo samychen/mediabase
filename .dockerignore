@@ -1,0 +1,73 @@
+# Git
+.git
+.gitignore
+
+# Node
+node_modules
+build/node_modules
+*.log
+npm-debug.log*
+
+# Python
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+venv
+env
+*.egg-info
+
+# Build outputs
+build/
+dist/
+*.cjs
+*.map
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test
+coverage/
+.nyc_output/
+
+# MediaMTX recordings (large)
+product/xmedia/recordings/
+recordings/
+
+# Logs
+*.log
+/tmp/
+
+# Large binaries
+product/xmedia/engine/build/
+product/xmedia/engine/CMakeCache.txt
+product/xmedia/engine/CMakeFiles/
+product/xmedia/engine/cmake_install.cmake
+product/xmedia/engine/Makefile
+product/xmedia/engine/CTestTestfile.cmake
+product/xmedia/engine/compile_commands.json
+product/xmedia/engine/CMakeTmp/
+product/xmedia/engine/Testing/
+product/xmedia/engine/bridge-smoke.in
+
+# CI
+.github/
+
+# Documentation
+docs/
+README.md
+README.zh.md
+MEDIABASE_AI_FULLSTACK_ANALYSIS.md
+AGENTS.md
+CLAUDE.md
+
+# WorkBuddy
+.workbuddy/

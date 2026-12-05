@@ -1,0 +1,189 @@
+# mediabase Docker Compose - Full stack deployment
+# Services:
+#   - mediamtx: RTMP/HLS/WHEP media server
+#   - studio: xmedia Studio (preview, edit, export)
+#   - host: mediabase Host (Web UI, API, RPC, MCP)
+#   - nginx: Reverse proxy (ports 80, 1935)
+#   - xmedia-bake: Build-time service for Linux xmedia-bake binary
+
+services:
+  # MediaMTX - Media server (RTMP ingest, HLS/WHEP egress)
+  mediamtx:
+    image: bluenviron/mediamtx:v1.12.0
+    container_name: mediabase-mediamtx
+    restart: unless-stopped
+    volumes:
+      - ./product/xmedia/mediamtx.yml:/mediamtx.yml:ro
+      - mediamtx-recordings:/recordings
+      - mediamtx-logs:/var/log/mediamtx
+    ports:
+      - "1935:1935"   # RTMP
+      - "8888:8888"   # HLS
+      - "8889:8889"   # WHEP
+      - "9996:9996"   # Playback API
+      - "9997:9997"   # Control API (internal)
+    command: ["/mediamtx.yml"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9997/v3/paths/list"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - mediabase-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # xmedia Studio - Preview/Edit/Export service
+  studio:
+    build:
+      context: .
+      dockerfile: Dockerfile.studio
+    container_name: mediabase-studio
+    restart: unless-stopped
+    environment:
+      - XMEDIA_STUDIO_PROJECTS=/data/projects
+      - XMEDIA_PLAYWRIGHT_CORE=/app/venv/lib/python3.12/site-packages/playwright/driver
+      - PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - studio-projects:/data/projects
+      - studio-thumbs:/data/thumbs
+      - ./product/xmedia/studio/templates:/app/studio/templates:ro
+    ports:
+      - "8120:8120"
+    depends_on:
+      mediamtx:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8120/api/projects"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    networks:
+      - mediabase-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # For development: mount source for hot reload
+    # volumes:
+    #   - ./product/xmedia/studio/tools:/app/studio:ro
+
+  # mediabase Host - Web UI, API, RPC, MCP
+  host:
+    build:
+      context: .
+      dockerfile: Dockerfile.host
+    container_name: mediabase-host
+    restart: unless-stopped
+    environment:
+      - MEDIABASE_HOME=/data/mediabase
+      - MEDIABASE_PROFILE=web
+      - MEDIABASE_PORT=3088
+      - MEDIABASE_STUDIO_URL=http://studio:8120
+      - MEDIABASE_MEDIAMTX_API=http://mediamtx:9997
+      - MEDIABASE_MEDIAMTX_RTMP=rtmp://mediamtx:1935
+      - MEDIABASE_MEDIAMTX_HLS=http://mediamtx:8888
+      - MEDIABASE_MEDIAMTX_WHEP=http://mediamtx:8889
+      - NODE_ENV=production
+    volumes:
+      - host-data:/data/mediabase
+      - host-recordings:/data/mediabase/recordings
+    ports:
+      - "3088:3088"
+    depends_on:
+      mediamtx:
+        condition: service_healthy
+      studio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3088/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    networks:
+      - mediabase-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Nginx - Reverse proxy (HTTP + RTMP)
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: mediabase-nginx
+    restart: unless-stopped
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - nginx-logs:/var/log/nginx
+    ports:
+      - "80:80"       # HTTP
+      - "1935:1935"   # RTMP (TCP proxy)
+      - "443:443"     # HTTPS (when certs configured)
+    depends_on:
+      studio:
+        condition: service_healthy
+      host:
+        condition: service_healthy
+      mediamtx:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - mediabase-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # xmedia-bake builder (optional - for Linux export binary)
+  # Run separately: docker compose run --rm xmedia-bake-builder
+  xmedia-bake-builder:
+    build:
+      context: .
+      dockerfile: Dockerfile.xmedia-bake
+    container_name: mediabase-xmedia-bake-builder
+    volumes:
+      - ./product/xmedia/engine:/src:ro
+      - xmedia-bake-artifacts:/artifacts
+    profiles:
+      - build
+    networks:
+      - mediabase-network
+
+volumes:
+  # Persistent data
+  studio-projects:
+    driver: local
+  studio-thumbs:
+    driver: local
+  host-data:
+    driver: local
+  host-recordings:
+    driver: local
+  mediamtx-recordings:
+    driver: local
+  mediamtx-logs:
+    driver: local
+  nginx-logs:
+    driver: local
+  xmedia-bake-artifacts:
+    driver: local
+
+networks:
+  mediabase-network:
+    driver: bridge
+    name: mediabase-network
