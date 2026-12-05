@@ -1136,6 +1136,9 @@ class StudioServer:
         # 导入前的 spec 快照（仅留最近一次），供「撤销导入」回滚。
         self._undo_spec = None
         self._undo_label = ""
+        # 撤销后保留被丢弃的快照，供「重做导入」一键还原（第二练习）。
+        self._redo_spec = None
+        self._redo_label = ""
         if self.current_spec:
             self._register_spec_paths(self.current_spec)
 
@@ -2998,6 +3001,9 @@ class StudioServer:
         else:
             self._undo_spec = None
             self._undo_label = ""
+        # 新导入会覆盖上一次的撤销/重做链，重做栈随之清空。
+        self._redo_spec = None
+        self._redo_label = ""
         if not do_append:
             notes.append("已替换时间轴（仅保留本次导入）；勾选「追加到当前"
                          "时间轴」可保留原有内容")
@@ -3075,16 +3081,156 @@ class StudioServer:
         return spec
 
     def _undo_import(self):
-        """把时间轴回滚到最近一次导入前的状态。"""
+        """把时间轴回滚到最近一次导入前的状态；被丢弃的状态压入重做栈。"""
         if not self._undo_spec:
             raise RuntimeError("没有可撤销的导入")
         spec = self._undo_spec
-        self._undo_spec = None
         label = self._undo_label
+        # 撤销前的当前状态存入重做栈，供一键还原。
+        discarded = copy.deepcopy(self.current_spec) if self.current_spec else None
+        discarded_label = "{} 场景 · {:.2f}s".format(
+            len((discarded or {}).get("scenes") or []),
+            sum(float(s.get("duration") or 0)
+                for s in (discarded or {}).get("scenes") or []))
+        self._undo_spec = None
         self._undo_label = ""
+        self._redo_spec = discarded
+        self._redo_label = discarded_label
+        composed = self._apply_spec(spec)
         return {"restored": label,
-                "composed": self._apply_spec(spec),
+                "restored_scenes": len((spec.get("scenes") or [])),
+                "restored_duration": round(sum(
+                    float(s.get("duration") or 0)
+                    for s in (spec.get("scenes") or [])), 2),
+                "can_redo": bool(self._redo_spec),
+                "redo_label": self._redo_label,
+                "composed": composed,
                 "spec": self.current_spec}
+
+    def _redo_import(self):
+        """重做：恢复刚刚被撤销丢弃的导入后状态。"""
+        if not self._redo_spec:
+            raise RuntimeError("没有可重做的导入")
+        spec = self._redo_spec
+        label = self._redo_label
+        self._redo_spec = None
+        self._redo_label = ""
+        # 重做后的状态重新可撤销（回到导入前）。
+        self._undo_spec = copy.deepcopy(self.current_spec) if self.current_spec else None
+        self._undo_label = label
+        composed = self._apply_spec(spec)
+        return {"restored": label,
+                "restored_scenes": len((spec.get("scenes") or [])),
+                "restored_duration": round(sum(
+                    float(s.get("duration") or 0)
+                    for s in (spec.get("scenes") or [])), 2),
+                "can_undo": bool(self._undo_spec),
+                "undo_label": self._undo_label,
+                "composed": composed,
+                "spec": self.current_spec}
+
+    # ---- 云存储预留接口（第二练习）----
+    # 设计目标：给"云端素材"留一个稳定的契约与配置入口，默认零配置、零外部
+    # 依赖；目前内置一种 kind=web 的公共链接来源，复用 _import_web_scene。
+    # 凭据只从环境变量读取，状态接口绝不回传 secret。
+    CLOUD_KINDS = ("web", "s3", "oss")
+
+    def _cloud_config(self):
+        """读取云来源配置：XMEDIA_CLOUD_SOURCES 指向 JSON 文件，缺席则空列表。"""
+        raw = os.environ.get("XMEDIA_CLOUD_SOURCES", "").strip()
+        if not raw:
+            return []
+        path = os.path.expanduser(raw)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            raise RuntimeError(f"云来源配置读取失败：{path}（{e}）")
+        if not isinstance(data, list):
+            raise RuntimeError("云来源配置应为 JSON 数组")
+        return [s for s in data if isinstance(s, dict)]
+
+    def _cloud_status(self):
+        """云来源状态（不含任何凭据），供前端决定是否显示入口。"""
+        sources = []
+        try:
+            cfg = self._cloud_config()
+        except RuntimeError as e:
+            return {"configured": False, "sources": [], "error": str(e)}
+        for s in cfg:
+            sid = str(s.get("id") or "").strip()
+            kind = str(s.get("kind") or "web").strip()
+            token_env = str(s.get("token_env") or "").strip()
+            sources.append({
+                "id": sid,
+                "name": str(s.get("name") or sid),
+                "kind": kind if kind in self.CLOUD_KINDS else "web",
+                # web 公共链接无需凭据；s3/oss 需 token_env 指定的环境变量已设置。
+                "configured": (kind == "web") or bool(
+                    token_env and os.environ.get(token_env)),
+                "hint": str(s.get("hint") or ""),
+            })
+        return {"configured": bool(sources),
+                "kinds": list(self.CLOUD_KINDS),
+                "env_key": "XMEDIA_CLOUD_SOURCES",
+                "sources": sources}
+
+    @staticmethod
+    def _assert_public_url(url):
+        """SSRF 边界：只放 http(s) 公网地址，拒绝 localhost / 内网 / 裸 IP 非标准端口。"""
+        import ipaddress
+        import socket
+        u = urllib.parse.urlparse(url)
+        if u.scheme not in ("http", "https") or not u.netloc:
+            raise RuntimeError("云来源 URL 必须是 http(s) 地址")
+        host = (u.hostname or "").lower()
+        if not host:
+            raise RuntimeError("云来源 URL 缺少主机名")
+        if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
+            raise RuntimeError("云来源不允许指向本机地址")
+        try:
+            addr = ipaddress.ip_address(host)
+            if addr.is_private or addr.is_loopback or addr.is_link_local:
+                raise RuntimeError("云来源不允许指向内网 / 回环地址")
+        except ValueError:
+            pass  # 域名，继续做 DNS 解析校验
+        try:
+            for info in socket.getaddrinfo(host, None):
+                ip = ipaddress.ip_address(info[4][0])
+                if ip.is_private or ip.is_loopback or ip.is_link_local:
+                    raise RuntimeError(f"云来源域名解析到内网地址，已拒绝：{host}")
+        except socket.gaierror:
+            raise RuntimeError(f"云来源域名无法解析：{host}")
+
+    def _import_cloud(self, opts):
+        """云导入预留：kind=web 的来源按公共链接走 _import_web_scene；
+        s3/oss 返回明确提示（尚未实现适配器），不静默失败。"""
+        opts = opts or {}
+        sid = str(opts.get("source") or "").strip()
+        url = str(opts.get("url") or "").strip()
+        if not url:
+            raise RuntimeError("请提供云端素材 URL")
+        self._assert_public_url(url)
+        cfg = {str(s.get("id")): s for s in self._cloud_config()}
+        if sid and sid not in cfg:
+            raise RuntimeError(f"未知的云来源：{sid}（可用：{', '.join(cfg) or '无'}）")
+        src = cfg.get(sid) or ({"kind": "web"} if not sid else None)
+        if not src:
+            raise RuntimeError("云来源未配置")
+        kind = str(src.get("kind") or "web")
+        if kind in ("s3", "oss"):
+            raise RuntimeError(f"{kind.upper()} 适配器尚未实现；请在 "
+                               "XMEDIA_CLOUD_SOURCES 配置 kind=web 的公共链接来源")
+        duration = opts.get("duration")
+        try:
+            duration = float(duration) if duration else 6.0
+        except (TypeError, ValueError):
+            duration = 6.0
+        res = self._import_web_scene({"url": url, "duration": duration,
+                                      "name": str(opts.get("name") or "")})
+        res["source"] = sid or "inline-web"
+        res["kind"] = "web"
+        return res
 
     def _run_asr(self, opts=None):
         """对当前 spec 里每个 video 场景跑 ASR，按累计起点合成全局字幕段。"""
@@ -4490,6 +4636,8 @@ def make_handler(server_ref):
                     runs = srv._load_runs()
                     can_undo = bool(srv._undo_spec)
                     undo_label = srv._undo_label
+                    can_redo = bool(srv._redo_spec)
+                    redo_label = srv._redo_label
                 findings, errors, _, _ = validate.validate(
                     cur_html, spec=cur_spec)
                 scenes = parse_scenes(cur_html)
@@ -4540,9 +4688,13 @@ def make_handler(server_ref):
                                 "upload_max_mb":
                                     MAX_UPLOAD_BYTES // (1024 * 1024),
                                 "can_undo": can_undo,
-                                "undo_label": undo_label},
+                                "undo_label": undo_label,
+                                "can_redo": can_redo,
+                                "redo_label": redo_label},
                             "findings": [{"level": lv, "message": msg}
                                          for lv, msg in findings]})
+            elif path == "/api/import/cloud/status":
+                self._json(srv._cloud_status())
             elif path == PREVIEW_MIX_URL:
                 self._serve_mix()
             elif path == "/preview":
@@ -4813,6 +4965,10 @@ def make_handler(server_ref):
                     self._json(srv._import_web_scene(body))
                 elif path == "/api/import/undo":
                     self._json(srv._undo_import())
+                elif path == "/api/import/redo":
+                    self._json(srv._redo_import())
+                elif path == "/api/import/cloud":
+                    self._json(srv._import_cloud(body))
                 elif path == "/api/digital-human/upload":
                     self._json(srv._digital_human_upload(body))
                 elif path == "/api/digital-human/jobs":
