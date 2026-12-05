@@ -120,9 +120,21 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
     if (disposed) return
     const args = [config.scriptPath, '--serve', '--home', '--port', String(config.port)]
     // The Studio shells out to ffmpeg/ffprobe and the bake CLI; XMEDIA_BAKE_BIN
-    // is its documented seam for the latter (vendored xmedia.py bake_bin()).
+    // is its documented seam for the latter (upstream xmedia.py bake_bin()).
+    // CEF only loads from inside the .app bundle (it looks for ../Frameworks),
+    // so the platform default is the bundle entry on macOS and the bare
+    // binary on Linux. An explicit BAKE_BIN always wins.
     const env: NodeJS.ProcessEnv = { ...process.env }
-    if (config.bakeBinary !== '') env.XMEDIA_BAKE_BIN = config.bakeBinary
+    let bake = config.bakeBinary
+    if (bake === '') {
+      const appRoot = (ctx.get('appPaths') as { root?: string } | undefined)?.root
+      if (appRoot) {
+        bake = process.platform === 'darwin'
+          ? `${appRoot}engine/build/xmedia-bake.app/Contents/MacOS/xmedia-bake`
+          : `${appRoot}engine/build/xmedia-bake`
+      }
+    }
+    if (bake !== '') env.XMEDIA_BAKE_BIN = bake
     const spawned = spawn(config.pythonBin, args, {
       env,
       // stdout carries nothing load-bearing; diagnostics go to stderr and are

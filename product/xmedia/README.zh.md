@@ -515,7 +515,7 @@ pnpm run host:xmedia                       # http://127.0.0.1:3092
 | `XMEDIA_BUILD_CEF=1` | （仅构建期）同时构建 `xmedia-bake`：需要 kit 的 CEF distro + GLFW | 关 |
 | `XMEDIA_STUDIO_PYTHON` / `XMEDIA_STUDIO_SCRIPT` | Studio 服务器解释器 / 入口脚本 | `python3` / `<产品根>/studio/tools/studio.py` |
 | `XMEDIA_STUDIO_PORT` | Studio loopback 端口（浏览器直连，宿主不代理） | 8120 |
-| `XMEDIA_BAKE_BIN` | 烘焙 CLI（Studio 导出/分镜帧；上游 bake_bin() 首选此变量） | 组合层默认 `engine/build/xmedia-bake` |
+| `XMEDIA_BAKE_BIN` | 烘焙 CLI（Studio 导出/分镜帧；上游 bake_bin() 首选此变量） | 未设时宿主按平台默认：macOS `engine/build/xmedia-bake.app/Contents/MacOS/xmedia-bake`（CEF 要求从 .app 内启动），Linux `engine/build/xmedia-bake` |
 | `XMEDIA_STUDIO_AUTO_START` / `_AUTO_RESTART` / `_MAX_RESTARTS` / `_RESTART_DELAY_MS` | Studio 监督策略 | 开 / 开 / 3 / 500 |
 | `XMEDIA_AGENT_CMD` / `XMEDIA_AGENT_NAME` | 自定义 agent CLI（JSON 数组或 shell 串，prompt 作最后一个参数）/ 显示名；未设则自动探测 claude/codebuddy/codex | 空 |
 | `XMEDIA_MTX_SERVER_URL` | MediaMTX v3 API 基址（桥接能力；未起时 `mediamtx.*` 如实报错） | `http://127.0.0.1:9997` |
