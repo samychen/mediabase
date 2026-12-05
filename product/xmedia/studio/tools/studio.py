@@ -21,6 +21,7 @@ import copy
 import base64
 import hashlib
 import shutil
+import glob
 import json
 import mimetypes
 import os
@@ -2126,7 +2127,7 @@ class StudioServer:
         return d, raw
 
     def _brand_delete(self, body):
-        """品牌 kit 删除：JSON + 专属 logo/截图/多页面图/上下文文档；清理 default pin。"""
+        """品牌 kit 删除：JSON + 专属 logo/截图/多页面图/上下文文档；清理 default pin + 版本历史。"""
         raw = str(body.get("name") or "").strip()
         d, stem = self._resolve_brand_stem(raw)
         rels = {stem + ".json",
@@ -2137,7 +2138,8 @@ class StudioServer:
                 "assets/" + stem + "-logo.ico",
                 "shots/" + stem + "-home.jpg",
                 "shots/" + stem + "-mid.jpg",
-                "shots/" + stem + "-low.jpg"}
+                "shots/" + stem + "-low.jpg",
+                "versions/" + stem + "-v*.json"}  # 版本历史
         jpath = os.path.realpath(os.path.join(d, stem + ".json"))
         if jpath.startswith(d + os.sep) and os.path.isfile(jpath):
             try:
@@ -2167,14 +2169,92 @@ class StudioServer:
                 pass
         removed = []
         for rel in sorted(rels):
-            fp = os.path.realpath(os.path.join(d, rel))
-            if fp.startswith(d + os.sep) and os.path.isfile(fp):
-                os.remove(fp)
-                removed.append(rel)
+            # 处理 versions/ 下的通配符
+            if "*" in rel:
+                import glob
+                for fp in glob.glob(os.path.join(d, rel)):
+                    fp_real = os.path.realpath(fp)
+                    if fp_real.startswith(d + os.sep) and os.path.isfile(fp_real):
+                        os.remove(fp_real)
+                        removed.append(os.path.relpath(fp_real, d))
+            else:
+                fp = os.path.realpath(os.path.join(d, rel))
+                if fp.startswith(d + os.sep) and os.path.isfile(fp):
+                    os.remove(fp)
+                    removed.append(rel)
         pin = os.path.join(d, ".default")
         if os.path.isfile(pin) and open(pin, encoding="utf-8").read().strip() in (stem, raw):
             os.remove(pin)
         return {"ok": True, "name": raw, "removed": removed}
+
+    def _brand_versions_dir(self, d):
+        vdir = os.path.join(d, "versions")
+        os.makedirs(vdir, exist_ok=True)
+        return vdir
+
+    def _brand_save_version(self, d, stem, brand, label="auto"):
+        """保存当前品牌为版本快照（保留最近 20 个）。"""
+        import time
+        vdir = self._brand_versions_dir(d)
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        vname = f"{stem}-v{ts}-{label}.json"
+        vpath = os.path.join(vdir, vname)
+        with open(vpath, "w", encoding="utf-8") as f:
+            json.dump(brand, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        # 清理旧版本，保留最近 20
+        versions = sorted(glob.glob(os.path.join(vdir, f"{stem}-v*.json")))
+        for old in versions[:-20]:
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+
+    def _brand_list_versions(self, d, stem):
+        """列出品牌的版本历史。"""
+        import glob
+        vdir = self._brand_versions_dir(d)
+        versions = []
+        for vpath in sorted(glob.glob(os.path.join(vdir, f"{stem}-v*.json")), reverse=True):
+            try:
+                vdata = json.load(open(vpath, encoding="utf-8"))
+                fname = os.path.basename(vpath)
+                m = re.match(rf"{re.escape(stem)}-v(\d{{8}}-\d{{6}})-(.+)\.json", fname)
+                versions.append({
+                    "file": fname,
+                    "ts": m.group(1) if m else "",
+                    "label": m.group(2) if m else "",
+                    "colors": len(vdata.get("colors") or []),
+                    "palette": vdata.get("palette") or [],
+                    "fonts": len(vdata.get("fonts") or []),
+                    "has_logo": bool(vdata.get("logo_image") or vdata.get("logo_image_url")),
+                })
+            except (OSError, json.JSONDecodeError):
+                pass
+        return {"name": stem, "versions": versions}
+
+    def _brand_restore_version(self, body):
+        """回滚到指定版本。"""
+        raw = str(body.get("name") or "").strip()
+        vfile = str(body.get("version") or "").strip()
+        if not raw or not vfile:
+            raise ValueError("需要 name 和 version")
+        d, stem = self._resolve_brand_stem(raw)
+        vpath = os.path.realpath(os.path.join(d, "versions", vfile))
+        vdir = os.path.realpath(os.path.join(d, "versions"))
+        if not (vpath.startswith(vdir + os.sep) and os.path.isfile(vpath)):
+            raise ValueError("版本文件不存在")
+        vdata = json.load(open(vpath, encoding="utf-8"))
+        # 保存当前为版本前再回滚
+        jpath = os.path.realpath(os.path.join(d, stem + ".json"))
+        if os.path.isfile(jpath):
+            cur = json.load(open(jpath, encoding="utf-8"))
+            self._brand_save_version(d, stem, cur, "pre-restore")
+        # 回滚
+        with open(jpath, "w", encoding="utf-8") as f:
+            json.dump(vdata, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        return {"ok": True, "name": stem, "restored_from": vfile, "brand": vdata}
 
     def _brand_update(self, body):
         """在线编辑 Brand Kit：颜色与角色/描述/Voice/规则/Logo/产品截图/参考文档。"""
@@ -3378,6 +3458,91 @@ class StudioServer:
         with open(pin, "w", encoding="utf-8") as fh:
             fh.write(name + "\n")
         return {"ok": True, "default": name}
+
+    def _brand_visibility(self, body):
+        """设置品牌可见性：public（所有项目可见）或 private（仅创建者可见，默认）。
+        共享机制：public kit 在所有项目的品牌下拉里可见；private 仅在创建它的上下文可见。
+        元数据存 brand.json 的 _visibility 字段。"""
+        name = str(body.get("name") or "").strip()
+        vis = str(body.get("visibility") or "private").strip()
+        if vis not in ("public", "private"):
+            raise ValueError("visibility 必须是 public 或 private")
+        if not name or not re.fullmatch(r"[\w\-]+", name):
+            raise ValueError("品牌名不合法")
+        d = self._brands_dir()
+        jpath = os.path.join(d, name + ".json")
+        if not os.path.isfile(jpath):
+            raise ValueError(f"品牌 {name} 不存在")
+        brand = json.load(open(jpath, encoding="utf-8"))
+        brand["_visibility"] = vis
+        # 保存版本
+        self._brand_save_version(d, name, brand, "visibility")
+        with open(jpath, "w", encoding="utf-8") as f:
+            json.dump(brand, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        return {"ok": True, "name": name, "visibility": vis}
+
+    def _brand_link_project(self, body):
+        """将品牌关联到指定项目（双向绑定）：
+        - brand.json 增加 _projects: [project_name, ...]
+        - project spec.json 增加 brand_ref: {name, version_ts}
+        支持多项目共享同一套件。"""
+        name = str(body.get("name") or "").strip()
+        project = str(body.get("project") or "").strip()
+        action = str(body.get("action") or "link").strip()  # link / unlink
+        if not name or not re.fullmatch(r"[\w\-]+", name):
+            raise ValueError("品牌名不合法")
+        if not project or not re.fullmatch(r"[\w\-]+", project):
+            raise ValueError("项目名不合法")
+        d = self._brands_dir()
+        jpath = os.path.join(d, name + ".json")
+        if not os.path.isfile(jpath):
+            raise ValueError(f"品牌 {name} 不存在")
+        proj_dir = os.path.join(self._projects_root(), project)
+        if not os.path.isdir(proj_dir):
+            raise ValueError(f"项目 {project} 不存在")
+        brand = json.load(open(jpath, encoding="utf-8"))
+        projects = list(brand.get("_projects") or [])
+        if action == "link":
+            if project not in projects:
+                projects.append(project)
+        elif action == "unlink":
+            projects = [p for p in projects if p != project]
+        else:
+            raise ValueError("action 必须是 link 或 unlink")
+        brand["_projects"] = projects
+        # 更新项目的 brand_ref
+        spec_path = os.path.join(proj_dir, "spec.json")
+        if os.path.isfile(spec_path):
+            spec = json.load(open(spec_path, encoding="utf-8"))
+            if action == "link":
+                spec["brand_ref"] = {"name": name, "version_ts": time.strftime("%Y%m%d-%H%M%S")}
+            elif action == "unlink" and spec.get("brand_ref", {}).get("name") == name:
+                spec.pop("brand_ref", None)
+            with open(spec_path, "w", encoding="utf-8") as f:
+                json.dump(spec, f, ensure_ascii=False, indent=1)
+                f.write("\n")
+        # 保存版本
+        self._brand_save_version(d, name, brand, "projects")
+        with open(jpath, "w", encoding="utf-8") as f:
+            json.dump(brand, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        return {"ok": True, "name": name, "projects": projects, "action": action}
+
+    def _brand_list_versions_api(self, body):
+        """获取品牌版本历史。"""
+        name = str(body.get("name") or "").strip()
+        if not name or not re.fullmatch(r"[\w\-]+", name):
+            raise ValueError("品牌名不合法")
+        d = self._brands_dir()
+        jpath = os.path.join(d, name + ".json")
+        if not os.path.isfile(jpath):
+            raise ValueError(f"品牌 {name} 不存在")
+        return self._brand_list_versions(d, name)
+
+    def _brand_restore_version_api(self, body):
+        """回滚到指定版本。"""
+        return self._brand_restore_version(body)
 
     def _brand_create_video(self, body):
         """基于已扫描品牌（站点核心文案 + 截图 + Logo + 色板）一键创建宣传视频项目。"""
@@ -4986,6 +5151,14 @@ def make_handler(server_ref):
                     self._json(srv._brand_update(body))
                 elif path == "/api/brand/create-video":
                     self._json(srv._brand_create_video(body))
+                elif path == "/api/brand/visibility":
+                    self._json(srv._brand_visibility(body))
+                elif path == "/api/brand/link-project":
+                    self._json(srv._brand_link_project(body))
+                elif path == "/api/brand/versions":
+                    self._json(srv._brand_list_versions_api(body))
+                elif path == "/api/brand/restore-version":
+                    self._json(srv._brand_restore_version_api(body))
                 elif path == "/api/agent":
                     ctx = body.get("context") if isinstance(
                         body.get("context"), dict) else None
