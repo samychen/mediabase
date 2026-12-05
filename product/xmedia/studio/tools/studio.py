@@ -1533,9 +1533,38 @@ class StudioServer:
         return (int(comp.get("width", 1080)), int(comp.get("height", 1920)))
 
     @staticmethod
+    def _ensure_playwright_core():
+        """Playwright 回退导出：定位 playwright-core 并写入子进程环境变量。
+
+        产品层（mediabase）vendored 的 studio/tools 没有自己的 node_modules，
+        pw_bake.mjs 依赖的 playwright-core 随 xmedia-kit 的 tools/web 安装。
+        这里按优先级探测：显式 env → 产品层 web/node_modules → 同机 kit 的
+        tools/web/node_modules。找不到时返回 False（脚本自身会给出清晰错误）。
+        """
+        if os.environ.get("XMEDIA_PLAYWRIGHT_CORE"):
+            return True
+        cands = [os.path.join(TOOLS_DIR, "web", "node_modules", "playwright-core")]
+        # 同机开发：mediabase 与 xmedia-kit 常并列在同一父目录下。
+        # 逐级向上找 <parent>/xmedia-kit/tools/web/node_modules/playwright-core。
+        p = TOOLS_DIR
+        for _ in range(8):
+            p = os.path.dirname(p)
+            if p == os.path.dirname(p):
+                break
+            cands.append(os.path.join(
+                p, "xmedia-kit", "tools", "web",
+                "node_modules", "playwright-core"))
+        for c in cands:
+            if os.path.isfile(os.path.join(c, "index.js")):
+                os.environ["XMEDIA_PLAYWRIGHT_CORE"] = c
+                return True
+        return False
+
+    @staticmethod
     def _playwright_bake_cmd(url, out, total, fps, w, h):
         pw_bake = os.path.join(TOOLS_DIR, "pw_bake.mjs")
         node_bin = shutil.which("node")
+        StudioServer._ensure_playwright_core()
         if not (node_bin and os.path.isfile(pw_bake)):
             raise RuntimeError(
                 "找不到 Playwright 导出脚本或 node（请安装 node 与 Playwright 浏览器）")
