@@ -1867,6 +1867,142 @@ class StudioServer:
                             time.localtime(os.path.getmtime(spec_file)))})
         return out
 
+    # ---- Export History (导出历史) ----
+    # 扫描项目目录下的导出产物（命名格式：<项目名> <YYYY-MM-DD HH.MM>.<ext>）
+    # 返回元数据供前端列表展示：文件名、大小、时长、格式、分辨率、创建时间
+    def _export_history_list(self, body):
+        """获取项目的导出历史列表。
+        支持分页：page (1-based), page_size (默认 20)
+        支持可选 project 参数（默认当前打开项目，Home 模式下需显式传）"""
+        project = str(body.get("project") or "").strip()
+        page = max(1, int(body.get("page") or 1))
+        page_size = max(1, min(100, int(body.get("page_size") or 20)))
+
+        # 确定项目目录
+        if project:
+            proj_dir = os.path.join(self._projects_root(), project)
+        elif self.spec_dir:
+            proj_dir = self.spec_dir
+        else:
+            raise RuntimeError("未指定项目，且当前无打开项目")
+
+        if not os.path.isdir(proj_dir):
+            return {"items": [], "total": 0, "page": page, "page_size": page_size}
+
+        # 扫描导出文件：项目根目录下的 <name> <YYYY-MM-DD HH.MM>.<ext>
+        # 也兼容旧命名：spec <...>.<ext>
+        items = []
+        name_prefix = os.path.basename(proj_dir)
+        export_pattern = re.compile(
+            rf"^{re.escape(name_prefix)}\s+\d{{4}}-\d{{2}}-\d{{2}}\s+\d{{2}}\.\d{{2}}\.(mp4|webm|mov)$",
+            re.IGNORECASE)
+        legacy_pattern = re.compile(
+            r"^spec\s+\d{4}-\d{2}-\d{2}\s+\d{2}\.\d{2}\.(mp4|webm|mov)$",
+            re.IGNORECASE)
+
+        for fname in os.listdir(proj_dir):
+            fpath = os.path.join(proj_dir, fname)
+            if not os.path.isfile(fpath):
+                continue
+            if not (export_pattern.match(fname) or legacy_pattern.match(fname)):
+                continue
+            try:
+                stat = os.stat(fpath)
+                # 尝试用 ffprobe 获取时长/分辨率（可选，失败不报错）
+                duration = None
+                width = None
+                height = None
+                try:
+                    import subprocess
+                    probe = subprocess.run([
+                        "ffprobe", "-v", "error",
+                        "-select_streams", "v:0",
+                        "-show_entries", "stream=width,height,duration",
+                        "-of", "csv=p=0", fpath
+                    ], capture_output=True, text=True, timeout=3)
+                    if probe.returncode == 0 and probe.stdout.strip():
+                        parts = probe.stdout.strip().split(",")
+                        if len(parts) >= 3:
+                            width = int(parts[0]) if parts[0] else None
+                            height = int(parts[1]) if parts[1] else None
+                            duration = float(parts[2]) if parts[2] else None
+                except Exception:
+                    pass
+
+                items.append({
+                    "filename": fname,
+                    "path": fpath,
+                    "size": stat.st_size,
+                    "created": time.strftime("%Y-%m-%d %H:%M:%S",
+                                             time.localtime(stat.st_mtime)),
+                    "created_ts": stat.st_mtime,
+                    "duration": duration,
+                    "width": width,
+                    "height": height,
+                    "format": fname.split(".")[-1].lower(),
+                })
+            except OSError:
+                continue
+
+        # 按创建时间倒序（最新在前）
+        items.sort(key=lambda x: x["created_ts"], reverse=True)
+
+        total = len(items)
+        start = (page - 1) * page_size
+        end = start + page_size
+        return {
+            "items": items[start:end],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+        }
+
+    def _export_history_delete(self, body):
+        """删除导出文件。
+        body: { "project": "...", "filename": "..." }"""
+        project = str(body.get("project") or "").strip()
+        filename = str(body.get("filename") or "").strip()
+
+        if not filename:
+            raise RuntimeError("缺少 filename")
+
+        # 安全性：只允许删除项目目录下的导出文件
+        if project:
+            proj_dir = os.path.join(self._projects_root(), project)
+        elif self.spec_dir:
+            proj_dir = self.spec_dir
+        else:
+            raise RuntimeError("未指定项目，且当前无打开项目")
+
+        if not os.path.isdir(proj_dir):
+            raise RuntimeError("项目不存在")
+
+        # 防止路径遍历
+        filename = os.path.basename(filename)
+        fpath = os.path.join(proj_dir, filename)
+        fpath_real = os.path.realpath(fpath)
+        proj_dir_real = os.path.realpath(proj_dir)
+
+        if not fpath_real.startswith(proj_dir_real + os.sep) and fpath_real != proj_dir_real:
+            raise RuntimeError("非法文件路径")
+
+        if not os.path.isfile(fpath_real):
+            raise RuntimeError("文件不存在")
+
+        # 校验是导出文件（防止误删 spec.json 等关键文件）
+        name_prefix = os.path.basename(proj_dir)
+        export_pattern = re.compile(
+            rf"^{re.escape(name_prefix)}\s+\d{{4}}-\d{{2}}-\d{{2}}\s+\d{{2}}\.\d{{2}}\.(mp4|webm|mov)$",
+            re.IGNORECASE)
+        legacy_pattern = re.compile(
+            r"^spec\s+\d{4}-\d{2}-\d{2}\s+\d{2}\.\d{2}\.(mp4|webm|mov)$",
+            re.IGNORECASE)
+        if not (export_pattern.match(filename) or legacy_pattern.match(filename)):
+            raise RuntimeError("只能删除导出产物文件")
+
+        os.remove(fpath_real)
+        return {"ok": True, "filename": filename}
+
     def _project_rename(self, body):
         """项目重命名（HF 顶栏的铅笔行内编辑）：目录改名 + 返回新 url。
         服务实例状态由前端跳转新 url 时的 open_project 重建，无需原地
@@ -4390,6 +4526,15 @@ def make_handler(server_ref):
                     self._json(srv._job_status(int(q["id"][0])))
                 except (RuntimeError, KeyError, ValueError) as e:
                     self._json({"error": str(e)}, 400)
+            elif path == "/api/export/history":
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                # 构造类似 POST body 的参数对象
+                body = {
+                    "project": (q.get("project") or [""])[0],
+                    "page": int((q.get("page") or ["1"])[0]),
+                    "page_size": int((q.get("page_size") or ["20"])[0]),
+                }
+                self._json(srv._export_history_list(body))
             elif path == "/api/sb-frames":
                 self._json(srv._sb_frames())
             elif path.startswith("/api/sb-frame/"):
@@ -4596,6 +4741,10 @@ def make_handler(server_ref):
                 elif path == "/api/project/undo":
                     self._json({"composed": srv._undo_run(
                         int(body.get("run", -1)))})
+                elif path == "/api/export/history":
+                    self._json(srv._export_history_list(body))
+                elif path == "/api/export/history/delete":
+                    self._json(srv._export_history_delete(body))
                 elif path == "/api/assets/gc":
                     with srv._lock:
                         self._json(srv._gc_orphan_assets(
