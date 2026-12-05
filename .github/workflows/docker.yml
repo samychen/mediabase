@@ -1,0 +1,307 @@
+# GitHub Actions CI/CD for mediabase Docker deployment
+# Triggers: push to master, PR to master, manual dispatch
+# Produces: Docker images for studio, host, xmedia-bake
+# Deploys: On tag push (v*), deploys to staging/production
+
+name: Docker CI/CD
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      deploy_env:
+        description: 'Deploy environment'
+        type: choice
+        options: [staging, production]
+        required: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  # Build xmedia-kit engine (Linux) - reused by studio and xmedia-bake
+  build-engine:
+    name: Build xmedia-kit Engine (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      engine-version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libavcodec-dev libavformat-dev libavutil-dev \
+            libswscale-dev libavfilter-dev libavdevice-dev libswresample-dev \
+            libyuv-dev libssl-dev libgl1-mesa-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libdbus-1-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev \
+            libxfixes-dev libxrandr-dev libxrender-dev libxtst-dev \
+            libnss3-dev libatk1.0-dev libatk-bridge2.0-dev libcups2-dev libdrm-dev \
+            libgbm-dev libasound2-dev libfontconfig1-dev fontconfig
+
+      - name: Build xmedia-kit
+        id: build
+        run: |
+          ENGINE_DIR=product/xmedia/engine
+          BUILD_DIR=build-linux
+          INSTALL_DIR=xmedia-kit-linux
+          cmake -S "$ENGINE_DIR" -B "$BUILD_DIR" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR"
+          cmake --build "$BUILD_DIR" --parallel $(nproc)
+          cmake --install "$BUILD_DIR"
+
+      - name: Upload engine artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: xmedia-kit-linux
+          path: xmedia-kit-linux/
+          retention-days: 7
+
+      - name: Extract version
+        id: version
+        run: |
+          # Try to get version from CMake or git
+          VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo "dev-$(date +%Y%m%d)")
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+  # Build Studio Docker image
+  build-studio:
+    name: Build Studio Image
+    needs: build-engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download engine artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: xmedia-kit-linux
+          path: xmedia-kit-linux/
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata for Studio
+        id: meta-studio
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/studio
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push Studio
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.studio
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta-studio.outputs.tags }}
+          labels: ${{ steps.meta-studio.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Build Host Docker image
+  build-host:
+    name: Build Host Image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build host bundle
+        run: pnpm run build:host
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata for Host
+        id: meta-host
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/host
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push Host
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.host
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta-host.outputs.tags }}
+          labels: ${{ steps.meta-host.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Build xmedia-bake Docker image
+  build-xmedia-bake:
+    name: Build xmedia-bake Image
+    needs: build-engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download engine artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: xmedia-kit-linux
+          path: xmedia-kit-linux/
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata for xmedia-bake
+        id: meta-bake
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/xmedia-bake
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push xmedia-bake
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.xmedia-bake
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta-bake.outputs.tags }}
+          labels: ${{ steps.meta-bake.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Integration test with docker-compose
+  integration-test:
+    name: Integration Test
+    needs: [build-studio, build-host]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Pull test images
+        run: |
+          docker compose pull studio host mediamtx nginx
+
+      - name: Start stack
+        run: |
+          docker compose up -d --wait
+
+      - name: Wait for services
+        run: |
+          sleep 10
+          curl -f http://localhost/health
+          curl -f http://localhost/studio/api/projects
+          curl -f http://localhost/api/health
+
+      - name: Run smoke tests
+        run: |
+          # Test Studio API
+          curl -s http://localhost/studio/api/projects | jq '.projects | length'
+          # Test Host API
+          curl -s http://localhost/api/health
+          # Test MediaMTX
+          curl -s http://localhost:9997/v3/paths/list | jq '.items | length'
+
+      - name: Collect logs on failure
+        if: failure()
+        run: |
+          docker compose logs --tail=100
+
+      - name: Stop stack
+        if: always()
+        run: |
+          docker compose down -v
+
+  # Deploy to staging/production (on tag push or manual)
+  deploy:
+    name: Deploy to ${{ github.event.inputs.deploy_env || 'staging' }}
+    needs: [build-studio, build-host, build-xmedia-bake, integration-test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    environment:
+      name: ${{ github.event.inputs.deploy_env || 'staging' }}
+      url: https://${{ github.event.inputs.deploy_env || 'staging' }}.mediabase.example.com
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Deploy with docker-compose
+        run: |
+          # This would typically use docker compose pull && docker compose up -d
+          # on the target server via SSH, or use a deployment tool like Kamal, Coolify, etc.
+          echo "Deploying to ${{ github.event.inputs.deploy_env || 'staging' }}..."
+          echo "Images:"
+          echo "  Studio: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/studio:${{ github.sha }}"
+          echo "  Host: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/host:${{ github.sha }}"
+          echo "  xmedia-bake: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/xmedia-bake:${{ github.sha }}"

@@ -1,0 +1,92 @@
+# xmedia Studio - Python HTTP server with xmedia-kit engine integration
+# NOTE: xmedia-kit engine must be pre-built. Run ./scripts/build-xmedia-kit.sh first,
+# or use the CI pipeline which builds and publishes the engine as a separate artifact.
+
+FROM ubuntu:24.04 AS studio-runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV TZ=UTC
+ENV PYTHONUNBUFFERED=1
+ENV XMEDIA_STUDIO_PROJECTS=/data/projects
+ENV XMEDIA_PLAYWRIGHT_CORE=/app/venv/lib/python3.12/site-packages/playwright/driver
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    python3-pip \
+    python3-venv \
+    # FFmpeg runtime
+    libavcodec60 \
+    libavformat60 \
+    libavutil58 \
+    libswscale7 \
+    libavfilter9 \
+    libavdevice60 \
+    libswresample4 \
+    # libyuv
+    libyuv0 \
+    # CEF runtime deps
+    libssl3 \
+    libgl1 \
+    libegl1 \
+    libgles2 \
+    libdbus-1-3 \
+    libx11-6 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxext6 \
+    libxfixes3 \
+    libxrandr2 \
+    libxrender1 \
+    libxtst6 \
+    libnss3 \
+    libatk1.0-0 \
+    libatk-bridge2.0-0 \
+    libcups2 \
+    libdrm2 \
+    libgbm1 \
+    libasound2 \
+    libfontconfig1 \
+    # For subprocess/ffprobe
+    ffmpeg \
+    # For Playwright
+    libgtk-3-0 \
+    libgdk-pixbuf2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create Python venv and install deps
+WORKDIR /app
+RUN python3 -m venv /app/venv
+ENV PATH="/app/venv/bin:$PATH"
+
+# Install Python packages (using Tsinghua mirror)
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+    playwright \
+    psutil
+
+# Install Playwright Chromium (for iframe export)
+RUN playwright install chromium \
+    && playwright install-deps chromium
+
+# Copy pre-built xmedia-kit engine (expects artifacts in build context)
+# This directory should contain: bin/, lib/, include/ from cmake --install
+COPY xmedia-kit-linux/ /opt/xmedia-kit/
+
+# Copy Studio source
+COPY product/xmedia/studio/tools/ /app/studio/
+COPY product/xmedia/studio/templates/ /app/studio/templates/
+
+# Create data directory for projects
+RUN mkdir -p /data/projects
+
+# Expose Studio port
+EXPOSE 8120
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -f http://localhost:8120/api/projects || exit 1
+
+# Run Studio
+WORKDIR /app/studio
+ENTRYPOINT ["python3", "studio.py", "--serve", "--home", "--port", "8120"]

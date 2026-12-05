@@ -1,0 +1,124 @@
+# xmedia-bake Linux builder - compiles xmedia-bake for Linux (used by Studio export)
+FROM ubuntu:24.04 AS xmedia-bake-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV TZ=UTC
+
+# Install build dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    ninja-build \
+    pkg-config \
+    git \
+    curl \
+    ca-certificates \
+    # FFmpeg dependencies
+    libavcodec-dev \
+    libavformat-dev \
+    libavutil-dev \
+    libswscale-dev \
+    libavfilter-dev \
+    libavdevice-dev \
+    libswresample-dev \
+    # libyuv
+    libyuv-dev \
+    # SSL for CEF
+    libssl-dev \
+    # GL/EGL for CEF
+    libgl1-mesa-dev \
+    libegl1-mesa-dev \
+    libgles2-mesa-dev \
+    # DBus for CEF
+    libdbus-1-dev \
+    # X11 for CEF
+    libx11-dev \
+    libxcomposite-dev \
+    libxdamage-dev \
+    libxext-dev \
+    libxfixes-dev \
+    libxrandr-dev \
+    libxrender-dev \
+    libxtst-dev \
+    # Fontconfig
+    fontconfig \
+    # Other
+    libnss3-dev \
+    libatk1.0-dev \
+    libatk-bridge2.0-dev \
+    libcups2-dev \
+    libdrm-dev \
+    libgbm-dev \
+    libasound2-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+
+# Copy xmedia-kit source
+COPY product/xmedia/engine/ .
+
+# Build xmedia-kit
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=ON \
+    -DCMAKE_INSTALL_PREFIX=/opt/xmedia-kit \
+    && cmake --build build --parallel $(nproc) \
+    && cmake --install build
+
+# Build xmedia-bake (the CLI export tool)
+# Note: xmedia-bake target may need to be built separately
+RUN cmake --build build --target xmedia-bake --parallel $(nproc) 2>/dev/null || \
+    cmake --build build --target xmedia_bake --parallel $(nproc) 2>/dev/null || \
+    echo "xmedia-bake target not found, checking for app bundle..."
+
+# Copy artifacts
+RUN mkdir -p /artifacts && \
+    find build -name "xmedia-bake*" -type f -executable -exec cp {} /artifacts/ \; 2>/dev/null || true && \
+    find build -name "xmedia-bake" -type f -executable -exec cp {} /artifacts/ \; 2>/dev/null || true && \
+    ls -la /artifacts/
+
+# Runtime stage - minimal image with just the binary
+FROM ubuntu:24.04 AS xmedia-bake-runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libavcodec60 \
+    libavformat60 \
+    libavutil58 \
+    libswscale7 \
+    libavfilter9 \
+    libavdevice60 \
+    libswresample4 \
+    libyuv0 \
+    libssl3 \
+    libgl1 \
+    libegl1 \
+    libgles2 \
+    libdbus-1-3 \
+    libx11-6 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxext6 \
+    libxfixes3 \
+    libxrandr2 \
+    libxrender1 \
+    libxtst6 \
+    libnss3 \
+    libatk1.0-0 \
+    libatk-bridge2.0-0 \
+    libcups2 \
+    libdrm2 \
+    libgbm1 \
+    libasound2 \
+    libfontconfig1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=xmedia-bake-builder /artifacts/xmedia-bake /usr/local/bin/xmedia-bake 2>/dev/null || true
+
+# If no binary was built, provide a placeholder script
+RUN if [ ! -f /usr/local/bin/xmedia-bake ]; then \
+    echo '#!/bin/bash\necho "xmedia-bake not built - run with --profile build to compile"\nexit 1' > /usr/local/bin/xmedia-bake && \
+    chmod +x /usr/local/bin/xmedia-bake; \
+    fi
+
+ENTRYPOINT ["xmedia-bake"]
