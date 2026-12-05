@@ -8,9 +8,9 @@
 #      要求模型只回 JSON {"reply", "spec"}；密钥只在服务端，不下发浏览器。
 #
 # 任何来源的 spec 都必须过 validate_spec() 才允许写回——对应
-# docs/HF_COMPOSE.md 里「agent 不手写 HTML、按 schema 填 spec JSON」的约定。
+# docs/COMPOSE.md 里「agent 不手写 HTML、按 schema 填 spec JSON」的约定。
 #
-# 也可独立 CLI 自检：hf_agent.py "加一个片尾卡" < spec.json
+# 也可独立 CLI 自检：agent.py "加一个片尾卡" < spec.json
 
 import argparse
 import copy
@@ -70,10 +70,10 @@ class AgentCancelled(RuntimeError):
 
 
 def available_types(spec_dir=""):
-    import hf_compose
-    allowed = set(hf_compose.SUPPORTED_TYPES)
+    import compose
+    allowed = set(compose.SUPPORTED_TYPES)
     try:
-        allowed |= set(hf_compose.load_custom_templates(spec_dir or ".").keys())
+        allowed |= set(compose.load_custom_templates(spec_dir or ".").keys())
     except OSError:
         pass
     return allowed
@@ -133,9 +133,9 @@ def validate_spec(spec, spec_dir=""):
                               not math.isfinite(sc[key])):
                 raise AgentRejected(f"scenes[{i}].{key} 必须是有限数字")
         if typ == "html" and "element_offsets" in sc:
-            import hf_compose
+            import compose
             try:
-                hf_compose._element_offsets(sc, i)
+                compose._element_offsets(sc, i)
             except ValueError as e:
                 raise AgentRejected(str(e)) from e
         if typ == "lottie":
@@ -321,8 +321,8 @@ def _llm_complete(message, spec, context=None, history=None, templates=None,
                   should_cancel=None):
     presets_info = []
     try:
-        import hf_compose
-        for k, v in sorted(hf_compose._design_presets().items()):
+        import compose
+        for k, v in sorted(compose._design_presets().items()):
             presets_info.append({"name": k, "desc": v.get("description", "")})
     except Exception:
         pass
@@ -440,8 +440,8 @@ def generate_multistep(message, base, spec_dir="", llm_config=None, on_step=None
 
     presets_info = []
     try:
-        import hf_compose
-        for k, v in sorted(hf_compose._design_presets().items()):
+        import compose
+        for k, v in sorted(compose._design_presets().items()):
             presets_info.append({"name": k, "desc": v.get("description", "")})
     except Exception:
         pass
@@ -474,6 +474,10 @@ def generate_multistep(message, base, spec_dir="", llm_config=None, on_step=None
     scenes_plan = plan.get("scenes") or []
     if not isinstance(scenes_plan, list) or not scenes_plan:
         raise LlmUnavailable("导演策划未返回有效分镜列表")
+    # LLM 偶尔返回字符串数组（["开场","主体"]）而非对象数组；
+    # 统一归一化为 dict，避免后续 sc_plan.get 抛 AttributeError。
+    scenes_plan = [sp if isinstance(sp, dict) else {"title": str(sp)}
+                   for sp in scenes_plan]
 
     fmt = str(plan.get("format") or (base.get("composition") or {}).get("format") or "16:9")
     dims = "1080x1920 (竖屏 9:16)" if fmt == "9:16" else "1920x1080 (横屏 16:9)"
@@ -528,12 +532,12 @@ def generate_multistep(message, base, spec_dir="", llm_config=None, on_step=None
             raise
         except Exception as first_err:
             # 诊断日志: 失败原因 + 响应结构摘要（stderr → Studio 进程输出）
-            print(f"[hf_agent] 镜{idx + 1} 生成失败: {type(first_err).__name__}: "
+            print(f"[agent] 镜{idx + 1} 生成失败: {type(first_err).__name__}: "
                   f"{str(first_err)[:200]}", file=sys.stderr)
             try:
                 res_keys = sorted(res.keys()) if isinstance(res, dict) else type(res).__name__
                 content_len = 0
-                print(f"[hf_agent] 镜{idx + 1} 响应结构: keys={res_keys}", file=sys.stderr)
+                print(f"[agent] 镜{idx + 1} 响应结构: keys={res_keys}", file=sys.stderr)
             except Exception:
                 pass
             # 自修复重试: 首次失败（多为 V4 思考过程污染/JSON 截断）时
@@ -687,7 +691,7 @@ def generate_multistep(message, base, spec_dir="", llm_config=None, on_step=None
     }
     if plan.get("design"):
         new_spec["design"] = str(plan["design"])
-    # 生成初始分段字幕（后续若跑 TTS 会由 hf_compose/hf_tts 对齐时间轴）
+    # 生成初始分段字幕（后续若跑 TTS 会由 compose/tts 对齐时间轴）
     segs = []
     cur = 0.0
     for sc in crafted:
@@ -883,8 +887,8 @@ def _resolve_deictic(msg, scenes, context):
 
 def _apply_design_preset(spec, preset_name):
     """套用内置设计预设到 spec（支持 7 套 presets）。"""
-    import hf_compose
-    presets = hf_compose._design_presets()
+    import compose
+    presets = compose._design_presets()
     p = presets.get(preset_name)
     if not p:
         return None
@@ -902,8 +906,8 @@ def _apply_design_preset(spec, preset_name):
 
 
 def _match_preset_name(msg):
-    import hf_compose
-    presets = sorted(hf_compose._design_presets().keys())
+    import compose
+    presets = sorted(compose._design_presets().keys())
     low = msg.lower()
     for name in presets:
         if name in low:
@@ -925,13 +929,13 @@ def _match_preset_name(msg):
 
 def _build_zero_config_video(topic, fmt="16:9", preset_name="midnight-glow",
                             arc="launch"):
-    import hf_compose
-    import hf_storyboard
-    presets = hf_compose._design_presets()
+    import compose
+    import storyboard
+    presets = compose._design_presets()
     if preset_name not in presets:
         preset_name = "midnight-glow" if "midnight-glow" in presets else (
             next(iter(presets), ""))
-    spec = hf_storyboard.build(arc, topic, fmt=fmt, voice="Tingting")
+    spec = storyboard.build(arc, topic, fmt=fmt, voice="Tingting")
     if arc == "comparison":
         scenes = [
             {"type": "title", "kicker": "COMPARISON", "text": topic[:48],
@@ -1158,7 +1162,7 @@ def handle(message, spec, spec_dir="", context=None, history=None,
         return out(reply, base)
 
     # 0c. 参考视频（HF reference-video 的本地弱化版指令入口）：路径 →
-    #     action 分发，Studio 侧跑 hf_reference（镜头切割 → 同节奏 spec
+    #     action 分发，Studio 侧跑 reference（镜头切割 → 同节奏 spec
     #     骨架 + 可选 ASR），复刻剪辑节奏与结构，不复刻特效/素材。
     m = re.search(r"参考\s*(?:视频)?\s*[:：]?\s*(\S+)", msg)
     if m:
@@ -1348,8 +1352,8 @@ def handle(message, spec, spec_dir="", context=None, history=None,
     # 8e. 模板场景插入：模板名来自 templates/ 目录（热加载）
     m = re.search(r"加一?个?\s*([\w\-]+)\s*(?:模板|template)\s*场景", msg, re.I)
     if m:
-        import hf_compose
-        registry = hf_compose.load_custom_templates(spec_dir)
+        import compose
+        registry = compose.load_custom_templates(spec_dir)
         tname = m.group(1)
         if tname == "lottie-pulse":
             base.setdefault("scenes", []).append({
@@ -1621,8 +1625,8 @@ def handle(message, spec, spec_dir="", context=None, history=None,
                    os.environ.get("XMEDIA_LLM_ENDPOINT", "").strip())
     if has_llm:
         try:
-            import hf_compose
-            tpl_names = sorted(hf_compose.load_custom_templates(
+            import compose
+            tpl_names = sorted(compose.load_custom_templates(
                 spec_dir or ".").keys())
         except Exception:
             tpl_names = []

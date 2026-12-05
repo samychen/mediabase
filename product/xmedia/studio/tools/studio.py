@@ -2,17 +2,17 @@
 # xmedia Studio：契约 HTML 的预览与编排（Player-lite + 本地服务）。
 #
 # 两种模式：
-#   1. 注入模式（默认）：hf_studio.py <contract.html> [-o studio.html]
+#   1. 注入模式（默认）：studio.py <contract.html> [-o studio.html]
 #      向契约页注入传输条（播放/拖动/场景跳转）+ 驱动脚本，浏览器打开
 #      即预览。单文件自包含；契约页语义不变；幂等可原地更新。
-#   2. 服务模式：hf_studio.py <contract.html> --serve [--spec spec.json]
+#   2. 服务模式：studio.py <contract.html> --serve [--spec spec.json]
 #      [--port 8120]——本地 HTTP 服务 + 浏览器 UI（对位 Remotion Studio
 #      的核心闭环：spec 编辑器热重组、TTS 一键、场景时间轴、一键烘焙，
 #      参数从 spec 自动推导）。仅绑定 127.0.0.1。
 #
 # 驱动与烘焙 seek 语义同源：__timelines totalTime（秒制）+
 # __mcApplyTimeline（毫秒可见性）。注入的 chrome DOM 不携带
-# data-start/duration——避免被可见性切换与 hf_validate 误伤。幂等：
+# data-start/duration——避免被可见性切换与 validate 误伤。幂等：
 # 重复注入剥离旧 chrome 再重注。
 
 import argparse
@@ -38,7 +38,7 @@ ROOT_DIR = os.path.dirname(TOOLS_DIR)
 MARK_BEGIN = "<!-- xmedia-kit studio:begin -->"
 MARK_END = "<!-- xmedia-kit studio:end -->"
 AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".aac"}
-# hf_import 支持的实拍素材类型：导入 ~/Downloads/*.mkv 之类的素材后，
+# importer 支持的实拍素材类型：导入 ~/Downloads/*.mkv 之类的素材后，
 # 预览页也要能经 HTTP 取到（否则 <video src="/Users/..."> 直接 404）。
 IMPORT_MEDIA_EXTS = ({".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"} |
                      {".flac", ".ogg"} | {".srt", ".vtt"})
@@ -80,7 +80,7 @@ BUILTIN_LOTTIE_TEMPLATE = {
         '@keyframes lottie-pulse{from{transform:scale(.82);opacity:.58;}'
         'to{transform:scale(1.08);opacity:1;}}'),
 }
-# 契约页里 hf_compose 写入的绝对文件系统路径（assets/sfx/*.wav）在
+# 契约页里 compose 写入的绝对文件系统路径（assets/sfx/*.wav）在
 # file:// 烘焙下可用，但 HTTP 预览会把 "/Users/..." 当成 URL 绝对路径而
 # 404。服务模式下改写为这个只读映射前缀，契约文件本身保持不变。
 ROOT_ASSET_PREFIX = "/__xmedia_root__/"
@@ -981,7 +981,7 @@ def build_chrome(total_s, scenes, mix_url=""):
 def rewrite_asset_srcs(html, external_files=None):
     """HTTP 预览专用：把绝对文件路径映射为可服务 URL。
 
-    hf_compose 为内置 SFX 写入的是绝对路径（供 file:// 烘焙解析），浏览器
+    compose 为内置 SFX 写入的是绝对路径（供 file:// 烘焙解析），浏览器
     在 http://127.0.0.1:8120/preview 下会请求 `/Users/.../whoosh.wav`。
     项目根内的文件走 ROOT_ASSET_PREFIX；从外部目录导入的素材只有在
     external_files（spec 显式登记过的 realpath 集合）里才映射到
@@ -1214,7 +1214,7 @@ class StudioServer:
         raw = urllib.parse.unquote(raw_path)
         root = os.path.realpath(ROOT_DIR)
         spec_root = os.path.realpath(self._spec_root())
-        # spec 里 video 可能是相对路径（hf_import 写的是相对 spec_root 的
+        # spec 里 video 可能是相对路径（importer 写的是相对 spec_root 的
         # 地址，如 "imported/<批次>/kpl.mp4"）。realpath 会把相对地址误当成
         # 当前工作目录的子路径，导致文件找不到、缩略图整条失败。这里优先按
         # spec_root 解析，回退 ROOT_DIR，与 _register_spec_paths 同源。
@@ -1299,7 +1299,7 @@ class StudioServer:
         """WAV 走标准库：不 spawn 子进程，也不依赖 ffmpeg。
 
         优先级高于 ffmpeg 不是因为快（两者都是毫秒级），而是因为 WAV 是
-        管线自己产出的格式（hf_tts 的 say provider 直接写 wav），而引入
+        管线自己产出的格式（tts 的 say provider 直接写 wav），而引入
         一个外部进程只为读 PCM 是多余的。子进程在某些沙箱里会被拦
         （见 _peaks_via_ffmpeg 的注释），这条路径不受影响。
         """
@@ -1444,12 +1444,12 @@ class StudioServer:
         目录内（烘焙 / 预览都能读到）。超大素材请用「本机目录路径」方式，
         那条链路零拷贝、不占内存。
         """
-        import hf_import
+        import importer
         m = re.search(r'boundary=(?:"([^"]+)"|([^;\s]+))', ctype or "")
         if not m:
             raise RuntimeError("上传缺少 multipart boundary")
         boundary = (m.group(1) or m.group(2)).strip().encode("utf-8")
-        allowed = (set(hf_import.VIDEO_EXTS) | set(hf_import.AUDIO_EXTS) |
+        allowed = (set(importer.VIDEO_EXTS) | set(importer.AUDIO_EXTS) |
                    {".srt", ".vtt", ".json"})
         base = os.path.join(self._spec_root(), "imported")
         os.makedirs(base, exist_ok=True)
@@ -1495,20 +1495,20 @@ class StudioServer:
                 "bytes": total}
 
     def _compose(self):
-        """当前 spec → 契约 HTML（进程内复用 hf_compose），写回契约文件。"""
+        """当前 spec → 契约 HTML（进程内复用 compose），写回契约文件。"""
         with self._lock:
-            import hf_compose
-            import hf_validate
+            import compose
+            import validate
             spec = self.current_spec
             if spec is None:
                 raise RuntimeError("未绑定 spec")
             self._materialize_lottie_assets(spec)
             sha = hashlib.sha256(json.dumps(
                 spec, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
-            hf_compose._spec_dir = os.path.dirname(self.spec_path) or "."
-            hf_compose._gsap_src = hf_compose._load_gsap()
-            html = hf_compose.compose(spec, spec_sha=sha, no_sfx=self.no_sfx)
-            findings, errors, warnings, infos = hf_validate.validate(html)
+            compose._spec_dir = os.path.dirname(self.spec_path) or "."
+            compose._gsap_src = compose._load_gsap()
+            html = compose.compose(spec, spec_sha=sha, no_sfx=self.no_sfx)
+            findings, errors, warnings, infos = validate.validate(html)
             with open(self.contract_path, "w", encoding="utf-8") as f:
                 f.write(html)
             self.current_html = html
@@ -1524,16 +1524,16 @@ class StudioServer:
             }
 
     def _dims(self, spec):
-        import hf_compose
+        import compose
         comp = spec.get("composition", {})
         fmt = comp.get("format")
-        if fmt in hf_compose.FORMAT_PRESETS:
-            return hf_compose.FORMAT_PRESETS[fmt]
+        if fmt in compose.FORMAT_PRESETS:
+            return compose.FORMAT_PRESETS[fmt]
         return (int(comp.get("width", 1080)), int(comp.get("height", 1920)))
 
     @staticmethod
     def _playwright_bake_cmd(url, out, total, fps, w, h):
-        pw_bake = os.path.join(TOOLS_DIR, "hf_pw_bake.mjs")
+        pw_bake = os.path.join(TOOLS_DIR, "pw_bake.mjs")
         node_bin = shutil.which("node")
         if not (node_bin and os.path.isfile(pw_bake)):
             raise RuntimeError(
@@ -1552,7 +1552,7 @@ class StudioServer:
                 raise RuntimeError(
                     "上一次导出还在进行中——导出面板已恢复进度显示，"
                     "请等它完成后再点渲染")
-            import hf_compose
+            import compose
             spec = self.current_spec or {}
             w, h = self._dims(spec)
             fps = int(opts.get("fps") or spec.get("composition", {}).get("fps", 30))
@@ -1615,16 +1615,16 @@ class StudioServer:
         return {"url": EXTERNAL_ASSET_PREFIX + full, "path": full}
 
     def _run_reference(self, args):
-        """参考视频（HF reference-video 本地弱化版）：hf_reference 切镜头
+        """参考视频（HF reference-video 本地弱化版）：reference 切镜头
         → 同节奏 spec 骨架 → 主题文案填充 → 标准写回/重组链。对照表与
         逐镜审阅走 Storyboard（连拍网格 + 改这镜定位链）。"""
-        import hf_reference
+        import reference
         video = os.path.expanduser(str(args.get("video") or ""))
         if not os.path.isfile(video):
             raise RuntimeError(f"参考视频不存在：{video}")
         topic = str(args.get("topic") or "")
         try:
-            spec_path, report = hf_reference.run(
+            spec_path, report = reference.run(
                 video, do_asr=True, name=None)
         except (RuntimeError, subprocess.TimeoutExpired) as e:
             raise RuntimeError(str(e))
@@ -1722,8 +1722,8 @@ class StudioServer:
         2) 缺失的 Arc 用示例 spec 现烘（全局 bake 锁串行——并发
            html_bake 会互相拖死，实测整片纯黑）。
         单 Arc 失败静默（前端色条兜底）。"""
-        import hf_storyboard
-        import hf_compose
+        import storyboard
+        import compose
         import xmedia as _xm
         out_dir = os.path.expanduser("~/.xmedia/arc-previews")
         os.makedirs(out_dir, exist_ok=True)
@@ -1736,7 +1736,7 @@ class StudioServer:
             arc = p.get("arc") or ""
             jpg = os.path.join(out_dir, arc + ".jpg")
             if not arc or os.path.exists(jpg) or \
-                    arc not in hf_storyboard.ARCS:
+                    arc not in storyboard.ARCS:
                 continue
             d = os.path.join(self._projects_root(), p["name"])
             for cand in ("thumbs/sb/s1.jpg", "thumbs/sb/s0.jpg"):
@@ -1751,7 +1751,7 @@ class StudioServer:
         bake = _xm.bake_bin()
         if not bake:
             return
-        for arc in hf_storyboard.ARCS:
+        for arc in storyboard.ARCS:
             jpg = os.path.join(out_dir, arc + ".jpg")
             if os.path.exists(jpg):
                 continue
@@ -1763,16 +1763,16 @@ class StudioServer:
 
     def _bake_arc_preview(self, bake, arc, out_dir):
         """单 Arc 示例 spec → compose → bake → 抽帧（调用方持锁）。"""
-        import hf_storyboard
-        import hf_compose
+        import storyboard
+        import compose
         d = os.path.join(out_dir, "work", arc)
         os.makedirs(d, exist_ok=True)
-        spec = hf_storyboard.build(
+        spec = storyboard.build(
             arc, self.ARC_PREVIEW_MESSAGE.get(arc, "示例视频"))
         with open(os.path.join(d, "spec.json"), "w", encoding="utf-8") as f:
             json.dump(spec, f, ensure_ascii=False, indent=1)
         html_path = os.path.join(d, "contract.html")
-        html = hf_compose.compose(spec)
+        html = compose.compose(spec)
         with open(html_path, "w", encoding="utf-8") as f:
             f.write(html)
         w, h = self._dims(spec)
@@ -2090,7 +2090,8 @@ class StudioServer:
                 os.remove(fp)
             if brand.get("screenshot") == rp:
                 surfs = brand.get("product_surfaces") or []
-                brand["screenshot"] = surfs[0]["path"] if surfs else ""
+                brand["screenshot"] = (surfs[0].get("path") or "") \
+                    if surfs and isinstance(surfs[0], dict) else ""
 
         if isinstance(body.get("text_styles"), list):
             clean_ts = []
@@ -2297,9 +2298,9 @@ class StudioServer:
 
     def _project_create(self, body):
         """一句话新建项目：Arc 叙事计划 → 骨架 spec → 契约页 → 可编辑。"""
-        import hf_storyboard
-        import hf_compose
-        import hf_validate
+        import storyboard
+        import compose
+        import validate
         name = str(body.get("name") or "").strip()
         arc = str(body.get("arc") or "launch")
         message = str(body.get("message") or "").strip()
@@ -2316,7 +2317,7 @@ class StudioServer:
                 k += 1
         if not re.fullmatch(r"[\w\-]+", name):
             raise RuntimeError("项目名只能是字母/数字/下划线/连字符")
-        if not blank and arc not in hf_storyboard.ARCS:
+        if not blank and arc not in storyboard.ARCS:
             raise RuntimeError(f"未知 Arc「{arc}」")
         if not blank and not message:
             raise RuntimeError("缺 message（一句话论点）")
@@ -2341,7 +2342,7 @@ class StudioServer:
                     "animation": "fade_in_up", "transition": "fade"}],
             }
         else:
-            spec = hf_storyboard.build(
+            spec = storyboard.build(
                 arc, message, audience=str(body.get("audience") or ""),
                 mood=str(body.get("mood") or ""),
                 fmt=str(body.get("format") or "9:16"),
@@ -2368,8 +2369,8 @@ class StudioServer:
                 if os.path.isfile(bfile):
                     brand = json.load(open(bfile, encoding="utf-8"))
                     sys.path.insert(0, TOOLS_DIR)
-                    import hf_agent
-                    spec, _ = hf_agent.apply_brand(spec, brand)
+                    import agent
+                    spec, _ = agent.apply_brand(spec, brand)
             except (OSError, json.JSONDecodeError, ValueError):
                 pass
         spec_file = os.path.join(d, "spec.json")
@@ -2384,7 +2385,7 @@ class StudioServer:
             self.current_spec = spec
             self._register_spec_paths(spec)
             self._compose()   # 写项目目录的 contract.html
-            findings, errors, _, _ = hf_validate.validate(self.current_html)
+            findings, errors, _, _ = validate.validate(self.current_html)
         # 首剪的听觉维度（HF first-cut 产出"能看能听"的一条）：旁白
         # 后台生成——用户跳进编辑器时分镜已就绪，TTS 完成后刷新即见。
         # 线程失败静默（无 say/音色环境 TTS 失败是常态）。空白工程不跑。
@@ -2476,8 +2477,8 @@ class StudioServer:
     def _apply_spec(self, spec, record=True):
         """外部（Agent / import / LLM）产出的 spec 统一走校验 → 写回 → 重组。
         撤销回放不记新快照（否则撤销栈会被撤销操作自身污染）。"""
-        import hf_agent
-        hf_agent.validate_spec(spec, self._spec_root())
+        import agent
+        agent.validate_spec(spec, self._spec_root())
         if record:
             self._record_run()
         self._write_spec(spec)
@@ -2533,23 +2534,23 @@ class StudioServer:
                 "composed": composed, "spec": self.current_spec}
 
     def _digital_human_catalog(self):
-        import hf_digital_human
-        return hf_digital_human.catalog(self._spec_root())
+        import digital_human
+        return digital_human.catalog(self._spec_root())
 
     def _digital_human_upload(self, body):
-        import hf_digital_human
-        return hf_digital_human.save_avatar(
+        import digital_human
+        return digital_human.save_avatar(
             self._spec_root(), body.get("name"), body.get("data"))
 
     def _digital_human_avatar(self, avatar_id):
-        import hf_digital_human
+        import digital_human
         root = self._spec_root()
-        avatar = next((a for a in hf_digital_human.list_avatars(root)
+        avatar = next((a for a in digital_human.list_avatars(root)
                        if a["id"] == avatar_id), None)
         if avatar is None:
             raise RuntimeError("未知人物素材")
         if avatar.get("file"):
-            full = hf_digital_human.avatar_file(root, avatar_id)
+            full = digital_human.avatar_file(root, avatar_id)
             ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
             with open(full, "rb") as fh:
                 return fh.read(), ctype
@@ -2563,11 +2564,11 @@ class StudioServer:
         return svg, "image/svg+xml"
 
     def _start_digital_human(self, body):
-        import hf_digital_human
+        import digital_human
         if self.current_spec is None:
             raise RuntimeError("未绑定 spec 文件")
         root = os.path.realpath(self._spec_root())
-        opts = hf_digital_human.normalize_options(body.get("options"), root)
+        opts = digital_human.normalize_options(body.get("options"), root)
         with self._lock:
             job_id = self.digital_human_seq
             self.digital_human_seq += 1
@@ -2583,14 +2584,14 @@ class StudioServer:
         return {"id": job_id, **self._digital_human_status(job_id)}
 
     def _digital_human_thread(self, job):
-        import hf_digital_human
+        import digital_human
         root = job["project"]
         try:
             def progress(value, stage):
                 with self._lock:
                     job["progress"] = value
                     job["stage"] = stage
-            opts, rel, duration, cached = hf_digital_human.generate(
+            opts, rel, duration, cached = digital_human.generate(
                 job["options"], root, progress)
             full = os.path.realpath(os.path.join(root, rel))
             with self._lock:
@@ -2621,7 +2622,7 @@ class StudioServer:
             return result
 
     def _insert_digital_human(self, job_id, after_index=None):
-        import hf_agent
+        import agent
         with self._lock:
             job = self.digital_human_jobs.get(job_id)
             if job is None or not job.get("output"):
@@ -2649,14 +2650,16 @@ class StudioServer:
             if pos:
                 anchor = scenes[pos - 1]
                 if "start" in anchor or int(anchor.get("track") or 0) > 0:
-                    meta = (parse_scenes(self.current_html) or [None] * len(scenes))[pos - 1]
+                    parsed = parse_scenes(self.current_html) or []
+                    # HTML 与 spec 可能不同步（解析结果更短），越界时回退 None
+                    meta = parsed[pos - 1] if 0 <= pos - 1 < len(parsed) else None
                     end = (float(meta.get("start", 0)) if meta else 0) + \
                         float(anchor.get("duration") or job["duration"])
                     scene["track"] = int(anchor.get("track") or 0)
                     scene["start"] = round(end, 3)
             scenes.insert(pos, scene)
             spec["scenes"] = scenes
-            hf_agent.validate_spec(spec, self._spec_root())
+            agent.validate_spec(spec, self._spec_root())
             self._record_run("插入 AI 数字人")
             self._write_spec(spec)
             composed = self._compose()
@@ -2729,7 +2732,7 @@ class StudioServer:
             if expected_spec_path and spec_path != expected_spec_path:
                 return {"generated": "", "spec": self.current_spec}
         proc = subprocess.run(
-            [sys.executable, os.path.join(TOOLS_DIR, "hf_tts.py"),
+            [sys.executable, os.path.join(TOOLS_DIR, "tts.py"),
              spec_path, "-o", spec_path],
             capture_output=True, text=True, timeout=600)
         if proc.returncode != 0:
@@ -2745,7 +2748,7 @@ class StudioServer:
                     "spec": self.current_spec}
 
     def _run_import(self, opts):
-        import hf_import
+        import importer
         raw = str(opts.get("dir") or "").strip()
         # 容忍从 Finder / 终端粘贴时带上的引号
         if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'“”‘’":
@@ -2767,7 +2770,7 @@ class StudioServer:
         if not os.path.isfile(src) and not os.path.isdir(src):
             raise RuntimeError(f"既不是文件也不是目录：{src}")
         captions = os.path.expanduser(str(opts.get("captions") or ""))
-        spec, notes = hf_import.build_spec(
+        spec, notes = importer.build_spec(
             src, self._spec_root(),
             fmt=opts.get("format") or "16:9",
             fps=int(opts.get("fps") or 30),
@@ -2844,7 +2847,7 @@ class StudioServer:
         的 composition / 背景 / 转场 / SFX 等全局设置；导入的全局字幕段
         按当前总时长偏移后并入。当前无内容时直接采用导入结果。"""
         import copy
-        import hf_asr
+        import asr
         base = copy.deepcopy(self.current_spec or {})
         if not (base.get("scenes")):
             return new_spec
@@ -2867,7 +2870,7 @@ class StudioServer:
             existing = base.get("captions", {}) or {}
             merged_segs = list(existing.get("segments", [])) + shifted
             base["captions"] = {"enabled": True,
-                                "segments": hf_asr.normalize_segments(merged_segs)}
+                                "segments": asr.normalize_segments(merged_segs)}
         base["scenes"].extend(new_spec.get("scenes", []))
         return base
 
@@ -2896,7 +2899,7 @@ class StudioServer:
 
     def _run_asr(self, opts=None):
         """对当前 spec 里每个 video 场景跑 ASR，按累计起点合成全局字幕段。"""
-        import hf_asr
+        import asr
         opts = opts or {}
         spec = copy.deepcopy(self.current_spec or {})
         cursor, segs, notes = 0.0, [], []
@@ -2910,7 +2913,7 @@ class StudioServer:
                 path = (video if os.path.isabs(video) else
                         os.path.join(self._spec_root(), video))
                 try:
-                    res = hf_asr.transcribe_with_fallback(
+                    res = asr.transcribe_with_fallback(
                         path, provider=opts.get("provider") or "auto",
                         srt_path=opts.get("srt") or None)
                     for seg in res["segments"]:
@@ -2931,7 +2934,7 @@ class StudioServer:
             return {"ok": False, "notes": notes,
                     "error": f"没有产出字幕段：{detail}{hint}"}
         spec.setdefault("captions", {})["enabled"] = True
-        spec["captions"]["segments"] = hf_asr.normalize_segments(
+        spec["captions"]["segments"] = asr.normalize_segments(
             segs, cursor + 3.0)
         return {"ok": True, "segments": len(spec["captions"]["segments"]),
                 "notes": notes, "composed": self._apply_spec(spec),
@@ -3043,9 +3046,9 @@ class StudioServer:
 
     def _brand_create_video(self, body):
         """基于已扫描品牌（站点核心文案 + 截图 + Logo + 色板）一键创建宣传视频项目。"""
-        import hf_agent
-        import hf_storyboard
-        import hf_validate
+        import agent
+        import storyboard
+        import validate
         name = str(body.get("name") or "").strip()
         if not name or not re.fullmatch(r"[\w\-]+", name):
             raise ValueError("品牌名不合法")
@@ -3105,7 +3108,7 @@ class StudioServer:
         bg_c = brand.get("background") or pal[0]
         ink_c = brand.get("text_color") or "#f0f0f5"
         tts_v = brand.get("tts_voice") or (brand.get("voice") if isinstance(brand.get("voice"), str) else "Tingting")
-        spec = hf_storyboard.build("launch", hero, fmt=fmt, voice=tts_v)
+        spec = storyboard.build("launch", hero, fmt=fmt, voice=tts_v)
         scenes = [
             {
                 "type": "title",
@@ -3183,7 +3186,7 @@ class StudioServer:
         spec["background"] = bg_c
         spec["composition"]["id"] = cand
         spec["transitions"] = {"type": "fade", "duration": 0.45}
-        spec, _ = hf_agent.apply_brand(spec, brand)
+        spec, _ = agent.apply_brand(spec, brand)
 
         spec_file = os.path.join(d, "spec.json")
         with open(spec_file, "w", encoding="utf-8") as f:
@@ -3196,7 +3199,7 @@ class StudioServer:
             self.current_spec = spec
             self._register_spec_paths(spec)
             self._compose()
-            _, errors, _, _ = hf_validate.validate(self.current_html)
+            _, errors, _, _ = validate.validate(self.current_html)
         return {"ok": True, "name": cand, "url": "/project/" + cand,
                 "scenes": len(scenes), "errors": errors}
 
@@ -3372,7 +3375,7 @@ class StudioServer:
 
     def _run_agent(self, message, context=None, on_step=None, on_phase=None,
                    should_cancel=None):
-        import hf_agent
+        import agent
         with self._lock:
             before_scenes = copy.deepcopy(
                 (self.current_spec or {}).get("scenes") or [])
@@ -3380,7 +3383,7 @@ class StudioServer:
             spec_root = self._spec_root()
             llm_cfg = self._effective_llm_config()
             hist = self._chat_history_tail()
-        result = hf_agent.handle(
+        result = agent.handle(
             message, cur_spec, spec_root, context=context,
             history=hist, llm_config=llm_cfg, on_step=on_step,
             on_phase=on_phase, should_cancel=should_cancel)
@@ -3602,6 +3605,12 @@ class StudioServer:
         discipline = ""
         direction = sb.get("direction") or {}
         if direction:
+            # breather 可能来自 LLM，为 null / 字符串；与 validate.py 一致做容错
+            try:
+                _breather_idx = int(direction.get("breather")) \
+                    if direction.get("breather") is not None else None
+            except (TypeError, ValueError):
+                _breather_idx = None
             two = direction.get("two_color") or {}
             discipline = (
                 "\n【叙事纪律（storyboard 方向块，逐帧编辑必须遵守）】\n"
@@ -3610,9 +3619,9 @@ class StudioServer:
                 + (f"- 两色纪律: ground {two.get('ground', '')} / ink "
                    f"{two.get('ink', '')}——强调只允许反转/放大/密度，"
                    "永不引入第三色\n" if two else "")
-                + (f"- breather: 第 {direction.get('breather', '?') + 1} 帧"
+                + (f"- breather: 第 {_breather_idx + 1} 帧"
                    "是刻意更静的节拍，不要过度动画\n"
-                   if "breather" in direction else "")
+                   if _breather_idx is not None else "")
                 + (f"- 负面清单（禁止）: "
                    f"{('、'.join(direction.get('banned', [])))}\n"
                    if direction.get("banned") else ""))
@@ -3623,15 +3632,15 @@ class StudioServer:
         hist_note = ""
         for r in reversed(runs):
             if r.get("backend") in ("claude", "codebuddy", "agent"):
-                hist_note = (f"- 历史感知：项目在 {r['ts']} 之后有人（非 "
+                hist_note = (f"- 历史感知：项目在 {r.get('ts', '')} 之后有人（非 "
                              "agent）改过的话，在那些改动之上继续，永不撤销"
                              "人的修改\n")
                 break
         ctx_block = self._format_context_block(context)
         presets_hint = ""
         try:
-            import hf_compose
-            presets = hf_compose._design_presets()
+            import compose
+            presets = compose._design_presets()
             if presets:
                 presets_hint = "\n【可用设计预设（spec.design 可填预设名）】" + "、".join(
                     f"{k}({(v.get('description') or '').split('：')[0]})"
@@ -3657,7 +3666,7 @@ class StudioServer:
             "你上一次编辑之后由人或其他 agent 做的改动，要在那些改动之上"
             "继续，永不撤销它们。\n"
             f"【gate 循环】每次改动 spec 后：python3 {TOOLS_DIR}/"
-            "hf_validate.py "
+            "validate.py "
             f"{spec_path} 修到 0 errors → 用分镜真实帧（/api/sb-frames 或 "
             "xmedia.py render 抽帧）看被改的瞬间，回复前自己看帧——"
             "「看起来顺」不是验证，用数字与帧说话。\n"
@@ -3668,7 +3677,7 @@ class StudioServer:
             "显示的样子（「第一镜的大标题」），不用 id/文件名/mount 这类"
             "词，除非用户先用了。从不声称没验证的东西。\n"
             f"【路径】spec: {spec_path} · 目录: {root} · 仓库: {ROOT_DIR}"
-            f"\n- schema 文档: {ROOT_DIR}/docs/HF_COMPOSE.md（改 spec 前"
+            f"\n- schema 文档: {ROOT_DIR}/docs/COMPOSE.md（改 spec 前"
             "先读它的 schema 段）\n"
             f"- 【skill 工作流】大改动（新项目/多场景结构）先读 "
             f"{ROOT_DIR}/skills/launch/SKILL.md 按其 Order 执行；技能"
@@ -3748,7 +3757,7 @@ class StudioServer:
 
     def _llm_agent_chat_thread(self, job, message, model_name, context=None):
         """后台线程调用已配置的 OpenAI 兼容 API 模型（如 DeepSeek）完成多步创作、TTS 合成与热重组。"""
-        import hf_agent
+        import agent
 
         def _cancelled():
             return bool(job.get("cancelled"))
@@ -3814,7 +3823,7 @@ class StudioServer:
                 job["tail"] = job["reply"][:120]
             self._chat_log(message, job["reply"], model_name,
                            thinking=job.get("thinking"))
-        except hf_agent.AgentCancelled:
+        except agent.AgentCancelled:
             with self._lock:
                 for st in job["steps"]:
                     st["status"] = "done"
@@ -4140,8 +4149,8 @@ def make_handler(server_ref):
                     return
                 self._send(200, studio_ui(), "text/html; charset=utf-8")
             elif path == "/api/templates":
-                import hf_compose
-                registry = hf_compose.load_custom_templates(
+                import compose
+                registry = compose.load_custom_templates(
                     srv._spec_root())
                 items = []
                 for d in sorted(registry.values(),
@@ -4149,7 +4158,7 @@ def make_handler(server_ref):
                     sample = dict(d.get("defaults") or {})
                     for s in (d.get("slots") or []):
                         sample.setdefault(s, s.replace("_", " ").title())
-                    inner, css = hf_compose.render_custom_template(d, sample, 0)
+                    inner, css = compose.render_custom_template(d, sample, 0)
                     items.append({
                         "name": d.get("name", ""),
                         "description": d.get("description", ""),
@@ -4281,7 +4290,7 @@ def make_handler(server_ref):
             elif path == "/api/projects":
                 self._json({"projects": srv._projects_list()})
             elif path == "/api/state":
-                import hf_validate
+                import validate
                 with srv._lock:
                     cur_html = srv.current_html
                     cur_spec = copy.deepcopy(srv.current_spec)
@@ -4292,7 +4301,7 @@ def make_handler(server_ref):
                     runs = srv._load_runs()
                     can_undo = bool(srv._undo_spec)
                     undo_label = srv._undo_label
-                findings, errors, _, _ = hf_validate.validate(
+                findings, errors, _, _ = validate.validate(
                     cur_html, spec=cur_spec)
                 scenes = parse_scenes(cur_html)
                 audios = parse_audio_tracks(cur_html)
@@ -4301,8 +4310,8 @@ def make_handler(server_ref):
                 llm_cfg = srv._effective_llm_config()
                 presets = []
                 try:
-                    import hf_compose
-                    for k, v in sorted(hf_compose._design_presets().items()):
+                    import compose
+                    for k, v in sorted(compose._design_presets().items()):
                         c = v.get("colors") or {}
                         presets.append({
                             "name": k,
@@ -4426,6 +4435,13 @@ def make_handler(server_ref):
                     self._json({"error": str(e)}, 400)
                 except Exception:
                     pass
+            except Exception as e:
+                # 同 do_POST：宿主注入 shim 的自定义异常也要回 JSON，
+                # 避免连接断开让前端静默失败。
+                try:
+                    self._json({"error": "操作失败：" + str(e)}, 400)
+                except Exception:
+                    pass
 
         def do_POST(self):
             path = urllib.parse.urlparse(self.path).path
@@ -4493,7 +4509,7 @@ def make_handler(server_ref):
                 elif path == "/api/brand/delete":
                     self._json(srv._brand_delete(body))
                 elif path == "/api/annotation/add":
-                    import hf_agent
+                    import agent
                     strokes = body.get("strokes") or []
                     if not isinstance(strokes, list) or not strokes:
                         raise ValueError("strokes 必须是非空数组")
@@ -4505,19 +4521,19 @@ def make_handler(server_ref):
                             [s for s in strokes if isinstance(s, dict) and
                              isinstance(s.get("points"), list) and
                              len(s["points"]) >= 2]
-                        hf_agent.validate_spec(spec, srv._spec_root())
+                        agent.validate_spec(spec, srv._spec_root())
                         srv._write_spec(spec)
                         srv._compose()
                         self._json({"ok": True,
                                     "count": len(spec["annotations"])})
                 elif path == "/api/annotation/clear":
-                    import hf_agent
+                    import agent
                     with srv._lock:
                         if not isinstance(srv.current_spec, dict):
                             raise RuntimeError("未绑定 spec 文件")
                         spec = srv.current_spec
                         spec["annotations"] = []
-                        hf_agent.validate_spec(spec, srv._spec_root())
+                        agent.validate_spec(spec, srv._spec_root())
                         srv._write_spec(spec)
                         srv._compose()
                     self._json({"ok": True})
@@ -4538,17 +4554,17 @@ def make_handler(server_ref):
                 elif path == "/api/spec-save":
                     # 轻量 spec 保存（Comment/标注类元数据）：写回不重组
                     # ——评论不进契约页，重组是浪费。
-                    import hf_validate
+                    import validate
                     srv.current_spec = body["spec"]
                     srv._write_spec(srv.current_spec)
-                    findings, errors, _, _ = hf_validate.validate(
+                    findings, errors, _, _ = validate.validate(
                         srv.current_html, spec=srv.current_spec)
                     self._json({"ok": True, "errors": errors})
                 elif path == "/api/tts":
                     srv.current_spec = body["spec"]
                     srv._write_spec(srv.current_spec)
                     proc = subprocess.run(
-                        [sys.executable, os.path.join(TOOLS_DIR, "hf_tts.py"),
+                        [sys.executable, os.path.join(TOOLS_DIR, "tts.py"),
                          srv.spec_path, "-o", srv.spec_path],
                         capture_output=True, text=True, timeout=600)
                     if proc.returncode != 0:
@@ -4575,12 +4591,12 @@ def make_handler(server_ref):
                         self._json(srv._gc_orphan_assets(
                             include_exports=bool(body.get("include_exports"))))
                 elif path == "/api/asr":
-                    import hf_asr
+                    import asr
                     media = os.path.expanduser(str(
                         body.get("path") or body.get("media") or ""))
                     if not media:
                         raise RuntimeError("缺少 path（音视频素材或 SRT 路径）")
-                    res = hf_asr.transcribe(
+                    res = asr.transcribe(
                         media, provider=body.get("provider") or "auto",
                         srt_path=body.get("srt") or None)
                     if body.get("apply"):
@@ -4660,6 +4676,12 @@ def make_handler(server_ref):
                     self._json({"error": "unknown endpoint"}, 404)
             except (RuntimeError, ValueError, OSError, KeyError) as e:
                 self._json({"error": str(e)}, 400)
+            except Exception as e:
+                # 兜底：任何非预期异常（含宿主注入的删除/文件系统 shim
+                # 抛出的自定义异常）都回 JSON 错误，绝不把连接直接断开。
+                # 否则前端 api() 的 r.json() 拿到空响应 → 静默失败，
+                # 表现为「点了删除/添加没反应」却无任何提示。
+                self._json({"error": "操作失败：" + str(e)}, 400)
 
         def _serve_mix(self):
             """单条预览混音：支持 Range，Safari 的 audio seek 依赖 206。"""
@@ -4873,7 +4895,7 @@ def home_html(projects):
         f'<b>{a["label"].split("（")[0]}</b>'
         f'<i>{a["label"].split("（")[1].rstrip("）") if "（" in a["label"] else ""}</i>'
         f'</button>'
-        for i, a in enumerate(__import__("hf_storyboard").arcs()))
+        for i, a in enumerate(__import__("storyboard").arcs()))
     # 品牌 kit 下拉由前端 fetch /api/brands 动态填充（default pin 标记）
     return f"""<!doctype html>
 <html lang="zh"><head><meta charset="utf-8">
@@ -5080,7 +5102,7 @@ def serve(contract_path, spec_path, port, no_sfx, home=False):
     else:
         spec_dir = os.path.dirname(contract_path) or "."
     if spec_path is None and contract_path is not None:
-        # 契约页生成器注释携带 spec 文件名（hf_compose 写入）——自动发现
+        # 契约页生成器注释携带 spec 文件名（compose 写入）——自动发现
         m = re.search(r'spec:([^|]+)\|', _read_head(contract_path))
         if m:
             candidate = os.path.join(os.path.dirname(contract_path),
@@ -5125,7 +5147,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="xmedia Studio：契约 HTML 预览注入 / 本地 Studio 服务")
     parser.add_argument("html", nargs="?", default=None,
-                        help="契约 HTML（hf_compose 产出或过校验的手写页）；"
+                        help="契约 HTML（compose 产出或过校验的手写页）；"
                              "--home 模式可省略")
     parser.add_argument("-o", "--output", default=None,
                         help="注入模式：输出 studio HTML（默认 <stem>.studio.html）")
@@ -5169,14 +5191,14 @@ def main():
 
     scenes = parse_scenes(html)
     if not scenes:
-        print("hf_studio: 页面无 data-start/data-duration 场景——"
-              "不是契约 HTML？先跑 hf_compose.py 或 hf_validate.py",
+        print("studio: 页面无 data-start/data-duration 场景——"
+              "不是契约 HTML？先跑 compose.py 或 validate.py",
               file=sys.stderr)
         sys.exit(1)
 
     with open(out, "w", encoding="utf-8") as f:
         f.write(inject(html))
-    print(f"hf_studio: {out} — {len(scenes)} 场景 / "
+    print(f"studio: {out} — {len(scenes)} 场景 / "
           f"{parse_total(html, scenes):.1f}s，浏览器打开即预览")
 
 

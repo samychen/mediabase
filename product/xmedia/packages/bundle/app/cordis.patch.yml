@@ -61,7 +61,7 @@
       name: '@xmedia/host-studio'
       config:
         pythonBin: !!js ctx.env.str('STUDIO_PYTHON')
-        scriptPath: !!js ctx.env.str('STUDIO_SCRIPT') ?? ctx.appPaths.root + 'studio/tools/hf_studio.py'
+        scriptPath: !!js ctx.env.str('STUDIO_SCRIPT') ?? ctx.appPaths.root + 'studio/tools/studio.py'
         # NOTE: num() (prefixed) — rawNum reads the ENVIRONMENT-owned name
         # without the identity prefix (that is the PORT row's contract).
         port: !!js ctx.env.num('STUDIO_PORT') ?? 8120
