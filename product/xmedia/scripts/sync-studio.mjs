@@ -8,14 +8,13 @@
 // do. Upstream stays the single source of truth: edit there, re-run this
 // script, commit the resulting diff. --check fails on drift (CI gate).
 //
-// Exactly TWO mechanical transforms are applied on copy (each asserted by
+// The copy is byte-identical to upstream except for ONE guard (asserted by
 // occurrence count so an upstream rewording turns the gate red instead of
-// silently skipping):
-//   T1  tools/xmedia.py bake_bin() — prepend the product seam: env
-//       XMEDIA_BAKE_BIN first, then engine/build/xmedia-bake[.app] next to
-//       the product root. Upstream probes the kit's own build tree, which
-//       does not exist in a product checkout.
-//   T2  tools/studio.py — GUARD ONLY now. Upstream used to hardcode a
+// silently skipping). The former T1 (injecting a bake-binary probe into
+// tools/xmedia.py) is gone: upstream now reads XMEDIA_BAKE_BIN itself
+// (kit commit 35eecc5), and the bundle row defaults BAKE_BIN to the
+// product's engine/build/xmedia-bake.
+//   T2  tools/studio.py — GUARD ONLY. Upstream used to hardcode a
 //       machine path (/Users/.../avbase) as the "repo root" handed to the
 //       agent CLI; we parameterized it via XMEDIA_KIT_ROOT. Since upstream
 //       commit e70cad6 the root is computed dynamically (ROOT_DIR = the
@@ -117,32 +116,9 @@ const DIRS = [
   'skills/launch',
 ]
 
-// ---- the two mechanical transforms -------------------------------------------
+// ---- the guard ---------------------------------------------------------------
 
 const countOccurrences = (text, needle) => text.split(needle).length - 1
-
-function transformXmediaPy(text) {
-  const anchor =
-    '    rel = [("html_bake.app", "Contents", "MacOS", "html_bake"), ("html_bake",)]'
-  const seam = [
-    '    # PORT SEAM (sync-studio.mjs T1): the product\'s bake CLI lives in',
-    '    # engine/build (xmedia-bake) — probe it before the kit\'s own build tree.',
-    '    env_bin = os.environ.get("XMEDIA_BAKE_BIN", "")',
-    '    if env_bin and os.path.isfile(env_bin) and os.access(env_bin, os.X_OK):',
-    '        return env_bin',
-    '    _product_root = os.path.dirname(os.path.dirname(TOOLS_DIR))',
-    '    for r in (("xmedia-bake.app", "Contents", "MacOS", "xmedia-bake"),',
-    '              ("xmedia-bake",)):',
-    '        c = os.path.join(_product_root, "engine", "build", *r)',
-    '        if os.path.isfile(c) and os.access(c, os.X_OK):',
-    '            return c',
-  ].join('\n')
-  const occurrences = countOccurrences(text, anchor)
-  if (occurrences !== 1) {
-    throw new Error(`T1 锚点出现 ${occurrences} 次（期望 1）——上游 bake_bin 改动了，更新本脚本的变换`)
-  }
-  return text.replace(anchor, `${seam}\n${anchor}`)
-}
 
 function transformHfStudioPy(text) {
   // T2 (guard-only): upstream e70cad6 computes the agent "repo root"
@@ -158,7 +134,6 @@ function transformHfStudioPy(text) {
 }
 
 const TRANSFORMS = {
-  'tools/xmedia.py': transformXmediaPy,
   'tools/studio.py': transformHfStudioPy,
 }
 
