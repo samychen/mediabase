@@ -68,7 +68,7 @@
         homeMode: true
         # The Studio's export/storyboard features shell out to the bake CLI;
         # XMEDIA_BAKE_BIN is its documented seam (vendored xmedia.py bake_bin()).
-        bakeBinary: !!js ctx.env.str('BAKE_BIN')
+        bakeBinary: !!js ctx.env.str('BAKE_BIN') ?? ctx.appPaths.root + 'engine/build/xmedia-bake'
         autoStart: !!js ctx.env.flag('STUDIO_AUTO_START') ?? true
         autoRestart: !!js ctx.env.flag('STUDIO_AUTO_RESTART')
         maxRestarts: !!js ctx.env.num('STUDIO_MAX_RESTARTS')

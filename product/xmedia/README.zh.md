@@ -155,11 +155,11 @@ kit 按 `avcodec_find_encoder_by_name` 查找，要的是**编码器名**而非�
   无前缀命名：`studio.py`/`compose.py`/`storyboard.py`…）+ `docs/COMPOSE.md`（agent 的
   schema 参考）、`assets/sfx`/`assets/vendor`（Lottie 播放器）/`templates`/
   `tools/design-presets`/`skills/launch` 目录（含 SKILL.md 与 references/scripts）+
-  `gsap.min.js`/`gsap-plugins.min.js`（文字动效）。两处**机械变换**
-  均断言锚点：T1 `bake_bin()` 接缝（env `XMEDIA_BAKE_BIN` → 产品
-  `engine/build/xmedia-bake[.app]` 探测，导出/分镜帧因此走产品烘焙管线）；T2 守卫——
-  上游已把 agent 提示词的机器路径改为动态 `ROOT_DIR`（指向同步副本根），守卫确保
-  `/Users/samychen` 不再回流。kit 检出自动向上查找，也可显式设 `XMEDIA_KIT_SOURCE_DIR`。
+  `gsap.min.js`/`gsap-plugins.min.js`（文字动效）。**副本与上游逐字节一致**（不再有
+  注入式变换）：烘焙二进制走上游自带的 `XMEDIA_BAKE_BIN` 契约（kit 35eecc5），bundle
+  行把 `BAKE_BIN` 默认指向产品的 `engine/build/xmedia-bake`，导出/分镜帧因此走产品
+  烘焙管线；仅保留一处 T2 守卫——确保 agent 提示词不回流机器路径 `/Users/samychen`
+  （上游已用动态 `ROOT_DIR`）。kit 检出自动向上查找，也可显式设 `XMEDIA_KIT_SOURCE_DIR`。
   `check:xmedia-drift` = `sync-studio --check` + 协议漂移检查。
 - **身份对齐**：Studio 默认项目根 `~/.xmedia/projects` 与本产品身份目录 `.xmedia` 是
   **同一个目录**（刻意：项目数据在产品 home 内）。
@@ -515,7 +515,7 @@ pnpm run host:xmedia                       # http://127.0.0.1:3092
 | `XMEDIA_BUILD_CEF=1` | （仅构建期）同时构建 `xmedia-bake`：需要 kit 的 CEF distro + GLFW | 关 |
 | `XMEDIA_STUDIO_PYTHON` / `XMEDIA_STUDIO_SCRIPT` | Studio 服务器解释器 / 入口脚本 | `python3` / `<产品根>/studio/tools/studio.py` |
 | `XMEDIA_STUDIO_PORT` | Studio loopback 端口（浏览器直连，宿主不代理） | 8120 |
-| `XMEDIA_BAKE_BIN` | 烘焙 CLI（Studio 导出/分镜帧经此接缝调用） | 空 = bake_bin() 探测 |
+| `XMEDIA_BAKE_BIN` | 烘焙 CLI（Studio 导出/分镜帧；上游 bake_bin() 首选此变量） | 组合层默认 `engine/build/xmedia-bake` |
 | `XMEDIA_STUDIO_AUTO_START` / `_AUTO_RESTART` / `_MAX_RESTARTS` / `_RESTART_DELAY_MS` | Studio 监督策略 | 开 / 开 / 3 / 500 |
 | `XMEDIA_AGENT_CMD` / `XMEDIA_AGENT_NAME` | 自定义 agent CLI（JSON 数组或 shell 串，prompt 作最后一个参数）/ 显示名；未设则自动探测 claude/codebuddy/codex | 空 |
 | `XMEDIA_MTX_SERVER_URL` | MediaMTX v3 API 基址（桥接能力；未起时 `mediamtx.*` 如实报错） | `http://127.0.0.1:9997` |

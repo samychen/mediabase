@@ -1,8 +1,8 @@
 {
   "comment": "HF Studio 切片的同步副本——上游 kit 是唯一真源：改上游 → 重跑 sync-studio → 提交 diff。两处机械变换（T1 bake 接缝 / T2 机器路径守卫）见脚本头注释，--check 闸门盯漂移。",
   "upstream": "/Users/chensi/develop/xmedia-kit",
-  "upstreamCommit": "cd1a1301a18c0624228fe626007e85c29057993c",
-  "syncedAt": "2026-12-05T06:29:26.439Z",
+  "upstreamCommit": "35eecc53a1f164dd222051ec6a8c4554d52acb8b",
+  "syncedAt": "2026-12-05T06:54:09.765Z",
   "files": [
     "tools/studio.py",
     "tools/xmedia.py",
