@@ -1628,6 +1628,11 @@ class StudioServer:
                 cmd = self._playwright_bake_cmd(*bake_args)
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True)
+            # 产物路径登记进只读白名单：导出历史的下载按钮走
+            # /__xmedia_media__/<realpath>，必须命中白名单才能下载到视频
+            # （否则返回 404 文本，浏览器存下来就是"无法播放的文件"）。
+            # 启动时即登记（此时文件尚未生成也无妨，路由会再校验 isfile）。
+            self.external_files.add(os.path.realpath(out))
             self.job = {"id": self.job_seq, "proc": proc, "out": out,
                         "start": time.time(), "tail": "", "bake_args": bake_args,
                         "fallback": False, "output_read": False}
@@ -1958,6 +1963,11 @@ class StudioServer:
                 except Exception:
                     pass
 
+                # 导出历史下载按钮走 /__xmedia_media__/<realpath>（见
+                # studio_ui.html 的 exp-download），该路由只放行 external_files
+                # 白名单里的文件。导出产物是项目自己的文件，逐个登记进白名单
+                # （精确到文件级，不放宽目录），否则下载拿到的是 404 文本。
+                self.external_files.add(os.path.realpath(fpath))
                 items.append({
                     "filename": fname,
                     "path": fpath,
@@ -2615,6 +2625,10 @@ class StudioServer:
                 m = re.search(r"html_bake: (\S+\.mp4)", self.job["tail"])
                 if m:
                     self.job["out"] = m.group(1)
+                # 导出产物登记进只读白名单：即使跳过导出历史页，下载链接
+                # （/__xmedia_media__/<realpath>）也能直接取到文件。
+                if self.job.get("out") and os.path.isfile(self.job["out"]):
+                    self.external_files.add(os.path.realpath(self.job["out"]))
             return {"running": running, "rc": self.job.get("rc", -1),
                     "cancelled": bool(self.job.get("cancelled")),
                     "fallback": bool(self.job["fallback"]),
