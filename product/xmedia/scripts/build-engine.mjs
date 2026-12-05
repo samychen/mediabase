@@ -86,7 +86,21 @@ if (wantBake && !kitSource) {
 }
 if (wantBake) {
   configure.push('-DXMEDIA_ENABLE_CEF=ON', '-DXMEDIA_ENABLE_GLFW=ON')
-  if (process.env.XMEDIA_CEF_ROOT) configure.push(`-DXMEDIA_CEF_ROOT=${process.env.XMEDIA_CEF_ROOT}`)
+  // The kit's own CEF probe is directory-scoped, so the parent project never
+  // sees the result — probe the conventional siblings here and pass it down
+  // (measured: configure reported "no usable CEF distro at ;" and silently
+  // disabled xmedia-bake without this).
+  let cefRoot = process.env.XMEDIA_CEF_ROOT ?? ''
+  if (cefRoot === '') {
+    const candidates = [
+      join(kitSource ?? '', '..', 'cef'),
+      join(process.env.HOME ?? '', 'Develop', 'vspo', 'cef'),
+    ]
+    cefRoot = candidates.find((c) => existsSync(join(c, 'include', 'cef_version.h'))) ?? ''
+    if (cefRoot !== '') console.log(`CEF distro: ${cefRoot}（自动探测）`)
+    else console.log('未探测到 CEF distro（XMEDIA_CEF_ROOT 未设置）；xmedia-bake 将被跳过')
+  }
+  if (cefRoot !== '') configure.push(`-DXMEDIA_CEF_ROOT=${cefRoot}`)
 }
 
 run('cmake', configure)
