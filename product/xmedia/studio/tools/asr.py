@@ -12,9 +12,9 @@
 #   `captions.segments`（全局时间轴绝对秒）或场景级 `captions`（场景相对秒）。
 #
 # 用法：
-#   hf_asr.py clip.mp4 -o captions.json [--provider auto|srt|whisper|fw]
-#   hf_asr.py clip.srt -o captions.json          # 按扩展名自动选 srt
-#   hf_asr.py clip.mp4 --provider srt --srt clip.srt
+#   asr.py clip.mp4 -o captions.json [--provider auto|srt|whisper|fw]
+#   asr.py clip.srt -o captions.json          # 按扩展名自动选 srt
+#   asr.py clip.mp4 --provider srt --srt clip.srt
 #
 # whisper.cpp 可执行文件用环境变量 XMEDIA_WHISPER_BIN 指定；模型用
 # XMEDIA_WHISPER_MODEL 指定（whisper.cpp 需要）。faster-whisper 的模型尺寸
@@ -105,7 +105,10 @@ def parse_whisper_json(obj):
         start = end = None
         off = seg.get("offsets")
         if isinstance(off, dict) and "from" in off and "to" in off:
-            start, end = float(off["from"]) / 1000.0, float(off["to"]) / 1000.0
+            try:
+                start, end = float(off["from"]) / 1000.0, float(off["to"]) / 1000.0
+            except (TypeError, ValueError):
+                start = end = None
         ts = seg.get("timestamps")
         if (start is None or end is None) and isinstance(ts, dict):
             try:
@@ -415,13 +418,13 @@ def main():
                             args.language or None, args.model or None,
                             args.whisper_bin or None)
     except (AsrUnavailable, ValueError, subprocess.TimeoutExpired) as e:
-        print(f"hf_asr: {e}", file=sys.stderr)
+        print(f"asr: {e}", file=sys.stderr)
         sys.exit(2)
     payload = json.dumps(result, ensure_ascii=False, indent=2)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as f:
             f.write(payload + "\n")
-        print(f"hf_asr: {len(result['segments'])} 段字幕 → {args.out}"
+        print(f"asr: {len(result['segments'])} 段字幕 → {args.out}"
               f"（provider={result['provider']}）")
     else:
         print(payload)

@@ -10,7 +10,7 @@
 //     identity home ~/.xmedia — the Studio's upstream default aligns with it
 //     on purpose), and the state/url surface the acceptance page links to.
 //
-// The child is a LONG-RUNNING `python3 hf_studio.py --serve --home` process —
+// The child is a LONG-RUNNING `python3 studio.py --serve --home` process —
 // an HTTP server, NOT the engine line protocol, so this capability spawns it
 // directly instead of using @mediabase/engine-client (which would impose a
 // tab-line FIFO the Studio does not speak). Supervision policy still lives in
@@ -56,7 +56,7 @@ export const inject = ['api', 'capabilities', 'tools', 'log'] as const
 export interface XmediaStudioConfig {
   /** Interpreter for the vendored Studio server. */
   pythonBin: string
-  /** hf_studio.py path (the vendored copy, not the kit checkout). */
+  /** studio.py path (the vendored copy, not the kit checkout). */
   scriptPath: string
   /** Loopback port the Studio binds (upstream default 8120). */
   port: number
@@ -75,7 +75,7 @@ export interface XmediaStudioConfig {
 export const Config: Schema<XmediaStudioConfig, XmediaStudioConfig> = z.object({
   pythonBin: z.string().default('python3').description('运行 Studio 服务器的解释器'),
   scriptPath: z.string().default('')
-    .description('hf_studio.py 路径;空 = 组合层的 appPaths 默认(随产品分发)'),
+    .description('studio.py 路径;空 = 组合层的 appPaths 默认(随产品分发)'),
   port: z.number().default(8120).description('Studio 绑定的 loopback 端口(仅 127.0.0.1)'),
   homeMode: z.boolean().default(true).description('以 --home 启动:/ 为项目管理页'),
   bakeBinary: z.string().default('')

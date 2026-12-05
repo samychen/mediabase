@@ -3,7 +3,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-"""参考视频 → 同节奏 spec 骨架（HF Studio app reference-video 的本地弱化版）。
+"""参考视频 → 同节奏 spec 骨架（Studio app reference-video 的本地弱化版）。
 
 HF 的 reference-video 用云视频理解"读片复刻"（自动复制剪辑/字幕/特效，
 依赖 HeyGen Pro credits）。本模块是**纯本地弱化版**，只做三件确定性的事：
@@ -11,14 +11,14 @@ HF 的 reference-video 用云视频理解"读片复刻"（自动复制剪辑/字
   1. ffmpeg 场景检测把参考视频切成镜头（shots）——保留原片的剪辑节奏；
   2. 每镜抽一帧缩略图，生成逐镜对照表（shots.json）；
   3. 生成同节奏的 spec 骨架：镜头数=场景数、时长=镜头时长，文案留占位
-     等你填；可选 --asr 用 hf_asr 把参考音频转成全局字幕段（对齐
+     等你填；可选 --asr 用 asr 把参考音频转成全局字幕段（对齐
      spec.captions.segments 的绝对秒语义）。
 
-不复刻视觉特效、不换脸不换声——那些是云能力（HF_COMPOSE.md 对齐表
+不复刻视觉特效、不换脸不换声——那些是云能力（COMPOSE.md 对齐表
 "明确不做"一节）。产出的 spec 直接可 `xmedia render`（占位文案），
 改完文案/换成自己的素材，就是你的视频。
 
-与 hf_import 的关系：hf_import 把素材"搬进"工程；本模块把参考视频
+与 importer 的关系：importer 把素材"搬进"工程；本模块把参考视频
 "读成"工程骨架。
 
 单位约定（与仓库一致）：一切时间都是**秒**。
@@ -108,9 +108,9 @@ def extract_thumbs(video, shots, outdir):
 
 
 def maybe_asr(video, outdir):
-    """可选：hf_asr 把参考音频转全局字幕段。provider 缺失 → 返回 None。"""
+    """可选：asr 把参考音频转全局字幕段。provider 缺失 → 返回 None。"""
     caps_path = os.path.join(outdir, "captions.json")
-    r = _run([sys.executable, os.path.join(TOOLS_DIR, "hf_asr.py"),
+    r = _run([sys.executable, os.path.join(TOOLS_DIR, "asr.py"),
               video, "-o", caps_path], timeout=600)
     if r.returncode != 0 or not os.path.isfile(caps_path):
         return None, (r.stderr or "").strip()[-300:]
@@ -236,7 +236,7 @@ def main():
     p.add_argument("--min-shot", type=float, default=0.6,
                    help="最短镜头秒数（更短并入前镜，默认 0.6）")
     p.add_argument("--asr", action="store_true",
-                   help="用 hf_asr 把参考音频转成全局字幕段（需本机 provider）")
+                   help="用 asr 把参考音频转成全局字幕段（需本机 provider）")
     p.add_argument("--name", default="", help="合成 id（默认 reference-<视频名>）")
     args = p.parse_args()
     try:
@@ -245,13 +245,13 @@ def main():
             threshold=args.threshold, min_shot=args.min_shot,
             do_asr=args.asr, name=args.name or None)
     except (RuntimeError, subprocess.TimeoutExpired) as e:
-        print(f"hf_reference: {e}", file=sys.stderr)
+        print(f"reference: {e}", file=sys.stderr)
         sys.exit(2)
-    print(f"hf_reference: {report['shots']} 镜 / {report['duration']}s"
+    print(f"reference: {report['shots']} 镜 / {report['duration']}s"
           f" / 缩略图 {report['thumbs']} 张"
           f"{' / 字幕 ' + str(len(captions)) + ' 段' if report['captions'] else ''}")
     if report["asr_note"]:
-        print(f"hf_reference: ASR 跳过——{report['asr_note']}", file=sys.stderr)
+        print(f"reference: ASR 跳过——{report['asr_note']}", file=sys.stderr)
     print(f"  spec     {report['spec']}")
     print(f"  对照表   {report['shots_json']}")
     print("  下一步：改 spec 里的占位文案/换成自己的素材 → xmedia render")

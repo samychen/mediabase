@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# xmedia-kit 契约 HTML 验证器（协议兼容 heygen-com/hyperframes 原版契约）：
+# xmedia-kit 契约 HTML 验证器（兼容契约 HTML 协议）：
 # lint 生成/手写的合成 HTML 是否满足渲染契约。
 #
-# 用法：hf_validate.py <composition.html> [--json]
+# 用法：validate.py <composition.html> [--json]
 #
 # 检查项（对齐 html_bake 的渲染要求）：
 #   1. data-composition-id 根存在
@@ -159,8 +159,8 @@ def main():
         with open(args.html, "r", encoding="utf-8") as f:
             html = f.read()
     except FileNotFoundError:
-        print(f"hf_validate: HTML 不存在：{args.html}\n"
-              "  先跑 hf_compose.py 生成契约 HTML", file=sys.stderr)
+        print(f"validate: HTML 不存在：{args.html}\n"
+              "  先跑 compose.py 生成契约 HTML", file=sys.stderr)
         sys.exit(1)
 
     spec = None

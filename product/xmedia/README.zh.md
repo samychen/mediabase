@@ -147,14 +147,14 @@ kit 按 `avcodec_find_encoder_by_name` 查找，要的是**编码器名**而非�
 上游 kit 的 HF Studio 应用（HyperFrames 对齐创作工作台：Home 项目管理 / agent 对话 /
 分镜叙事 Arc 模板 / 5 轨时间线 / 导出）以**第二个 sidecar** 接入：
 
-- **进程**：`python3 studio/tools/hf_studio.py --serve --home --port 8120`（stdlib
+- **进程**：`python3 studio/tools/studio.py --serve --home --port 8120`（stdlib
   ThreadingHTTPServer，只绑 127.0.0.1）。编辑器 UI 与 REST API 由 Studio **自己提供**，
   浏览器直连——宿主只做监督与入口分发，**不代理任何 studio 字节**（与 MediaMTX 边界同构）。
 - **vendored 切片 + 漂移闸门**：`scripts/sync-studio.mjs` 从 kit 检出同步 46 个文件到
-  `studio/`（副本独立运行）：15 个清单文件（含数字人 `hf_digital_human.py`）+
-  `docs/HF_COMPOSE.md`（agent 的 schema 参考）、
-  `assets/sfx`/`assets/hyperframes`（Lottie 播放器）/`templates`/`tools/design-presets`/
-  `skills/launch` 目录（含 SKILL.md 与 references/scripts）+
+  `studio/`（副本独立运行）：16 个工具文件（含数字人 `digital_human.py`；上游已统一为
+  无前缀命名：`studio.py`/`compose.py`/`storyboard.py`…）+ `docs/COMPOSE.md`（agent 的
+  schema 参考）、`assets/sfx`/`assets/vendor`（Lottie 播放器）/`templates`/
+  `tools/design-presets`/`skills/launch` 目录（含 SKILL.md 与 references/scripts）+
   `gsap.min.js`/`gsap-plugins.min.js`（文字动效）。两处**机械变换**
   均断言锚点：T1 `bake_bin()` 接缝（env `XMEDIA_BAKE_BIN` → 产品
   `engine/build/xmedia-bake[.app]` 探测，导出/分镜帧因此走产品烘焙管线）；T2 守卫——
@@ -513,7 +513,7 @@ pnpm run host:xmedia                       # http://127.0.0.1:3092
 | `XMEDIA_BAKE_BIN` | 烘焙 CLI 可执行（空 = bridge 探测自身同级 `.app`/平铺二进制） | 空 |
 | `XMEDIA_BAKE_ROUTE` | 烘焙成片经 `/api/xmedia.bake.<jobId>` 拉取路由对外提供 | 开 |
 | `XMEDIA_BUILD_CEF=1` | （仅构建期）同时构建 `xmedia-bake`：需要 kit 的 CEF distro + GLFW | 关 |
-| `XMEDIA_STUDIO_PYTHON` / `XMEDIA_STUDIO_SCRIPT` | Studio 服务器解释器 / 入口脚本 | `python3` / `<产品根>/studio/tools/hf_studio.py` |
+| `XMEDIA_STUDIO_PYTHON` / `XMEDIA_STUDIO_SCRIPT` | Studio 服务器解释器 / 入口脚本 | `python3` / `<产品根>/studio/tools/studio.py` |
 | `XMEDIA_STUDIO_PORT` | Studio loopback 端口（浏览器直连，宿主不代理） | 8120 |
 | `XMEDIA_BAKE_BIN` | 烘焙 CLI（Studio 导出/分镜帧经此接缝调用） | 空 = bake_bin() 探测 |
 | `XMEDIA_STUDIO_AUTO_START` / `_AUTO_RESTART` / `_MAX_RESTARTS` / `_RESTART_DELAY_MS` | Studio 监督策略 | 开 / 开 / 3 / 500 |

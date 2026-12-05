@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # xmedia-kit AI 视频生成管线：spec → 契约 HTML（brag 式 agent 面向层，
-# 协议兼容 heygen-com/hyperframes 原版契约）。
+# 兼容契约 HTML 协议）。
 #
-# 用法：hf_compose.py <spec.json> [-o output.html]
+# 用法：compose.py <spec.json> [-o output.html]
 #
 # spec JSON schema（agent 按 schema 填空，生成器保证契约合规）：
 # {
@@ -22,7 +22,7 @@
 #   "audio": {"src": "bgm.mp3", "volume": 0.6, "fade_in": 1, "fade_out": 2}
 # }
 #
-# 产出：契约 HTML（兼容 HyperFrames 原版协议）——
+# 产出：契约 HTML（兼容契约 HTML 协议）——
 #   data-composition-id 根 + clip data-start/duration(秒) + data-track-index
 #   + paused GSAP 时间线注册 window.__timelines + 内联 GSAP（离线确定性）。
 # 同 spec 两次生成逐字节一致（确定性）。
@@ -90,7 +90,7 @@ def load_custom_templates(spec_dir):
                     defn["_dir"] = d
                     registry[name] = defn
             except (json.JSONDecodeError, OSError) as e:
-                print(f"hf_compose: 模板 {fn} 解析失败跳过：{e}",
+                print(f"compose: 模板 {fn} 解析失败跳过：{e}",
                       file=sys.stderr)
     return registry
 
@@ -659,7 +659,8 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
         inner = f'<div class="scene-stack">{KICKER}{HAIRLINE}'
         inner += f'<p class="scene-body">{text}</p>'
         for c in content:
-            cc = esc(c.get("text", ""))
+            # 与 list 分支一致：content 元素可能是 {"text": ...} 或裸字符串
+            cc = esc(c.get("text", "") if isinstance(c, dict) else str(c))
             inner += f'<p class="scene-item">{cc}</p>'
         inner += '</div>'
     elif typ == "quote":
@@ -927,7 +928,7 @@ def _render_template_timeline(defn, scene):
 def _keyframes_js(scene, idx, start, enter):
     """场景自定义关键帧 → GSAP object-form keyframes 语句（HF 同形）。
 
-    数据契约与 HyperFrames `GsapPercentageKeyframe` 一致：
+    数据契约与 GSAP 百分比关键帧契约一致：
     `{percentage, properties, ease?}`，`keyframe_ease` = easeEach。
     缺省/非法时返回 None，调用方照旧走 animation 预设——旧 spec 零影响。
     """
@@ -1147,9 +1148,9 @@ def _load_gsap():
 def _load_lottie_player():
     """内联 lottie-web 轻量播放器，保证契约页离线可预览。"""
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                        "assets", "hyperframes", "lottie_light.min.js")
+                        "assets", "vendor", "lottie_light.min.js")
     if not os.path.isfile(path):
-        raise ValueError("缺少 Lottie 播放器 assets/hyperframes/lottie_light.min.js")
+        raise ValueError("缺少 Lottie 播放器 assets/vendor/lottie_light.min.js")
     with open(path, "r", encoding="utf-8") as f:
         return f.read().replace("</script", "<\\/script")
 
@@ -1178,7 +1179,7 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
         raise ValueError(
             f"spec schema_version {ver} 不受支持（本构建支持 "
             f"{SUPPORTED_SCHEMA}）——升级 xmedia-kit 或修正 schema_version")
-    """spec dict → 契约 HTML 字符串（兼容 HyperFrames 原版协议）。
+    """spec dict → 契约 HTML 字符串（兼容契约 HTML 协议）。
     确定性：同输入同输出。spec_sha 为来源锚点（canonical JSON 的
     sha256），写进 HTML 头部生成器注释供产物验源。"""
     # 直接调用 compose()（测试、Studio 之外的嵌入方）时 CLI 的 main 没跑过，
@@ -1209,7 +1210,7 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
     trans_cfg = spec.get("transitions", {})
     trans_dur = float(trans_cfg.get("duration", 0.5))
     # 字幕轨（T3）：captions.segments 是「全局时间轴绝对秒」的 ASR 字幕段
-    # （hf_asr.py 的 captions.json 可直接填进来）；场景级 captions 是场景
+    # （asr.py 的 captions.json 可直接填进来）；场景级 captions 是场景
     # 相对秒。两者都没有时才回退到「旁白文本整段字幕」。
     cap_cfg = spec.get("captions") or {}
     captions_on = cap_cfg.get("enabled", True)
@@ -1413,7 +1414,7 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
             continue
         ndur = _probe_audio_duration(narration)
         if ndur is None:
-            print(f"hf_compose: 旁白无法探测时长，跳过混音轨 scene-{idx}: "
+            print(f"compose: 旁白无法探测时长，跳过混音轨 scene-{idx}: "
                   f"{narration}", file=sys.stderr)
             continue
         vol = float(scene.get("narration_volume", 1.0))
@@ -1454,13 +1455,13 @@ def compose(spec, spec_sha=None, no_sfx=False, spec_name=None):
                 f' data-start="{scene_starts[idx]}"'
                 f' data-duration="{sdur}"></audio>\n')
         if missing:
-            print(f"hf_compose: SFX 素材缺失（跳过）：{sorted(missing)} —— "
+            print(f"compose: SFX 素材缺失（跳过）：{sorted(missing)} —— "
                   f"生成见 assets/sfx/README.md", file=sys.stderr)
 
     # 产物来源锚点：HTML 头部生成器注释（spec sha256 由 main 传入；
     # html_bake 再把 HTML sha256 写进 MP4 容器 metadata——MP4 → HTML →
     # spec 逐级验源）。
-    provenance = (f"<!-- xmedia-kit hf_compose | scenes={len(scenes)}"
+    provenance = (f"<!-- xmedia-kit compose | scenes={len(scenes)}"
                   f" | schema:{ver}")
     if spec_name:
         provenance += f" | spec:{spec_name}"
@@ -1681,12 +1682,12 @@ def main():
         with open(args.spec, "r", encoding="utf-8") as f:
             spec = json.load(f)
     except FileNotFoundError:
-        print(f"hf_compose: spec 不存在：{os.path.abspath(args.spec)}\n"
-              "  先写 spec JSON（schema 见 docs/HF_COMPOSE.md），或先跑 "
-              "hf_tts.py 生成旁白版 spec", file=sys.stderr)
+        print(f"compose: spec 不存在：{os.path.abspath(args.spec)}\n"
+              "  先写 spec JSON（schema 见 docs/COMPOSE.md），或先跑 "
+              "tts.py 生成旁白版 spec", file=sys.stderr)
         sys.exit(1)
     except json.JSONDecodeError as e:
-        print(f"hf_compose: spec 不是合法 JSON：{e}", file=sys.stderr)
+        print(f"compose: spec 不是合法 JSON：{e}", file=sys.stderr)
         sys.exit(1)
 
     global _spec_dir, _gsap_src, _lottie_src
@@ -1701,13 +1702,13 @@ def main():
         html = compose(spec, spec_sha=spec_sha, no_sfx=args.no_sfx,
                        spec_name=os.path.basename(args.spec))
     except ValueError as e:
-        print(f"hf_compose: {e}", file=sys.stderr)
+        print(f"compose: {e}", file=sys.stderr)
         sys.exit(1)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:
             f.write(html)
         total = sum(_fit_scene_duration(s, 3.0) for s in spec.get("scenes", []))
-        print(f"hf_compose: {args.output} — {len(spec.get('scenes', []))} scenes, "
+        print(f"compose: {args.output} — {len(spec.get('scenes', []))} scenes, "
               f"{total:.1f}s total")
     else:
         print(html)

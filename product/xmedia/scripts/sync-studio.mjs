@@ -15,13 +15,13 @@
 //       XMEDIA_BAKE_BIN first, then engine/build/xmedia-bake[.app] next to
 //       the product root. Upstream probes the kit's own build tree, which
 //       does not exist in a product checkout.
-//   T2  tools/hf_studio.py — GUARD ONLY now. Upstream used to hardcode a
+//   T2  tools/studio.py — GUARD ONLY now. Upstream used to hardcode a
 //       machine path (/Users/.../avbase) as the "repo root" handed to the
 //       agent CLI; we parameterized it via XMEDIA_KIT_ROOT. Since upstream
 //       commit e70cad6 the root is computed dynamically (ROOT_DIR = the
 //       synced studio/ root) and the machine path is gone — the transform
 //       asserts it STAYS gone, so a re-hardcoding turns the gate red.
-//       The prompt references {ROOT_DIR}/docs/HF_COMPOSE.md and
+//       The prompt references {ROOT_DIR}/docs/COMPOSE.md and
 //       {ROOT_DIR}/skills/launch/SKILL.md, hence docs/ + skills/ are
 //       vendored below to keep those references resolvable in-product.
 //
@@ -43,7 +43,7 @@ const SYNC_JSON = join(STUDIO_ROOT, 'SYNC.json')
 const check = process.argv.includes('--check')
 
 // ---- resolve the kit checkout ------------------------------------------------
-// Order: XMEDIA_KIT_SOURCE_DIR → nearest `xmedia-kit/tools/hf_studio.py`
+// Order: XMEDIA_KIT_SOURCE_DIR → nearest `xmedia-kit/tools/studio.py`
 // walking up from the product root. A fixed `..` count is fragile: this
 // product lives in <workspace>/harness/mediabase while the kit checkout is
 // at <workspace>/xmedia-kit (measured: both 3- and 4-level counts miss it).
@@ -52,7 +52,7 @@ function findSiblingKit() {
   let dir = PRODUCT_ROOT
   for (;;) {
     const candidate = join(dir, 'xmedia-kit')
-    if (existsSync(join(candidate, 'tools', 'hf_studio.py'))) return candidate
+    if (existsSync(join(candidate, 'tools', 'studio.py'))) return candidate
     const parent = dirname(dir)
     if (parent === dir) return undefined
     dir = parent
@@ -73,22 +73,22 @@ if (!existsSync(kitSource)) {
 
 const FILES = [
   // server + facade + mcp
-  'tools/hf_studio.py',
+  'tools/studio.py',
   'tools/xmedia.py',
   'tools/xmedia_mcp.py',
   // server-side feature modules (import closure of the server)
-  'tools/hf_agent.py',
-  'tools/hf_asr.py',
-  'tools/hf_compose.py',
-  // digital-human providers (lazily imported by hf_studio.py; stdlib-only).
+  'tools/agent.py',
+  'tools/asr.py',
+  'tools/compose.py',
+  // digital-human providers (lazily imported by studio.py; stdlib-only).
   // The one-click deploy script tools/dh_setup.sh is NOT vendored: the module
   // only names it in an error hint, so the slice degrades to "not deployed".
-  'tools/hf_digital_human.py',
-  'tools/hf_import.py',
-  'tools/hf_reference.py',
-  'tools/hf_storyboard.py',
-  'tools/hf_tts.py',
-  'tools/hf_validate.py',
+  'tools/digital_human.py',
+  'tools/importer.py',
+  'tools/reference.py',
+  'tools/storyboard.py',
+  'tools/tts.py',
+  'tools/validate.py',
   'tools/studio_contract.py',
   // UI single-file build artifact (committed upstream; byte-parity gate there)
   'tools/studio_ui.html',
@@ -97,9 +97,9 @@ const FILES = [
   // compose appends this when present (SplitText/ScrambleText — GSAP 3.13+
   // free plugins; HF glyph-scramble 文字动效的依赖,缺失静默降级)
   'tools/gsap-plugins.min.js',
-  // agent-chat prompt points the agent CLI at {ROOT_DIR}/docs/HF_COMPOSE.md
+  // agent-chat prompt points the agent CLI at {ROOT_DIR}/docs/COMPOSE.md
   // (schema reference) — vendor it so the reference resolves in-product.
-  'docs/HF_COMPOSE.md',
+  'docs/COMPOSE.md',
 ]
 const DIRS = [
   // compose's builtin SFX / template fallbacks (root-asset whitelist covers
@@ -107,7 +107,7 @@ const DIRS = [
   'assets/sfx',
   // Lottie player compose inlines into generated contract pages (raises when
   // missing) — vendor the bundle incl. its LICENSE file.
-  'assets/hyperframes',
+  'assets/vendor',
   'templates',
   // compose 的内置设计预设（spec.design 段预设库,_design_presets() 按目录
   // 存在性优雅降级——vendored 后功能完整）
@@ -152,14 +152,14 @@ function transformHfStudioPy(text) {
   const machinePath = '/Users/samychen'
   const occurrences = countOccurrences(text, machinePath)
   if (occurrences !== 0) {
-    throw new Error(`T2 守卫: 上游 hf_studio.py 重新出现机器路径 ${machinePath}（${occurrences} 处）——恢复 T2 参数化变换`)
+    throw new Error(`T2 守卫: 上游 studio.py 重新出现机器路径 ${machinePath}（${occurrences} 处）——恢复 T2 参数化变换`)
   }
   return text
 }
 
 const TRANSFORMS = {
   'tools/xmedia.py': transformXmediaPy,
-  'tools/hf_studio.py': transformHfStudioPy,
+  'tools/studio.py': transformHfStudioPy,
 }
 
 // ---- upstream commit (provenance; null when the kit has no commits) ----------

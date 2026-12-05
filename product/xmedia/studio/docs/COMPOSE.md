@@ -13,8 +13,8 @@ Agent（或人类）填 spec JSON → 生成器出契约 HTML → html_bake 烤 
 
 | 层 | 确定性 | 依据 |
 |---|---|---|
-| hf_tts（say 离线） | ✓ 幂等 | 同文本复用缓存产物，不重生成 |
-| hf_compose（spec → HTML） | ✓ 逐字节 | 同 spec 两次 compose 的 HTML md5 一致（canonical sha256 锚定） |
+| tts（say 离线） | ✓ 幂等 | 同文本复用缓存产物，不重生成 |
+| compose（spec → HTML） | ✓ 逐字节 | 同 spec 两次 compose 的 HTML md5 一致（canonical sha256 锚定） |
 | 音频混音 | ✓ 帧级 | 双烘 `-map 0:a -f md5` 一致 |
 | 页面 GSAP 时间线 | ✓ 逐 seek | seekDone 回执探针：`tl.time()` 每帧 = 请求 t + 1ms（seek 脚本的 `totalTime(t+1e-3)` 设计值），两支烘焙完全一致 |
 | 视频像素 | ✓ GPU 合成下双烘 diff 2/165（仅启动区竞态） | 2026-11-18 见下 |
@@ -87,7 +87,7 @@ python3 tools/xmedia.py storyboard problem-solution \
 # 叙事徽标（Studio 分镜卡显示）；占位文案在分镜卡/Ask AI 里改
 ```
 
-**能力对齐 HF Studio 的评估结论**（2026-11-17 首评；2026-11-18 增补：Home/叙事 Arc/双屏对照/内联编辑）：
+**能力对齐 Studio 的评估结论**（2026-11-17 首评；2026-11-18 增补：Home/叙事 Arc/双屏对照/内联编辑）：
 
 - **云渲染（deploy/cloud、Lambda/Cloud Run）**：评估暂不实现——本仓库
   定位是本地确定性引擎（单机烘焙 + 硬件加速真零拷贝路径），云渲染是
@@ -102,31 +102,31 @@ python3 tools/xmedia.py storyboard problem-solution \
   TTS+口型方案；评审分享用产物文件 + 常规渠道。
 
 **Studio app 文档站四页对齐评估**（2026-11-17，对齐
-hyperframes.heygen.com/studio-app 及其 /first-video、/reference-video、
+同类视频创作 Studio 的 /first-video、/reference-video、
 /brand-kits 三页；读片/网站扫描等云侧能力依赖 HeyGen 账号体系，结论
 沿用上节"明确不做"）：
 
-| HF Studio app 能力 | xmedia-kit 现状 | 差距 / 替代路径 |
+| Studio app 能力 | xmedia-kit 现状 | 差距 / 替代路径 |
 |---|---|---|
-| Studio app 桌面应用（Electron，描述→agent 建片→改） | `hf_studio.py --serve` 本地浏览器 UI（Ask AI 对话 + 时间轴 + 预览，Playwright e2e 10 项） | 形态差异：浏览器版 vs 桌面版；CEF 壳可选 |
-| Studio app Home：项目管理（一句话 + Arc + 受众/音乐 → 建片）+ chat 主界面（agent 主导，Framey 引导） | **已支持**：`hf_studio.py --serve --home`——项目管理页（一句话 + Arc 下拉[5 个商业叙事 Arc] + 受众/音乐 → `/api/project/create` → hf_storyboard 骨架 → 项目目录 spec+contract → 项目列表 `/api/projects`，存 `~/.xmedia/projects/`）；已有项目时根路径直接 302 进最近编辑的项目（管理页仍可从 `/home` 或左栏「项目」进入；左栏「新建视频」用 `blank:true` 直接建空白工程留在编辑器）；chat 主界面化已升格：**对话面板常驻左栏第一面板**（默认 active，五面板 对话/场景/脚本/分镜/源码，fab 浮层移除，Ctrl/⌘+K 聚焦输入）；**agent 后端通用化**：`XMEDIA_AGENT_CMD`（JSON 数组/shell 串）接入任意 agent CLI（CodeBuddy/DeepSeek/aider 即插即用，XMEDIA_AGENT_NAME 显示名），CodeBuddy 已实测接入；**规则引擎 8 类高频指令**（副标题/场景色/转场/动画/插场景/模板场景/BGM 音量） | 部分：灵感 feed 不做（云社区） |
+| Studio app 桌面应用（Electron，描述→agent 建片→改） | `studio.py --serve` 本地浏览器 UI（Ask AI 对话 + 时间轴 + 预览，Playwright e2e 10 项） | 形态差异：浏览器版 vs 桌面版；CEF 壳可选 |
+| Studio app Home：项目管理（一句话 + Arc + 受众/音乐 → 建片）+ chat 主界面（agent 主导，Framey 引导） | **已支持**：`studio.py --serve --home`——项目管理页（一句话 + Arc 下拉[5 个商业叙事 Arc] + 受众/音乐 → `/api/project/create` → storyboard 骨架 → 项目目录 spec+contract → 项目列表 `/api/projects`，存 `~/.xmedia/projects/`）；已有项目时根路径直接 302 进最近编辑的项目（管理页仍可从 `/home` 或左栏「项目」进入；左栏「新建视频」用 `blank:true` 直接建空白工程留在编辑器）；chat 主界面化已升格：**对话面板常驻左栏第一面板**（默认 active，五面板 对话/场景/脚本/分镜/源码，fab 浮层移除，Ctrl/⌘+K 聚焦输入）；**agent 后端通用化**：`XMEDIA_AGENT_CMD`（JSON 数组/shell 串）接入任意 agent CLI（CodeBuddy/DeepSeek/aider 即插即用，XMEDIA_AGENT_NAME 显示名），CodeBuddy 已实测接入；**规则引擎 8 类高频指令**（副标题/场景色/转场/动画/插场景/模板场景/BGM 音量） | 部分：灵感 feed 不做（云社区） |
 | first-video：一句话→提问→storyboard 审批→成片 | **storyboard 已支持**：Studio 左栏「分镜」页签逐镜审阅——每镜**真实渲染帧**（/api/sb-frames：html_bake 低分辨率全段烘焙 → 场景中点抽帧，video 场景走连拍网格）+ 时机 + 文案，点画面选中联动 Inspector/时间轴/预览（不跳走），「改这镜」一键定位，卡上内联编辑文案/时长（应用走重组）；+ `launch` 四段式 + Ask AI 待应用队列 | 渲染前逐镜审阅闭环完成 |
-| Storyboard 工作流（prompting/design-systems）：叙事计划 → 逐帧落地 | **本地版已支持**：`xmedia storyboard <arc>`——商业叙事 Arc 模板库（launch / problem-solution / listicle / explainer / comparison），每帧带 HF 叙事词汇（type=persuasion=beat：hook/social_proof/cta · before-after/counterexample/callback · aha/resolve…）；`--message/--audience/--mood` 四要素产出骨架 spec + `spec.storyboard` 段（方向块：两色纪律/breather/负面清单——供 agent 模式读）；Studio 分镜卡显示叙事徽标 | HF 的 plan→build 由 agent 逐帧生成；本地版是确定性骨架（占位文案手工/agent 填），叙事纪律已**注入 agent prompt**（spec.storyboard.direction 存在时方向块进 agent 上下文，逐帧编辑必须遵守）；compose/validate 层为 warning 级校验（hf_validate 两色/breather/负面清单机器可查子集） |
+| Storyboard 工作流（prompting/design-systems）：叙事计划 → 逐帧落地 | **本地版已支持**：`xmedia storyboard <arc>`——商业叙事 Arc 模板库（launch / problem-solution / listicle / explainer / comparison），每帧带 HF 叙事词汇（type=persuasion=beat：hook/social_proof/cta · before-after/counterexample/callback · aha/resolve…）；`--message/--audience/--mood` 四要素产出骨架 spec + `spec.storyboard` 段（方向块：两色纪律/breather/负面清单——供 agent 模式读）；Studio 分镜卡显示叙事徽标 | HF 的 plan→build 由 agent 逐帧生成；本地版是确定性骨架（占位文案手工/agent 填），叙事纪律已**注入 agent prompt**（spec.storyboard.direction 存在时方向块进 agent 上下文，逐帧编辑必须遵守）；compose/validate 层为 warning 级校验（validate 两色/breather/负面清单机器可查子集） |
 | first-video 卡片：四部分 + 网站扫描（读字体/色/logo） | `launch --hook/--proof/--turn/--cta --url`（`--url` 尽力抓网站**文案**） | 网站品牌扫描（色板/字体/logo 文件）不做；brand 走手工 CLI |
 | reference-video：读参考视频→复刻节奏/字幕，换人换词换品牌 | **本地弱化版已支持**：`xmedia reference <视频>`——ffmpeg 场景检测切镜头（保留剪辑节奏，最短镜并入/超限合并）、逐镜缩略图对照表、同节奏 spec 骨架、可选 --asr 全局字幕段；Studio 内说「参考 <路径> 讲 X」同样触发（分析 → 同节奏骨架 → 主题填充）；预览工具条「对照」= 双屏同钟对照（参考视频与成品同播放头，偏差 > 0.25s 自动对齐，`/api/reference/video` 登记外部素材白名单 + asset 响应支持 Range/206）；不复刻视觉特效/换脸（云能力，见上节） |
-| brand-kits：品牌套件（色/字体/logo/文件，可从网站扫） | **logo 图片入包已支持**：`brand save --logo-image <文件>`（复制进品牌 assets）+ `brand scan` 自动下载 og:image + `brand apply`（`--logo-mode corner/backdrop`）注入每个无图场景（hf_compose 场景级 `image` 字段，`scene-image-corner/backdrop` CSS）；字体族经 `--font-family` 写 `spec.fonts.body`；+ 网站扫描（色板/对比文字色） | 部分：无 workspace 团队共享 |
+| brand-kits：品牌套件（色/字体/logo/文件，可从网站扫） | **logo 图片入包已支持**：`brand save --logo-image <文件>`（复制进品牌 assets）+ `brand scan` 自动下载 og:image + `brand apply`（`--logo-mode corner/backdrop`）注入每个无图场景（compose 场景级 `image` 字段，`scene-image-corner/backdrop` CSS）；字体族经 `--font-family` 写 `spec.fonts.body`；+ 网站扫描（色板/对比文字色） | 部分：无 workspace 团队共享 |
 | brand-kits：workspace 团队共享 | 不做（本地单人定位） | — |
 | 灵感 feed / remix 社区 | 不做（云社区） | — |
 | HeyGen presenter / Pro credits 读片计费 | 不做（上节"明确不做"） | — |
 | project 模型 + Undo | `project.json` + run Undo（20 轮） | ✓ 对齐 |
 | 模板 catalog | `templates/` 19 个场景模板（同款 slots 协议）+ **Studio「模板」tab**：卡片网格（名称/描述/slots/一键插入场景，走 Ask AI 规则引擎 → 重组 → 分镜真实帧刷新） | 数量少于 HF catalog（449 页索引） |
-| 媒体导入 / 字幕 | `hf_import` 零拷贝 + `hf_asr` SRT 分段字幕 | ✓ 对齐 |
+| 媒体导入 / 字幕 | `importer` 零拷贝 + `asr` SRT 分段字幕 | ✓ 对齐 |
 | 导出（后台渲染 + 取消） | `/api/bake` + 取消，产物命名对齐 HF | ✓ 对齐 |
 
 **测试覆盖现状**（2026-11-18 盘点）：Home/sb-frames/双屏对照/内联编辑/叙事 Arc
 等新能力目前由**人工浏览器验证 + 提交信息记录**，尚无自动化断言——e2e
-12 项（含 storyboard 卡数/定位链）与 hf_ai/studio smoke 未覆盖新面；
-`hf_studio_smoke` 在 Linux 环境性失败（`say` TTS macOS 专用），跨平台
+12 项（含 storyboard 卡数/定位链）与 ai/studio smoke 未覆盖新面；
+`studio_smoke` 在 Linux 环境性失败（`say` TTS macOS 专用），跨平台
 需 http provider 或无旁白形态。补自动化是当前质量侧最大缺口。
 
 **launch 四段式发布视频**（对齐 HF first-video：Hook → Proof → Turn → CTA）：
@@ -176,10 +176,10 @@ cat > my_video.json <<'EOF'
 EOF
 
 # 2. 生成契约 HTML
-python3 tools/hf_compose.py my_video.json -o my_video.html
+python3 tools/compose.py my_video.json -o my_video.html
 
 # 3. 验证契约合规（0 errors 才交给 html_bake）
-python3 tools/hf_validate.py my_video.html
+python3 tools/validate.py my_video.html
 
 # 4. 导出 MP4（--url 支持相对路径；--seconds 取 spec 总时长）
 ./build/bin/html_bake.app/Contents/MacOS/html_bake \
@@ -192,20 +192,20 @@ python3 tools/hf_validate.py my_video.html
 
 ### 旁白驱动 + 竖屏（AI-auto-generate-video 模式）
 
-`hf_tts.py` 逐场景生成旁白并回填 `narration`，`hf_compose` 拟合时长并把
+`tts.py` 逐场景生成旁白并回填 `narration`，`compose` 拟合时长并把
 旁白发成 `<audio>` 元素进确定性混音；`format: "9:16"` 一键竖屏：
 
 ```bash
 # 1. TTS 生成旁白（voice/scene-N-<文本哈希>.wav + 回填 narration →
 #    demo.narrated.json；词变自动重生成，跨 spec 同目录不串音）
-python3 tools/hf_tts.py demo.json
+python3 tools/tts.py demo.json
 
 # 2. 拟合时长 + 生成契约 HTML
-python3 tools/hf_compose.py demo.narrated.json -o demo.html
+python3 tools/compose.py demo.narrated.json -o demo.html
 
 # 3. 验证 + Studio 预览（浏览器打开 demo.studio.html 边看边调）
-python3 tools/hf_validate.py demo.html
-python3 tools/hf_studio.py demo.html
+python3 tools/validate.py demo.html
+python3 tools/studio.py demo.html
 
 # 4. 导出（9:16 → --width 1080 --height 1920）
 ./build/bin/html_bake.app/Contents/MacOS/html_bake \
@@ -231,7 +231,7 @@ python3 tools/hf_studio.py demo.html
 }
 ```
 
-`--seconds` 取 `hf_compose` 打印的总时长（旁白拟合后可能 ≠ 手写 duration
+`--seconds` 取 `compose` 打印的总时长（旁白拟合后可能 ≠ 手写 duration
 之和）。spec 侧也可以手写 `narration` 路径跳过 TTS（时长照样拟合）。场景
 时长 = ffprobe(旁白) + padding，旁白 `<audio>` 与场景窗口同起点进混音，
 BGM（默认 0.6 音量）衬在旁白之下。
@@ -239,7 +239,7 @@ BGM（默认 0.6 音量）衬在旁白之下。
 ### xmedia Studio（本地服务，浏览器编排）
 
 ```bash
-python3 tools/hf_studio.py demo-output/demo.html --serve \
+python3 tools/studio.py demo-output/demo.html --serve \
   --spec demo-output/demo.narrated.json --port 8120
 # 浏览器打开 http://127.0.0.1:8120
 ```
@@ -340,7 +340,7 @@ SFX / BGM 块状波形、贯穿所有轨道的红色播放头。缩略图按场�
 **片段切割**：把播放头停在刀口，按 `S` / 点工具栏「切割」/ 右键片段，选中
 （或播放头所在）的那一段就切成前后两段——前段收在刀口，后段继承类型、
 样式与文字继续到原终点。视频场景的后半段会写入 `scenes[].video_from`（源
-视频内起点 = 原 `video_from` + 刀口偏移），`hf_compose` 把它发成
+视频内起点 = 原 `video_from` + 刀口偏移），`compose` 把它发成
 `<video data-media-start>`（单位与 `data-start` 一致：秒），导出侧的视频原生
 层按该时刻取帧、确定性混音与 Studio 预览混音按同一时刻修剪音轨——等于把一条
 素材物理切开，不是复制同一段。缩略图同样按各段的源内窗口抽帧，所以切开后两段的
@@ -377,11 +377,11 @@ filmstrip 立刻不同。旁白拟合时长的片段（有 `narration`）拒绝�
 
 | 功能 | 命令 / spec 字段 |
 |---|---|
-| 场景模板（9 类） | `hf_compose`，spec `scenes[].type`：`title`/`text`/`outro`/`quote`/`list`/`stats`/`comparison`/`html`/`lottie` |
+| 场景模板（9 类） | `compose`，spec `scenes[].type`：`title`/`text`/`outro`/`quote`/`list`/`stats`/`comparison`/`html`/`lottie` |
 | 片段切割 / 源内起点 | Studio 时间轴 `S`（或工具栏「切割」/ 右键片段）→ 后写入 `scenes[].video_from`（秒，源视频内起点）→ `<video data-media-start>` → 导出侧按该时刻取帧、混音按同一点修剪音轨 |
 | 入场动画（6 种 + none） | `scenes[].animation`：`fade_in`/`fade_in_up`/`fade_in_down`/`slide_in_left`/`slide_in_right`/`scale_in`，`none` = 硬切进入 |
 | 画幅预设 | `composition.format`：`16:9` / `9:16` / `1:1` / `4:5`（覆盖 width/height） |
-| TTS 旁白 | `hf_tts.py <spec.json> [-o narrated.json] [--provider say\|http] [--voice NAME] [--rate N] [--endpoint URL] [--out-dir DIR]`；spec `tts` 段；环境变量 `TTS_PROVIDER`/`TTS_ENDPOINT`（兼容 `OMNIVOICE_ENDPOINT`）；幂等（产物可探测即跳过） |
+| TTS 旁白 | `tts.py <spec.json> [-o narrated.json] [--provider say\|http] [--voice NAME] [--rate N] [--endpoint URL] [--out-dir DIR]`；spec `tts` 段；环境变量 `TTS_PROVIDER`/`TTS_ENDPOINT`（兼容 `OMNIVOICE_ENDPOINT`）；幂等（产物可探测即跳过） |
 | 旁白驱动时长拟合 | `scenes[].narration` + `padding`（场景时长 = ffprobe 实长 + padding，GSAP 游标与 clip 窗口同源）；旁白音量 `scenes[].narration_volume` |
 | BGM | spec `audio: {src, volume, fade_in, fade_out}`（默认 0.6 音量衬在旁白之下） |
 | 分块导出（逐场景幂等重渲） | `html_bake --chunks N`（每块独立编码器冷启 + Concat 无损拼接） |
@@ -391,22 +391,22 @@ filmstrip 立刻不同。旁白拟合时长的片段（有 `narration`）拒绝�
 | Lottie 场景 | `scenes[].type: "lottie"` + `src` / `speed` / `loop` / `x` / `y`；Studio 模板库提供 `lottie-pulse` 内置入口，也可在 Inspector 添加、编辑、预览并随 MP4 导出。`x`/`y` 是宿主中心的归一化位置（0~1，默认 0.5），可在主预览直接拖拽，释放后写回 spec 并重组。内置素材会自动复制进项目；浏览器预览内联离线播放器与 JSON；CEF 导出走 rlottie 原生层，同一份场景时钟与宿主矩形驱动 |
 | 模板元素定位 | 内置文本场景拖动 `.scene-stack`，`outro` 拖动 `.scene-inv`；自定义模板用 `drag_selector` 显式指定可见内容组（支持逗号分隔的简单 class/id/tag 选择器）。HTML 场景只标记 `.anim*` 内容元素，无匹配时回落 `.content`/`.stage` 等语义容器，绝不标记 `.scene-html-root`/`.wrap` 或背景装饰；每个元素独立存 `element_offsets[data-mc-drag-id] = {x, y}`，旧 `offset_x`/`offset_y` 仅作内容元素默认值。位移用独立 CSS `translate` 叠加，不干扰 GSAP `transform`；拖拽保持播放时间、播放状态、选中与无关 spec 字段，CEF 导出自然光栅化偏移 |
 | 页面数据注入 | `html_bake --data '<json>'`（`window.update(d)` 契约，首帧后注入一次） |
-| 嵌套合成 + 变量 | spec `content` 手写 `data-composition-src` / `data-variable-values`（注入 runtime 页内挂载，子合成经 `__hyperframes.getVariables()` 消费） |
+| 嵌套合成 + 变量 | spec `content` 手写 `data-composition-src` / `data-variable-values`（注入 runtime 页内挂载，子合成经 `__xmedia.getVariables()` 消费） |
 | 元数据导出 | 自动产出 `<out>.html_elements.json`（元素时序/矩形，毫秒域；调试与合成工具消费）。`video`/`audio` 元素额外带逐帧渲染态 `opacity`（自身 × 祖先）与 `clip`（祖先 `clip-path(inset)` 交集）——转场 / 入场动画就是靠它落到视频原生层上的 |
-| 契约自查 | `hf_validate.py <html> [--json]`（composition 根/duration/clip/__timelines/GSAP/file:// 子资源告警——agent 无人值守的前置门） |
-| 原版契约兼容 | 生成器自动保证：`data-composition-id` 根 + clip `data-start/duration`(秒) + paused GSAP 注册 `window.__timelines` + 内联 GSAP（离线确定性）；驱动 = 注册表 `totalTime(秒+1e-3)` + 采集端 `data-time-unit="s"` 秒→毫秒归一（契约对齐 heygen-com/hyperframes） |
+| 契约自查 | `validate.py <html> [--json]`（composition 根/duration/clip/__timelines/GSAP/file:// 子资源告警——agent 无人值守的前置门） |
+| 原版契约兼容 | 生成器自动保证：`data-composition-id` 根 + clip `data-start/duration`(秒) + paused GSAP 注册 `window.__timelines` + 内联 GSAP（离线确定性）；驱动 = 注册表 `totalTime(秒+1e-3)` + 采集端 `data-time-unit="s"` 秒→毫秒归一（契约对齐） |
 | 确定性音频混音 | 页面 `<audio>`/`<video>` 媒体元素（data-start/duration/volume/fade-in/out，video 另用 media-start 修剪源内起点）→ libav 解码 → AudioConverter 统一重采样 48k FLTP → media-start 修剪 → 增益/斜坡 → data-start 叠加 → AAC 192k |
 | SFX 音效 | 三级选择（场景 `sfx` 覆盖 → 文本关键词 → 类型默认）随场景起点叠加，默认音量 0.4；素材 = `assets/sfx/` 五个 ffmpeg 合成音效（whoosh/pop/ding/success/transition，零授权，生成命令见该目录 README）；关闭：`--no-sfx` 或 spec `"sfx": {"enabled": false}`；自定义目录 `sfx.dir`、音量 `sfx.volume` |
 | Studio 预览区（服务模式） | 原生画布等比缩放（不裁切）+ 适配 / 25%–300% 缩放 + 棋盘 / 网格 / 安全区 / 全屏 + 传输条（播放、逐帧、循环、倍率、帧级时间码）+ 预览点选联动，见下方 Studio 小节 |
-| Studio 预览 | 注入模式：`python3 tools/hf_studio.py out.html` → 注入传输条（播放/拖动/场景跳转/空格与方向键）的 `<stem>.studio.html`，浏览器打开即预览；幂等原地更新 |
-| xmedia Studio 服务 | `python3 tools/hf_studio.py out.html --serve --spec spec.narrated.json [--port 8120]` → 浏览器 UI（127.0.0.1）：**spec 编辑器热重组**（Ctrl/Cmd+Enter）、五轨时间轴点选与标尺定位、**区间（in/out）选区与区间播放**、TTS 一键、**导出按钮（尺寸/时长由 spec 自动推导）**、校验与日志面板——对位 Remotion Studio 的编辑→预览→渲染闭环 |
+| Studio 预览 | 注入模式：`python3 tools/studio.py out.html` → 注入传输条（播放/拖动/场景跳转/空格与方向键）的 `<stem>.studio.html`，浏览器打开即预览；幂等原地更新 |
+| xmedia Studio 服务 | `python3 tools/studio.py out.html --serve --spec spec.narrated.json [--port 8120]` → 浏览器 UI（127.0.0.1）：**spec 编辑器热重组**（Ctrl/Cmd+Enter）、五轨时间轴点选与标尺定位、**区间（in/out）选区与区间播放**、TTS 一键、**导出按钮（尺寸/时长由 spec 自动推导）**、校验与日志面板——对位 Remotion Studio 的编辑→预览→渲染闭环 |
 | ASR 分段字幕 | `xmedia asr <media\|.srt\|.vtt> -o captions.json [--provider auto\|srt\|whisper\|fw]`；输出 `{segments:[{start,end,text}]}`，填进 spec `captions.segments` |
 | 素材自动导入 | `xmedia import <dir> -o spec.json [--asr] [--captions cap.srt] [--endcard] [--format 9:16]`；ffprobe 实长按文件名排序排时间轴 |
 | 自然语言编辑 | Studio 左栏「对话」主面板（Ctrl/⌘ + K 聚焦输入）或 `POST /api/agent`；规则引擎零配置（8 类高频指令），agent 走 `XMEDIA_AGENT_CMD` 任意 CLI / OpenAI 兼容 LLM |
 | AI 数字人 | Studio「AI 数字人」卡片：人物 / 音色 / 台词 / 画幅 / 模型 / Plan / Make → 异步生成并插入时间轴；SadTalker 单图离线推理（本地 TTS + 口型）；Mock 仅在显式测试开关下作为无声占位视频，产物统一为 `scenes[].video` |
 | MCP server | `xmedia mcp --studio-url http://127.0.0.1:8120`（stdio JSON-RPC，11 个 tools） |
 
-### TTS provider（hf_tts.py）
+### TTS provider（tts.py）
 
 | provider | 说明 | 依赖 |
 |---|---|---|
@@ -436,8 +436,8 @@ comparison 取列标题）；已有 `narration` 的场景跳过（保留既有�
 轨（起点 = 旁白实长 + padding 累计，与 compose 拟合公式同源）。
 
 测试样例与冒烟：`tests/testdata/tts/`（固定旁白 wav + spec）+
-`tests/unit/hf_tts_smoke.py`（本地 HTTP mock 充当 TTS 服务，不依赖
-say/网络）——`ctest -R hf_tts_smoke`。
+`tests/unit/tts_smoke.py`（本地 HTTP mock 充当 TTS 服务，不依赖
+say/网络）——`ctest -R tts_smoke`。
 
 ## Spec Schema
 
@@ -472,7 +472,7 @@ say/网络）——`ctest -R hf_tts_smoke`。
 | bg | string | `"#000000"` | 场景背景色 |
 | text_color | string | `"#ffffff"` | 文字颜色 |
 | animation | string | `"fade_in"` | 入场动画（见下表）；`none` = 不淡入，硬切进入（切割接缝用）。该场景若同时声明了 `transition`，入场回落到默认淡入——否则进入侧瞬间盖满，前一场景的出场动画全被遮住 |
-| keyframes | array | — | 自定义入场关键帧（**HyperFrames `GsapPercentageKeyframe` 同款契约**）：`[{percentage, properties, ease?}]`，percentage 为 tween 内 0..100（首帧必须为 0），properties 为 GSAP 属性数值（`opacity`/`x`/`y`/`scale`/`rotation`），ease 为该段到达此帧的缓动。显式给出时优先于 `animation`/`wipe` 预设，生成 GSAP object-form `keyframes` 语句（同一条 paused 时间线，seek 确定性不变）。**缺省时产物逐字节不变**；首帧非 0 / 属性非法时安全回落预设 |
+| keyframes | array | — | 自定义入场关键帧（**GSAP 百分比关键帧契约**）：`[{percentage, properties, ease?}]`，percentage 为 tween 内 0..100（首帧必须为 0），properties 为 GSAP 属性数值（`opacity`/`x`/`y`/`scale`/`rotation`），ease 为该段到达此帧的缓动。显式给出时优先于 `animation`/`wipe` 预设，生成 GSAP object-form `keyframes` 语句（同一条 paused 时间线，seek 确定性不变）。**缺省时产物逐字节不变**；首帧非 0 / 属性非法时安全回落预设 |
 | keyframe_ease | string | — | `keyframes` 的 `easeEach`（整段默认缓动），单个关键帧的 `ease` 覆盖它 |
 | content[] | array | `[]` | 子项（text/list 类型，每项 `{text}`）|
 | video | string | — | 实拍视频素材路径（相对 spec 目录或绝对路径）；生成 `<video class="scene-video" data-start/data-duration>`，画面由导出侧 FFmpeg 原生视频层供给，`visibility:hidden` 不进光栅（CEF OSR 的 `<video>` 不随 seek 重绘）。素材**自带音轨默认保留**并进导出混音与 Studio 预览混音（`muted` 只作用于页面元素，声音走音频管线）。素材导入见下方「素材自动导入」|
@@ -491,7 +491,7 @@ say/网络）——`ctest -R hf_tts_smoke`。
 
 ### captions（分段字幕，全局时间轴）
 
-顶层 `captions` 是**全局绝对秒**（从合成 0 开始），由 `hf_asr.py` 的
+顶层 `captions` 是**全局绝对秒**（从合成 0 开始），由 `asr.py` 的
 `captions.json` 或 SRT/VTT 直接填入；`start`/`end` 落在哪个场景窗口，字幕
 就自动挂到那个场景并转成场景相对时间。
 
@@ -540,7 +540,7 @@ say/网络）——`ctest -R hf_tts_smoke`。
 ```
 
 - 场景 `"type": "lower-third"` 即命中注册表；`{{slot}}` 由场景同名字段替换（esc 转义、缺失置空），模板 CSS 注入 style 块，`sfx` 为该类型默认音效
-- 注册表每次 compose 扫描（新模板**热加载**）；`hf_validate` 照常把守；内置示例 `templates/lower-third.json`
+- 注册表每次 compose 扫描（新模板**热加载**）；`validate` 照常把守；内置示例 `templates/lower-third.json`
 
 ### animation（入场动画预设）
 
@@ -575,26 +575,26 @@ AI agent（Claude / Cursor / Codex 等）的使用方式与 brag 一致——age
 
 ```
 User: "做一个 10 秒的产品宣传片，深色背景，3 个场景"
-Agent: 读本文档 schema → 填 spec JSON → python3 tools/hf_tts.py（旁白）
-       → python3 tools/hf_compose.py → python3 tools/hf_validate.py
+Agent: 读本文档 schema → 填 spec JSON → python3 tools/tts.py（旁白）
+       → python3 tools/compose.py → python3 tools/validate.py
        （0 errors 才继续）→ html_bake 渲染 → 返回 MP4 路径
 ```
 
-生成器保证契约合规：data-\* 秒制 + `__timelines` 注册 + GSAP 4 参数形 + 内联 GSAP（离线确定性，不依赖 CDN）。`hf_validate.py` 是 agent 的自查工具——0 errors 才交给 html_bake。
+生成器保证契约合规：data-\* 秒制 + `__timelines` 注册 + GSAP 4 参数形 + 内联 GSAP（离线确定性，不依赖 CDN）。`validate.py` 是 agent 的自查工具——0 errors 才交给 html_bake。
 
 ## Agent 调用协议与来源验证
 
 **调用协议**（agent 按序执行，缺一步不算完成）：
 
 1. 读本文档 schema → 填 spec JSON（`demo.json` 示例见上）
-2. `python3 tools/hf_tts.py spec.json`（旁白，可选）
-3. `python3 tools/hf_compose.py spec.narrated.json -o out.html`
-4. `python3 tools/hf_validate.py out.html`——**0 errors 是硬门**
+2. `python3 tools/tts.py spec.json`（旁白，可选）
+3. `python3 tools/compose.py spec.narrated.json -o out.html`
+4. `python3 tools/validate.py out.html`——**0 errors 是硬门**
 5. `html_bake --url ./out.html --out out.mp4 --seconds <总时长> --fps 30 --width W --height H --clock seek`
 6. 交付产物三件套：`out.mp4` + `out.html` + `out.html_elements.json`
 
 **约定**：agent 不手写 HTML 冒充管线产物——手写页（进阶场景）也必须过
-`hf_validate`，且没有生成器注释（来源不可证，见下）。
+`validate`，且没有生成器注释（来源不可证，见下）。
 
 **来源验证**（查产物、不采信 agent 口头声明）——三重锚点逐级可验：
 
@@ -605,7 +605,7 @@ Agent: 读本文档 schema → 填 spec JSON → python3 tools/hf_tts.py（旁�
 | 工具指纹 | `out.html_elements.json` generator 字段 | `grep generator out.html_elements.json` |
 
 链路：MP4 metadata（`xmedia-kit html_bake | html sha256:…`）→ HTML 头部
-（`xmedia-kit hf_compose | scenes=N | spec sha256:…`，spec 哈希 =
+（`xmedia-kit compose | scenes=N | spec sha256:…`，spec 哈希 =
 canonical JSON 的 sha256）→ spec 源文件。产物任一锚点缺失 = 不是本管线
 生成（注意：`--chunks N>1` 的拼接产物不保留 MP4 metadata——用 HTML 注释
 与 sidecar 锚点验证）。
@@ -619,7 +619,7 @@ timeline, caption it.` → `add our endcard to it`。xmedia-kit 把这句话拆�
 
 ### ASR 分段字幕
 
-`tools/hf_asr.py` 把已录素材的语音转成带时间戳的字幕段：
+`tools/asr.py` 把已录素材的语音转成带时间戳的字幕段：
 
 ```bash
 xmedia asr ~/Downloads/clip.mp4 -o captions.json --provider whisper
@@ -657,7 +657,7 @@ pip install faster-whisper "av<19"        # av>=19 去掉了 metadata_errors，f
 
 ### 素材自动导入
 
-`tools/hf_import.py` 扫一个目录（或直接给**单个音视频文件**），用 ffprobe 读
+`tools/importer.py` 扫一个目录（或直接给**单个音视频文件**），用 ffprobe 读
 每个视频的实长、按文件名确定性排序排到时间轴：
 
 ```bash
@@ -701,7 +701,7 @@ BGM 不会残留到新素材前面；勾选「追加到当前时间轴」（API 
 `GET /api/state` 的 `import.last_dir / spec_dir / upload_max_mb / can_undo /
 undo_label` 供面板预填与提示。
 
-跨目录素材在 spec 里写绝对路径。`hf_studio.py` 把 spec 显式引用过的文件登记为
+跨目录素材在 spec 里写绝对路径。`studio.py` 把 spec 显式引用过的文件登记为
 只读白名单，预览页改写为 `/__xmedia_media__/<绝对路径>`，因此 HTTP 预览不会
 404，而契约文件仍保留原始绝对路径（`file://` 导出语义不变）。未登记的路径
 一律拒绝访问。
@@ -727,7 +727,7 @@ SadTalker 离线部署（默认 Provider，单张照片 → 语音 + 唇形 + �
 
 ```bash
 bash tools/dh_setup.sh            # 一键部署: 引擎 + 权重 + 音色 + 独立环境（幂等可重跑）
-python3 tools/hf_studio.py out.html --serve --spec spec.json --port 8120
+python3 tools/studio.py out.html --serve --spec spec.json --port 8120
 python3 tools/dh_e2e.py           # 可选: 生成一条真实样片验证全链路
 ```
 
@@ -767,14 +767,14 @@ python3 tools/dh_e2e.py           # 可选: 生成一条真实样片验证全链
 `GET /api/digital-human/jobs/<id>`、`POST /api/digital-human/jobs/insert`。
 Agent 的 `digital_human` 动作使用同一任务 API，不另建渲染管线。
 
-回归：`python3 tests/unit/hf_digital_human_smoke.py`（后端/缓存/spec/预览）、
+回归：`python3 tests/unit/digital_human_smoke.py`（后端/缓存/spec/预览）、
 `cd tools/web && npm run e2e:digital-human`（真实浏览器生成、定位播放、
 Inspector 与统一导出）。
 
 ### Ask AI 与 Agent 规则引擎
 
 Studio 右下角 `Ask AI`（Ctrl/⌘ + K）打开聊天面板，发一句话 →
-`POST /api/agent` → 服务端 `tools/hf_agent.py` → 写回 spec → 重组 →
+`POST /api/agent` → 服务端 `tools/agent.py` → 写回 spec → 重组 →
 `refresh()` 让预览、时间轴、属性面板同步更新。快捷按钮覆盖片尾卡、竖屏、
 字幕开关、旁白、ASR、导入素材、AI 数字人、导出。
 
@@ -832,7 +832,7 @@ html_bake 按扩展名定封装）× 帧率（24/30/60）；后台子进程渲�
 进度条 + 取消渲染（terminate + `cancelled` 标记，前端区分取消与失败）；
 产物命名对齐 HF：`<项目> <YYYY-MM-DD HH.MM>.<ext>`，保存在 spec 目录。
 
-`hf_agent.handle()` 两级设计：
+`agent.handle()` 两级设计：
 
 1. **本地规则引擎**（零配置、确定性）：`导入 <目录|文件>` / `加片尾卡` /
    `删除第 N 个场景` / `第 N 个场景文字改成 X` / `改成竖屏` /
@@ -846,7 +846,7 @@ html_bake 按扩展名定封装）× 帧率（24/30/60）；后台子进程渲�
    规则未命中时把「指令 + 当前 spec」发给模型，要求只回
    `{"reply","spec"}` JSON。**密钥只在服务端**，不下发浏览器。
 
-`hf_agent.validate_spec()` 是所有外部 spec 的硬门：结构、schema 版本、
+`agent.validate_spec()` 是所有外部 spec 的硬门：结构、schema 版本、
 场景类型（9 类 + 自定义模板名）、时长范围、禁止远程/脚本 URL、规模上限。
 校验不过直接拒绝写回——延续「agent 不手写 HTML、按 schema 填 spec JSON」
 的约定。`/api/state` 的 `agent.llm` 会在面板上显示当前是「本地规则引擎」
@@ -900,22 +900,22 @@ stdout 严格只输出 JSON-RPC 行，日志走 stderr。
 | brag | xmedia-kit |
 |---|---|
 | agent 读项目代码 | agent 读本文档 schema |
-| agent 写 HyperFrames HTML | agent 填 spec JSON → hf_compose.py 生成 |
-| `npx hyperframes render` | `html_bake --url file://... --out out.mp4` |
-| HyperFrames runtime 管理合成 | 注入 runtime + 注册表 seek（同款契约）|
+| agent 写 HTML | agent 填 spec JSON → compose.py 生成 |
+| 浏览器端渲染 | `html_bake --url file://... --out out.mp4` |
+| runtime 管理合成 | 注入 runtime + 注册表 seek |
 
 区别：brag 的 LLM 直接写 HTML（灵活但可能格式出错）；xmedia-kit 的 spec→HTML 是**确定性模板引擎**（同 spec 必出同 HTML，schema 校验挡住格式错误）——更适合无人值守的 agent 流水线。
 
 ## 嵌套合成与变量（进阶）
 
-生成的 HTML 兼容原版（heygen-com/hyperframes）嵌套/变量语义——在 spec 的 `content` 里手写 `data-composition-src` 即可嵌套子合成：
+生成的 HTML 支持嵌套/变量语义——在 spec 的 `content` 里手写 `data-composition-src` 即可嵌套子合成：
 
 ```json
 {"type": "text", "text": "", "duration": 5,
  "content": [{"text": "<div data-composition-src='./sub.html' data-variable-values='{\"title\":\"Pro\"}'></div>"}]}
 ```
 
-子合成内通过 `window.__hyperframes?.getVariables?.()` 消费变量。
+子合成内通过 `window.__xmedia?.getVariables?.()` 消费变量。
 
 ## 文档站与作品轮播
 
@@ -936,11 +936,11 @@ stdout 严格只输出 JSON-RPC 行，日志走 stderr。
 
 ## 已知边界
 
-- `.clip` 生命周期：注入 runtime 接管 `.clip` 元素显隐（其揭示协议需官方管线握手）。无 `.clip` 标记的数据驱动页不受影响——**hf_compose.py 生成的 HTML 不使用 `.clip` 标记**（场景可见性由 data-start/duration + GSAP opacity 驱动）✓
+- `.clip` 生命周期：注入 runtime 接管 `.clip` 元素显隐（其揭示协议需官方管线握手）。无 `.clip` 标记的数据驱动页不受影响——**compose.py 生成的 HTML 不使用 `.clip` 标记**（场景可见性由 data-start/duration + GSAP opacity 驱动）✓
 - 时间单位：HF 页 `data-start/duration` 是秒，采集端自动归一到毫秒（根元素 `data-time-unit="s"` 声明，`__timelines` 注册表检测兜底）；消费端（合成/混音/元数据）统一毫秒，无需 CLI 单位开关。
 - 音频轨：旁白 `<audio>` + BGM 进 html_bake 确定性混音（解码 → 修剪/增益/斜坡 → data-start 叠加，AudioConverter 统一重采样）✓。音频文件缺失时打印 `missing — skipped`、输出**无音轨**（不建零包空轨）——文件放对位置或删掉 spec 的 `audio` 段即可。
 - 分块音频：`--chunks N>1` 时音频按块独立 AAC 编码再拼接，块边界存在 ±1 AAC 帧（≈21ms）的相移——内容经段级比对一致；采样级精确请用 `--chunks 1`。
-- 导出画布：`--width/--height` 必须与页面 CSS 尺寸一致（hf_compose 按 format 预设生成同尺寸页面）——不一致时元素 UV 窗口错位。输出分辨率固定 = CLI 尺寸，不随显示器 DPI 变化。
+- 导出画布：`--width/--height` 必须与页面 CSS 尺寸一致（compose 按 format 预设生成同尺寸页面）——不一致时元素 UV 窗口错位。输出分辨率固定 = CLI 尺寸，不随显示器 DPI 变化。
 - CLI 健壮性：`--url` 支持相对路径（自动补全 `file://` 绝对 URL）；未知参数显式告警（拼写错如 `--hight` 不再静默吞掉）；二进制带 `__RESTRICT` 段——外部 `DYLD_LIBRARY_PATH` 等环境变量不影响其 FFmpeg 加载（机器上共存同名旧库也安全）。
 - ASR 真语音识别需要外部 provider（whisper.cpp 或 faster-whisper）；仓库零强制依赖，缺失时自动降级到 SRT/VTT 字幕文件，不会把静音素材凭空变成文字。分段字幕是逐段整行显示，暂不做逐词卡拉 OK 高亮。
 - Studio 的 `Ask AI` 有两种后端（顶栏切换）：**规则引擎**（默认，零配置，覆盖常见编辑指令）与**本地 agent**（子进程驱动 `claude -p` / `codex exec`，需本机 CLI 可用，历史持久化 `<spec 目录>/chat.jsonl`）。未配置 CLI 与 `XMEDIA_LLM_ENDPOINT` 时仅规则引擎可用，agent 模式给出接入指引——不影响其余功能。

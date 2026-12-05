@@ -5,7 +5,7 @@
 # 返回 audio/mpeg），逐场景幂等产出 voice/scene-<id>.mp3。本工具保持同
 # 一架构：provider 抽象 + 本地服务，另加 macOS `say` 离线零依赖兜底。
 #
-# 用法：hf_tts.py <spec.json> [-o narrated.json] [--provider say|http]
+# 用法：tts.py <spec.json> [-o narrated.json] [--provider say|http]
 #                 [--voice NAME] [--rate N] [--endpoint URL] [--out-dir DIR]
 #
 # 行为：
@@ -14,7 +14,7 @@
 #   - 可朗读文本 = text 优先，缺失时按类型聚合专有字段（stats 取
 #     value/description，quote 取 quote/author，list 取 items，
 #     comparison 取列标题）；已有 narration 的场景跳过（保留既有旁白）
-#   - 填 scene.narration → 输出 narrated spec（交 hf_compose 拟合时长）
+#   - 填 scene.narration → 输出 narrated spec（交 compose 拟合时长）
 #
 # spec 的 tts 段（CLI 参数覆盖 spec）：
 # {
@@ -39,9 +39,9 @@ import argparse
 import subprocess
 import urllib.request
 
-# 复用 hf_compose 的 ffprobe 时长探测（不重复实现）。
+# 复用 compose 的 ffprobe 时长探测（不重复实现）。
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hf_compose import _probe_audio_duration, tts_text
+from compose import _probe_audio_duration, tts_text
 
 _AUDIO_EXTS = (".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac")
 
@@ -118,7 +118,7 @@ def tts_one(provider, text, out_path, voice, rate, endpoint):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="HyperFrames 旁白 TTS 生成器")
+    parser = argparse.ArgumentParser(description="xmedia-kit 旁白 TTS 生成器")
     parser.add_argument("spec", help="spec JSON 文件路径")
     parser.add_argument("-o", "--output", default=None,
                         help="输出 narrated spec（默认 <stem>.narrated.json）")
@@ -135,13 +135,13 @@ def main():
         with open(spec_path, "r", encoding="utf-8") as f:
             spec = json.load(f)
     except FileNotFoundError:
-        print(f"hf_tts: spec 不存在：{spec_path}\n"
-              "  先写 spec JSON（schema 见 docs/HF_COMPOSE.md），"
+        print(f"tts: spec 不存在：{spec_path}\n"
+              "  先写 spec JSON（schema 见 docs/COMPOSE.md），"
               "例如：{\"composition\": {...}, \"scenes\": [{\"type\": "
               "\"title\", \"text\": \"...\"}, ...]}", file=sys.stderr)
         sys.exit(1)
     except json.JSONDecodeError as e:
-        print(f"hf_tts: spec 不是合法 JSON：{e}", file=sys.stderr)
+        print(f"tts: spec 不是合法 JSON：{e}", file=sys.stderr)
         sys.exit(1)
 
     tts = spec.get("tts", {})
@@ -194,7 +194,7 @@ def main():
         try:
             actual_out = tts_one(provider, text, out_path, voice, rate, endpoint)
         except (subprocess.CalledProcessError, RuntimeError, OSError) as e:
-            print(f"hf_tts: scene-{idx} 失败：{e}", file=sys.stderr)
+            print(f"tts: scene-{idx} 失败：{e}", file=sys.stderr)
             sys.exit(1)
         scene["narration"] = f"{out_dir}/{os.path.basename(actual_out)}"
         generated += 1
@@ -211,7 +211,7 @@ def main():
 
     # 交付产物（参考管线第 2/4 步对齐）：旁白全文 script.txt（供字幕工具）
     # + 按场景起点定位拼接的独立旁白轨 voice.m4a（场景起点 = 旁白实长 +
-    # padding 累计，与 hf_compose 的拟合公式同源）。
+    # padding 累计，与 compose 的拟合公式同源）。
     clips = []
     texts = []
     start_ms = 0
@@ -242,10 +242,10 @@ def main():
         cmd += ["-filter_complex", fc, "-map", "[aout]",
                 "-c:a", "aac", "-b:a", "192k", voice_track]
         subprocess.run(cmd, check=True, capture_output=True, timeout=300)
-        print(f"hf_tts: 旁白轨 {voice_track}（{len(clips)} 段定位拼接）"
+        print(f"tts: 旁白轨 {voice_track}（{len(clips)} 段定位拼接）"
               f" + 字幕文本 {script_txt}")
 
-    print(f"hf_tts: {provider} — 生成 {generated}，幂等复用 {skipped}，"
+    print(f"tts: {provider} — 生成 {generated}，幂等复用 {skipped}，"
           f"保留既有 {kept}；旁白目录 {out_dir} → {out_spec}")
 
 

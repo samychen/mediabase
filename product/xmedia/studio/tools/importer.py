@@ -13,8 +13,8 @@
 # TTS → compose → validate → Studio → bake 链路，来源锚点照常可验。
 #
 # 用法：
-#   hf_import.py ~/Downloads -o my_video.json --asr --endcard
-#   hf_import.py ~/Downloads -o my_video.json --captions clip.srt --format 9:16
+#   importer.py ~/Downloads -o my_video.json --asr --endcard
+#   importer.py ~/Downloads -o my_video.json --captions clip.srt --format 9:16
 
 import argparse
 import json
@@ -105,15 +105,15 @@ def rel_to(path, spec_dir):
 
 
 def load_caption_file(path):
-    """读 hf_asr 产出的 captions.json / SRT / VTT → 全局字幕段。"""
-    import hf_asr
+    """读 asr 产出的 captions.json / SRT / VTT → 全局字幕段。"""
+    import asr
     ext = os.path.splitext(path)[1].lower()
     if ext == ".json":
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         raw = data.get("segments", []) if isinstance(data, dict) else data
-        return hf_asr.normalize_segments(raw), "captions.json"
-    return hf_asr.transcribe_srt(path), "srt"
+        return asr.normalize_segments(raw), "captions.json"
+    return asr.transcribe_srt(path), "srt"
 
 
 def build_spec(src_dir, spec_dir=None, fmt="16:9", fps=30, asr=False,
@@ -147,8 +147,8 @@ def build_spec(src_dir, spec_dir=None, fmt="16:9", fps=30, asr=False,
         scenes.append(scene)
         if asr:
             try:
-                import hf_asr
-                res = hf_asr.transcribe_with_fallback(path, provider=provider)
+                import asr
+                res = asr.transcribe_with_fallback(path, provider=provider)
                 for seg in res["segments"]:
                     global_caps.append({
                         "start": round(cursor + seg["start"], 3),
@@ -196,9 +196,9 @@ def build_spec(src_dir, spec_dir=None, fmt="16:9", fps=30, asr=False,
         "scenes": scenes,
     }
     if global_caps:
-        import hf_asr
+        import asr
         spec["captions"] = {"enabled": True,
-                            "segments": hf_asr.normalize_segments(
+                            "segments": asr.normalize_segments(
                                 global_caps, cursor + 3.0)}
     if audios:
         spec["audio"] = {"src": rel_to(audios[0], spec_dir),
@@ -234,18 +234,18 @@ def main():
                                  args.brand, args.tagline, args.bg, args.sfx,
                                  args.provider)
     except (ImportError_, OSError, ValueError) as e:
-        print(f"hf_import: {e}", file=sys.stderr)
+        print(f"importer: {e}", file=sys.stderr)
         sys.exit(2)
     payload = json.dumps(spec, ensure_ascii=False, indent=2)
     if out:
         os.makedirs(spec_dir, exist_ok=True)
         with open(out, "w", encoding="utf-8") as f:
             f.write(payload + "\n")
-        print(f"hf_import: spec → {out}")
+        print(f"importer: spec → {out}")
     else:
         print(payload)
     for n in notes:
-        print(f"hf_import: {n}", file=sys.stderr)
+        print(f"importer: {n}", file=sys.stderr)
 
 
 if __name__ == "__main__":
