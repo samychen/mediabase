@@ -24,7 +24,7 @@
     },
     "publish.start": {
       "framing": "ok",
-      "request": ["jobId", "input", "output", "format", "vcodec", "acodec", "realtime"],
+      "request": ["jobId", "input", "output", "format", "vcodec", "acodec", "realtime", "optionsJson"],
       "response": ["statusJson"]
     },
     "publish.stop": {

@@ -22,17 +22,38 @@ logFile: /var/log/mediamtx/mediamtx.log
 
 # The v3 API is enabled ONLY so verify.mjs can assert that a publisher really
 # arrived (path.ready). It is not used by the product's control plane.
+#
+# Bind 0.0.0.0, not 127.0.0.1: docker/OrbStack port mappings forward to the
+# container's eth0, so a loopback-bound API is unreachable from the host
+# (the proxy accepts TCP then answers 502). The Host still talks to it via
+# 127.0.0.1, which reaches the same listener.
 api: true
-apiAddress: 127.0.0.1:9997
+apiAddress: :9997
 
 metrics: false
 
+# MediaMTX v1.22 gates the v3 API behind the auth subsystem: the default
+# `any` user has publish/read/playback but NOT `api`, so /v3/* answers 401
+# ("authentication error") and the console reports "流服务未运行". Grant `api`
+# to the unauthenticated `any` user — this is a LOCAL test peer, so open API
+# access matches the "no auth, no external exposure" intent stated at the top.
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: api
+      - action: publish
+      - action: read
+      - action: playback
+
 # Playback server (v3 playback API + fMP4 segment reader) backs the 录像回放
-# and 同步回放 panels. Its HTTP listener is separate from the v3 API; :9996 is
-# MediaMTX's default and stays loopback-only here. Without this, recordings.list
-# is empty and the UI has entry points but nothing to play.
+# and 同步回放 panels. Its HTTP listener is separate from the v3 API. Same
+# 0.0.0.0 rationale as apiAddress above. Without this, recordings.list is
+# empty and the UI has entry points but nothing to play.
 playback: true
-playbackAddress: 127.0.0.1:9996
+playbackAddress: :9996
 
 pprof: false
 
@@ -69,9 +90,15 @@ pathDefaults:
 # An absent `paths` map allows NOTHING; `all_others` is the documented
 # catch-all, so any `xmedia.publish.start { path }` works without editing this
 # file. Never add per-path `source:` entries here — publishers push to us.
+#
+# Auth hooks are OPT-IN and commented by default: MediaMTX calls them on every
+# publish/read and FAILS CLOSED when they are unreachable, so enabling them
+# without a live Host would block every stream. The Host exposes
+# /api/rtmp-auth, /api/hls-auth and /api/webrtc-auth. Point the URLs at a host
+# the MediaMTX process can actually reach: `127.0.0.1:3088` for a local
+# (non-container) run, `host:3088` when MediaMTX runs in docker-compose.
 paths:
   all_others:
-    # Auth hooks (enable in prod by pointing to Host /api/rtmp-auth)
-    # rtmpAuth: http://host:3088/api/rtmp-auth
-    # hlsAuth: http://host:3088/api/hls-auth
-    # webrtcAuth: http://host:3088/api/webrtc-auth
+    # rtmpAuth: http://127.0.0.1:3088/api/rtmp-auth
+    # hlsAuth: http://127.0.0.1:3088/api/hls-auth
+    # webrtcAuth: http://127.0.0.1:3088/api/webrtc-auth

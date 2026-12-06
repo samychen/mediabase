@@ -87,6 +87,7 @@ enum class PublishStartReq : int {
   kVcodec = 4,
   kAcodec = 5,
   kRealtime = 6,
+  kOptionsJson = 7,
 };
 
 enum class PublishStartRes : int {

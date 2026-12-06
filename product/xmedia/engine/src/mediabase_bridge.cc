@@ -190,6 +190,7 @@ struct PublishSnapshot {
   std::string input;
   std::string output;
   std::string format;
+  std::string options;  // raw optionsJson echo ("" when the host sent none)
   std::string error;
   int64_t started_ms = 0;
   int64_t finished_ms = 0;
@@ -355,6 +356,7 @@ std::string StatusJson(const PublishSnapshot& snap, bool sandboxed,
      << ",\"input\":\"" << JsonEscape(snap.input) << "\""
      << ",\"output\":\"" << JsonEscape(snap.output) << "\""
      << ",\"format\":\"" << JsonEscape(snap.format) << "\""
+     << ",\"options\":\"" << JsonEscape(snap.options) << "\""
      << ",\"error\":\"" << JsonEscape(snap.error) << "\""
      << ",\"elapsedMs\":" << (snap.started_ms > 0 ? now - snap.started_ms - paused_ms : 0)
      << ",\"sandboxed\":" << (sandboxed ? "true" : "false")
@@ -447,10 +449,13 @@ class Bridge {
     const std::string vcodec = Col(parts, xmedia_protocol::PublishStartReq::kVcodec, "copy");
     const std::string acodec = Col(parts, xmedia_protocol::PublishStartReq::kAcodec, "copy");
     const bool realtime = Col(parts, xmedia_protocol::PublishStartReq::kRealtime, "1") != "0";
+    // 8th column: cloud-vendor options object (same additive pattern as
+    // bake.start). Absent/empty = all defaults.
+    const std::string options_json = Col(parts, xmedia_protocol::PublishStartReq::kOptionsJson, "{}");
 
     if (jobId.empty() || input.empty() || output.empty()) {
       return Err("INVALID_PARAMS",
-                 "publish.start requires <jobId> <input> <output> [format] [vcodec] [acodec] [realtime]");
+                 "publish.start requires <jobId> <input> <output> [format] [vcodec] [acodec] [realtime] [optionsJson]");
     }
     if (IsNetworkUrl(output) && format.empty()) {
       return Err("INVALID_PARAMS", "a network output needs an explicit format (flv for rtmp)");
@@ -473,6 +478,7 @@ class Bridge {
       job->snap.input = input;
       job->snap.output = output;
       job->snap.format = format;
+      job->snap.options = options_json;
       job->snap.started_ms = NowMs();
       jobs_.emplace(jobId, std::move(job));
     }
@@ -507,6 +513,48 @@ class Bridge {
         params.video_codec.options.emplace_back("profile", "baseline");
         params.video_codec.options.emplace_back("bf", "0");
       }
+    }
+    // Cloud-vendor knobs from the optionsJson column. Fields the SDK transcode
+    // path can honour are applied; auth/record are MediaMTX-side, retry lives
+    // in the host, and filter_complex drives a real avfilter graph in the SDK.
+    // Anything unknown is accepted and ignored so a newer host keeps working
+    // against this engine. NOTE: options flow into a std::map downstream, so
+    // for a duplicated key the FIRST emplace wins — the pinned network
+    // defaults above therefore outrank an explicit option, by design for
+    // "profile" (WHEP compat) but also for nothing else today.
+    const int opt_width = static_cast<int>(JsonNumberField(options_json, "width", 0));
+    const int opt_height = static_cast<int>(JsonNumberField(options_json, "height", 0));
+    if (opt_width > 0) params.video_codec.width = opt_width;
+    if (opt_height > 0) params.video_codec.height = opt_height;
+    const int opt_fps = static_cast<int>(JsonNumberField(options_json, "fps", 0));
+    if (opt_fps > 0) {
+      params.video_codec.fps_num = opt_fps;
+      params.video_codec.fps_den = 1;
+    }
+    const int opt_gop = static_cast<int>(JsonNumberField(options_json, "gop", 0));
+    if (opt_gop > 0) params.video_codec.gop = opt_gop;
+    const std::string opt_preset = JsonStringField(options_json, "ffmpegPreset");
+    if (!opt_preset.empty()) params.video_codec.preset = opt_preset;
+    const std::string opt_profile = JsonStringField(options_json, "profile");
+    if (!opt_profile.empty()) {
+      // Live RTMP output pins baseline above (WHEP compat). An explicit
+      // profile can only apply to offline (file) jobs; honouring it live
+      // would reintroduce the "connected but black" WHEP failure.
+      if (!IsNetworkUrl(output) || opt_profile == "baseline") {
+        params.video_codec.options.emplace_back("profile", opt_profile);
+      }
+    }
+    const std::string opt_tune = JsonStringField(options_json, "ffmpegTune");
+    if (!opt_tune.empty()) params.video_codec.options.emplace_back("tune", opt_tune);
+    // filter_complex: an FFmpeg filtergraph applied between decode and encode.
+    // A multi-input graph ("[0:v][1:v]overlay=...") takes its still-image
+    // inputs from |watermarkImage| (a local path the host resolved from any
+    // URL before sending — the engine has no network fetch).
+    const std::string opt_filter = JsonStringField(options_json, "filterComplex");
+    if (!opt_filter.empty()) {
+      params.filter_complex = opt_filter;
+      const std::string opt_wm = JsonStringField(options_json, "watermarkImage");
+      if (!opt_wm.empty()) params.filter_inputs.push_back(opt_wm);
     }
     // A cancelled FILE job should still leave a playable container; a live
     // endpoint has no trailer to write.
