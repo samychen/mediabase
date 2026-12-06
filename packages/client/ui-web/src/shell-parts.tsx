@@ -1,8 +1,8 @@
 // @mediabase/ui-web / shell-parts.tsx — the shell MECHANICS, separated from
 // any one shell's LOOK.
 //
-// A product may ship its own shell (openvideo's home screen + editor grid
-// does) while keeping the same panel mechanics: the reactive area reads, the
+// A product may ship its own shell (such as a custom home screen + editor grid
+// layout) while keeping the same panel mechanics: the reactive area reads, the
 // boundary around a broken panel, and the panel renderer. Those live here,
 // parameterized by the shell's own classes and keys, so the shells cannot
 // drift apart again — a fix to the snapshot discipline or the catch

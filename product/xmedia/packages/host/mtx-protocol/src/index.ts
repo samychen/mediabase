@@ -47,7 +47,7 @@ export interface Endpoints {
 }
 
 // nullable: `.required()` in this dialect means non-null, so a null-able
-// field stays unrequired (same recipe as the openvideo host schemas).
+// field stays unrequired (consistent with host schemas).
 const nullS = z.const(null)
 
 export const EndpointsS = z.object({

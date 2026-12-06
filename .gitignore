@@ -29,7 +29,6 @@ product/xmedia/auto.key
 product/xmedia/recordings/
 # runtime state a running host creates (confined plugins get a data dir here)
 .mediabase/
-.openvideo/
 .xmedia/
 .vhl/
 .vscode/

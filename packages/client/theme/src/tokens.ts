@@ -39,7 +39,7 @@ export interface ThemeTokens {
   warn: string
   /** Success / saved. */
   ok: string
-  /** Solid (primary) button surface — upstream-OpenVideo-style skins keep
+  /** Solid (primary) button surface — studio-style skins keep
     * this "ink" while the accent stays an identity color. */
   primary: string
   /** Text drawn ON the primary surface. */
@@ -106,7 +106,7 @@ export const THEMES: Record<ThemeId, ThemeTokens> = {
     colorScheme: 'dark',
   },
   // Warm-neutral dark with a rose identity accent and INK primary buttons —
-  // palette derived from clawnify/OpenVideo src/client/styles.css (MIT):
+  // studio dark palette (MIT):
   // surfaces on hue 85 ("never blue-gray"), accent for identity/focus only,
   // "the one solid button per screen is ink, not the accent". Inter leads the
   // font stack when the user has it; no font files are shipped or fetched.

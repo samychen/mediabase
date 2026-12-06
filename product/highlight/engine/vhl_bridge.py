@@ -915,7 +915,7 @@ def attach_provenance(report_path: str, config: HighlightConfig) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# EDL export (the interop seam with an editor such as OpenVideo)
+# EDL export (the interop seam with NLE / Studio editors)
 # --------------------------------------------------------------------------- #
 
 def _timecode(seconds: float, fps: float) -> str:

@@ -39,23 +39,7 @@ pnpm run verify:base   # 对已启动的 host 做中性冒烟
 - **照着做一遍**：`docs/WALKTHROUGH.zh.md` —— 在基座旁边新建一个计算器，计算部分有 JS / Python / C++ 三种可换后端（参考实现 12 个文件，零改动基座）
 - **第一次接触本仓**：`docs/LEARNING-PATH.zh.md` —— 分阶段学习路径：每阶段给出读什么、做什么、怎么算过关
 - **把工具暴露给外部 agent**：`docs/MCP.zh.md` —— MCP Streamable HTTP 端点（`POST /mcp`）、stdio 桥、Claude/Cursor 接入
-- **仓内产品层实例**：`product/openvideo/`（视频剪辑）、`product/xmedia/`（C++20 转码/推流服务，已并入 MediaMTX 流服务管理）、`product/highlight/`（视频高光引擎）—— 产品叠在基座上（各自的 `@scope` + 产品 bundle + 独立身份），基座零改动；见各自 `README.zh.md`
-
-## 仓库内产品层：OpenVideo
-
-`product/openvideo/` 是在本基座上落地的第一个产品（agent 友好的视频剪辑器，移植自
-clawnify/OpenVideo，MIT）：`@openvideo/*` scope、自己的 bundle 层与身份（`OPENVIDEO_` /
-`~/.openvideo` / 端口 3090），基座包保持中立、零改动。它是 `docs/HANDOFF.zh.md`
-采纳清单的**仓内实例**——消费仓可以照着它的形状叠自己的产品层。
-
-```sh
-pnpm run build:openvideo   # 名册 + 页面
-pnpm run dev:openvideo     # http://127.0.0.1:3090
-pnpm run test:openvideo    # 产品测试套件
-pnpm run verify:openvideo  # 端到端冒烟
-```
-
-详见 `product/openvideo/README.zh.md`（设计、边界与规范落点）与 `product/openvideo/AGENT.md`（agent 指南）。
+- **仓内产品层实例**：`product/xmedia/`（C++20 转码/推流服务，已并入 MediaMTX 流服务管理与 HF Studio 创作工作台）、`product/highlight/`（视频高光引擎）—— 产品叠在基座上（各自的 `@scope` + 产品 bundle + 独立身份），基座零改动；见各自 `README.zh.md`
 
 ## 仓库内产品层：xmedia
 
@@ -108,12 +92,7 @@ pnpm run verify:compose  # 组合门禁
 pnpm test                # MEDIABASE_NO_BROWSER=1 可跳过浏览器
 pnpm run package         # Electron（无引擎资源）
 
-# 产品层（product/openvideo）
-pnpm run dev:openvideo       # 产品宿主 + 页面（:3090）
-pnpm run test:openvideo      # 产品测试套件
-pnpm run verify:openvideo    # 产品端到端冒烟
-
-# 第二个产品（product/xmedia，原生 C++ 后端 + MediaMTX 流服务）
+# 产品层（product/xmedia，原生 C++ 后端 + MediaMTX 流服务 + HF Studio）
 pnpm run host:xmedia         # 转码服务宿主 + 页面（:3092）
 pnpm run verify:xmedia       # 端到端冒烟（fake engine）
 

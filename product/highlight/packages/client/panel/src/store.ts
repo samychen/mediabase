@@ -203,7 +203,7 @@ export function createHighlightStore(ctx: Context): HighlightStore {
    * ITS OWN context (`inject: ['ui','i18n']`), so a component that reads
    * `ctx.net` throws "cannot get property net without inject" and the whole panel
    * falls out to the error boundary. The store closes over the PLUGIN's context,
-   * which does inject `net` — the same division openvideo uses.
+   * which does inject `net`.
    */
   const absolute = (path: string): string => {
     if (path === '') return ''

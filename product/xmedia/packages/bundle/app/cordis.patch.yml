@@ -107,7 +107,7 @@
 
 # A patch replaces the WHOLE config of the row it targets, so this override
 # restates every field the base `server` row carried — only the default port
-# differs (:3088 base / :3090 openvideo / :3092 xmedia),
+# differs (:3088 base / :3092 xmedia),
 # still overridable by the environment's own PORT.
 - id: server
   config:

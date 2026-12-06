@@ -1,7 +1,7 @@
 // product/xmedia / scripts / sync-studio.mjs — vendor the HF Studio slice
 // from the xmedia-kit checkout into studio/ (server + UI + assets).
 //
-// WHY vendored (highlight's engine-copy precedent, not openvideo's
+// WHY vendored (highlight's engine-copy precedent, rather than
 // consume-in-place): the Studio is a coherent Python program whose modules
 // resolve siblings from their own directory and assets from the repo root —
 // a synced mini-tree runs standalone, which is what a PRODUCT artifact must

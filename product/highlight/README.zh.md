@@ -434,8 +434,8 @@ pnpm run verify:highlight:ui          # 真 Chrome（CDP）+ 真引擎，截图�
 
 ## 十、设计决策与边界
 
-1. **新开产品层，不并进 openvideo。** openvideo 是上游镜像 + 另一套运行时；两者的
-   领域模型与生命周期都不同。四个产品共用同一套组合机制，互不引用。
+1. **独立产品层，互不耦合。** 不同产品层各有独立运行时；彼此的
+   领域模型与生命周期都不同。各产品共用同一套组合机制，互不引用。
 2. **Python 侧车而不是 in-process。** 评分栈是 Python 生态（OpenCV / onnxruntime /
    faster-whisper）；模型崩溃不能带走宿主；引擎可以独立重启；GPL 构建的 FFmpeg 只以
    CLI 调用，不进链接期。

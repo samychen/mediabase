@@ -1415,7 +1415,7 @@ export function apply(ctx: Context, rawConfig: HighlightEngineConfig): void {
   }))
   disposers.push(ctx.api.register({
     name: 'highlight.export.edl',
-    description: '把任务的片段导出为 CMX3600 EDL(剪辑系统/OpenVideo 可消费)',
+    description: '把任务的片段导出为 CMX3600 EDL(剪辑系统/Studio 可消费)',
     mutates: true,
     params: ExportEdlS,
     handler: (p) => exportEdl(p.jobId, p.path),

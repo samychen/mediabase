@@ -83,30 +83,6 @@ jobs:
           wait "$host" || true
           cat /tmp/host.log
 
-  product-openvideo:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup
-
-      # The in-repo product layer (product/openvideo) has its own planes, suite
-      # and smoke — the base gates do not cover it, and it must not rot.
-      - name: Typecheck
-        run: pnpm run typecheck:openvideo
-
-      - name: Composition gate
-        run: pnpm run verify:openvideo:compose
-
-      - name: Test
-        run: pnpm run test:openvideo
-
-      - name: Build + smoke
-        run: |
-          set -euo pipefail
-          pnpm run build:openvideo
-          pnpm run verify:openvideo
-
   product-highlight:
     runs-on: ubuntu-latest
     timeout-minutes: 20

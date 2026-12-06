@@ -6,9 +6,8 @@
 `docs/LEARNING-PATH.zh.md`（分阶段学习路径；已会 TS/React）、
 `docs/LEARNING-PATH.cpp.zh.md`（C++ 为主、弱前端的平行轨）。
 
-**仓内实例**：`product/openvideo/` 是按本清单落地的产品层（agent 友好的视频剪辑器，
-移植自 clawnify/OpenVideo，MIT）：产品 scope、身份、bundle 层、自己的名册生成器、
-测试与冒烟一应俱全，基座零改动——采纳前可对照它的形状。
+**仓内实例**：`product/xmedia/` 与 `product/highlight/` 是按本清单落地的产品层：
+产品 scope、身份、bundle 层、测试与冒烟一应俱全，基座零改动——采纳前可对照它们的形状。
 
 ---
 
