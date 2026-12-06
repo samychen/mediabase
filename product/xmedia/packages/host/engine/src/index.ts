@@ -668,20 +668,23 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
         })
         // Poll the retry job to a terminal state.
         let final = result
+        let settled = false
         const deadline = Date.now() + 10 * 60 * 1000
-        while (Date.now() < deadline && !disposed) {
+        while (Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 1000))
+          if (disposed) return
           try {
             const s = await publishStatus({ jobId: result.jobId })
             if (s.done && !s.running) {
               final = s
+              settled = true
               break
             }
           } catch {
             // transient status error: keep polling until the deadline
           }
         }
-        if (final.done && final.ok) {
+        if (settled && final.done && final.ok) {
           log.info('重试发布成功', { jobId: result.jobId, originalJobId, attempt })
           if (cfg.alertWebhook) {
             await sendAlert(cfg.alertWebhook, {
@@ -694,7 +697,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
           }
           return
         }
-        error = final.error || error
+        error = settled ? (final.error || error) : 'retry job status polling timed out'
       } catch (e) {
         error = String(e)
         log.error('重试发布失败', { jobId: originalJobId, error })

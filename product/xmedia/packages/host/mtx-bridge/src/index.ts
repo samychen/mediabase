@@ -803,16 +803,16 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
       let segments = 0
       let deleted = 0
       let failed = 0
-      for (const name of names) {
+      for (const pathName of names) {
         interface Rec { segments?: Array<{ start?: unknown }> }
-        const rec = await mtx<Rec>('GET', `/v3/recordings/get/${encodeURIComponent(name)}`)
+        const rec = await mtx<Rec>('GET', `/v3/recordings/get/${encodeURIComponent(pathName)}`)
         const starts = (rec.segments ?? [])
           .map((seg) => seg?.start)
           .filter((s): s is string => typeof s === 'string' && s.length > 0)
         segments += starts.length
         for (const start of starts) {
           try {
-            const query = new URLSearchParams({ path: name, start })
+            const query = new URLSearchParams({ path: pathName, start })
             await mtx('DELETE', `/v3/recordings/segments/delete?${query.toString()}`)
             deleted += 1
           } catch {

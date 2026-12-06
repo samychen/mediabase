@@ -104,7 +104,7 @@ export function apply(ctx: Context, rawConfig: ThemeConfig): void {
 
   function activate(id: ThemeId): void {
     current = id
-    const apply = (): void => {
+    const applyAttr = (): void => {
       if (typeof document !== 'undefined') document.documentElement.setAttribute('data-theme', id)
     }
     // Crossfade the flip where the browser can (View Transitions): the capture
@@ -113,8 +113,8 @@ export function apply(ctx: Context, rawConfig: ThemeConfig): void {
     const transition = typeof document !== 'undefined'
       ? (document as unknown as { startViewTransition?: (update: () => void) => void }).startViewTransition
       : undefined
-    if (transition !== undefined) transition(apply)
-    else apply()
+    if (transition !== undefined) transition(applyAttr)
+    else applyAttr()
     try {
       localStorage.setItem(THEME_KEY, id)
     } catch {
