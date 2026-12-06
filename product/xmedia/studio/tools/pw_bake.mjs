@@ -77,20 +77,39 @@ async function main() {
       if (document.fonts && document.fonts.ready) await document.fonts.ready;
     });
     // 网页场景（iframe）：load 事件后 iframe 内容仍是异步加载的，必须等每个
-    // iframe 就绪再截帧，否则导出的网页场景是空白。同源可直接读 readyState，
-    // 跨域（外部网址）读不到就等 load 事件 + 超时兜底。
+    // iframe 就绪再截帧，否则导出的网页场景是空白。强制取消 loading="lazy"，
+    // 且排除初始 about:blank 文档被误判为 readyState==="complete"。
     await page.evaluate(async () => {
       const frames = Array.from(document.querySelectorAll("iframe"));
       await Promise.all(frames.map((f) => new Promise((resolve) => {
         let done = false;
         const finish = () => { if (!done) { done = true; resolve(); } };
+        const src = (f.getAttribute("src") || "").trim();
+        if (!src) return finish();
+        const wasLazy = f.getAttribute("loading") === "lazy" || f.loading === "lazy";
+        f.loading = "eager";
+        f.removeAttribute("loading");
+        let alreadyLoaded = false;
         try {
-          if (f.contentDocument &&
-              f.contentDocument.readyState === "complete") return finish();
-        } catch (e) { /* 跨域 */ }
+          const doc = f.contentDocument;
+          if (doc && doc.readyState === "complete" &&
+              doc.URL && doc.URL !== "about:blank") {
+            alreadyLoaded = true;
+          }
+        } catch (e) {
+          // 跨域 iframe 无法读 contentDocument：非 lazy 时主文档 load 已等待它完成
+          if (!wasLazy) alreadyLoaded = true;
+        }
+        if (alreadyLoaded) return finish();
         f.addEventListener("load", finish, { once: true });
-        setTimeout(finish, 4000);
+        f.addEventListener("error", finish, { once: true });
+        if (wasLazy) {
+          f.setAttribute("src", src);
+        }
+        setTimeout(finish, 8000);
       })));
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
 
     const meta = await page.evaluate(({ targetW, targetH }) => {

@@ -1142,6 +1142,27 @@ class StudioServer:
         self._redo_label = ""
         if self.current_spec:
             self._register_spec_paths(self.current_spec)
+            if self._needs_recompose():
+                try:
+                    self._compose()
+                except Exception:
+                    pass
+
+    def _needs_recompose(self):
+        if not (self.contract_path and self.spec_path and self.current_spec):
+            return False
+        if not os.path.isfile(self.contract_path):
+            return True
+        try:
+            html_mtime = os.path.getmtime(self.contract_path)
+            compose_path = os.path.join(TOOLS_DIR, "compose.py")
+            if os.path.isfile(compose_path) and os.path.getmtime(compose_path) > html_mtime:
+                return True
+            if os.path.isfile(self.spec_path) and os.path.getmtime(self.spec_path) > html_mtime:
+                return True
+        except OSError:
+            return False
+        return False
 
     def preview_mix(self):
         """按当前契约页内容缓存单条预览混音；重组后自动失效重算。"""
@@ -1619,8 +1640,11 @@ class StudioServer:
             bake = xmedia.bake_bin()
             # 网页场景（iframe）CEF 烘焙不会等 iframe 加载、也拦 file:// 子目录
             # 资源，导出会是空白；含 iframe 时强制走 Playwright（已等待加载）。
-            has_iframe = any("<iframe" in (sc.get("html") or "")
-                             for sc in (spec.get("scenes") or []))
+            has_iframe = (
+                any(bool(re.search(r"<\s*iframe\b", str(sc.get("html") or ""), re.I))
+                    for sc in (spec.get("scenes") or []) if isinstance(sc, dict))
+                or bool(re.search(r"<\s*iframe\b", self.current_html or "", re.I))
+            )
             if bake and not has_iframe:
                 cmd = [
                     bake,
@@ -2562,6 +2586,11 @@ class StudioServer:
                 self.current_html = f.read()
             self.current_spec = self._load_spec()
             self._register_spec_paths(self.current_spec)
+            if self._needs_recompose():
+                try:
+                    self._compose()
+                except Exception:
+                    pass
             self._mix_key = None
 
     def _project_create(self, body):
@@ -2794,7 +2823,7 @@ class StudioServer:
             dur = 6.0
         dur = max(0.5, dur)
         iframe = ('<iframe src="%s" style="width:100%%;height:100%%;border:0;'
-                  'display:block;background:#000" loading="lazy"></iframe>'
+                  'display:block;background:#000"></iframe>'
                   % _html.escape(src, quote=True))
         spec = copy.deepcopy(self.current_spec)
         scenes = spec.setdefault("scenes", [])

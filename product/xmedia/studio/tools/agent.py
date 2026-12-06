@@ -132,7 +132,7 @@ def validate_spec(spec, spec_dir=""):
                               not isinstance(sc[key], (int, float)) or
                               not math.isfinite(sc[key])):
                 raise AgentRejected(f"scenes[{i}].{key} 必须是有限数字")
-        if typ == "html" and "element_offsets" in sc:
+        if typ != "lottie" and "element_offsets" in sc:
             import compose
             try:
                 compose._element_offsets(sc, i)

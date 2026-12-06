@@ -107,7 +107,7 @@ class _DragRootMarker(HTMLParser):
         self.matches = 0
         self.parts = []
 
-    def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag, attrs, self_closing=False):
         values = dict(attrs)
         classes = set((values.get("class") or "").split())
         matched = (not classes.intersection(self.exclude_classes) and
@@ -136,10 +136,10 @@ class _DragRootMarker(HTMLParser):
             attrs = [(k, v) for k, v in attrs if k != "style"]
             attrs.append(("style", style))
         self.parts.append(self.get_starttag_text() if not matched else
-                          self._starttag(tag, attrs))
+                          self._starttag(tag, attrs, self_closing=self_closing))
 
     def handle_startendtag(self, tag, attrs):
-        self.handle_starttag(tag, attrs)
+        self.handle_starttag(tag, attrs, self_closing=True)
 
     def handle_endtag(self, tag):
         self.parts.append(f"</{tag}>")
@@ -163,10 +163,10 @@ class _DragRootMarker(HTMLParser):
         self.parts.append(f"<?{data}>")
 
     @staticmethod
-    def _starttag(tag, attrs):
+    def _starttag(tag, attrs, self_closing=False):
         rendered = "".join(f' {k}="{esc(str(v)) if v is not None else ""}"'
                            for k, v in attrs)
-        return f"<{tag}{rendered}>"
+        return f"<{tag}{rendered}/>" if self_closing else f"<{tag}{rendered}>"
 
     @staticmethod
     def _matches(tag, attrs, classes, selector):
@@ -241,7 +241,8 @@ def _mark_html_drag_roots(inner, offsets, idx, offset_map):
         return marked, count
     return _mark_drag_roots(
         inner, ".content,.stage,.head,.cards,.pipeline,.stats,.header,"
-               ".footer,.foot,.caption,.terminal",
+               ".footer,.foot,.caption,.terminal,.card,.item,.stat,.pill,"
+               ".badge,.btn,h1,h2,h3,p",
         offsets, f"html-{idx}", offset_map, excluded)
 
 
@@ -616,11 +617,12 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
     typ = scene.get("type", "text")
     dur = _fit_scene_duration(scene, 3.0) if duration is None else duration
     offsets = _drag_offsets(scene, idx) if typ != "lottie" else {"offset_x": 0, "offset_y": 0}
-    element_offsets = _element_offsets(scene, idx) if typ == "html" else {}
+    element_offsets = _element_offsets(scene, idx) if typ != "lottie" else {}
     if registry and typ in registry:
         inner, css = render_custom_template(registry[typ], scene, idx)
         inner, drag_count = _mark_drag_roots(
-            inner, registry[typ].get("drag_selector"), offsets)
+            inner, registry[typ].get("drag_selector"), offsets,
+            f"el-{idx}", element_offsets)
         drag_attrs = (f' data-mc-draggable="true"' if drag_count else "")
         if css and css_out is not None:
             css_out.append(css)
@@ -746,8 +748,9 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
         if typ == "html":
             raw_html = _sanitize_scene_html(scene.get("html") or "")
             raw_css = scene.get("css") or ""
+            html_bg = "transparent" if scene.get("video") else bg
             base_css = (
-                f"#scene-{idx} {{ background: {bg}; color: {color}; }}\n"
+                f"#scene-{idx} {{ background: {html_bg}; color: {color}; }}\n"
                 f"#scene-{idx} .scene-html-root {{ width: 100%; height: 100%; position: relative; z-index: 2; overflow: hidden; box-sizing: border-box; }}"
             )
             scoped_css = _scope_scene_css(raw_css, f"scene-{idx}") if raw_css else ""
@@ -765,12 +768,16 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
                 inner, offsets, idx, element_offsets)
         else:
             drag_selector = {
-                "title": ".scene-stack", "text": ".scene-stack",
-                "quote": ".scene-stack", "list": ".scene-stack",
-                "stats": ".scene-stack", "comparison": ".scene-stack",
+                "title": ".scene-kicker,.scene-title,.scene-subtitle",
+                "text": ".scene-kicker,.scene-body,.scene-item",
+                "quote": ".scene-kicker,.scene-quote,.scene-quote-author",
+                "list": ".scene-kicker,.scene-heading,.scene-list-item",
+                "stats": ".scene-kicker,.scene-stat-value,.scene-stat-desc",
+                "comparison": ".scene-kicker,.scene-heading,.comp-col",
                 "outro": ".scene-inv",
             }.get(typ, "")
-            inner, drag_count = _mark_drag_roots(inner, drag_selector, offsets)
+            inner, drag_count = _mark_drag_roots(
+                inner, drag_selector, offsets, f"el-{idx}", element_offsets)
         if drag_count:
             drag_attrs = ' data-mc-draggable="true"'
 
@@ -817,8 +824,7 @@ def gen_scene_html(scene, start_sec, idx, caption=None, registry=None,
         image_tag = (f'  <img class="scene-image scene-image-{imode}"'
                      f' src="{isrc}" alt="">\n')
 
-    scene_style = (f' style="--lottie-bg:{bg}"' if typ == "lottie" else
-                   f' style="--mc-drag-x:{offsets["offset_x"]:g}px;--mc-drag-y:{offsets["offset_y"]:g}px"')
+    scene_style = f' style="--lottie-bg:{bg}"' if typ == "lottie" else ""
     html = f'''  <div id="{scene_id}" class="clip scene scene-{typ}"{scene_style}
        data-start="{start_sec}" data-duration="{dur}" data-track-index="{idx}"
        data-bg="{bg}"{drag_attrs}>
