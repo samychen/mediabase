@@ -18,6 +18,7 @@
 
 import { startWhep, nativeHlsSupported } from '../whep.js'
 import { MsePlayer } from './lib/mse.js'
+import { chainOffsetMs } from './lib/chain.js'
 import {
   chainSeconds,
   firstFreeSlot,
@@ -193,7 +194,7 @@ export default {
       if (badgeEls[i] !== null) badgeEls[i].style.display = 'none'
     }
 
-    /** Stream one chain window into a cell (new MsePlayer each window). */
+    /** Stream one window (wall mode) or a gapless chain (chain mode) into a cell. */
     const attachCell = (i, slot, entryIndex) => {
       const entry = slot.entries[entryIndex]
       const video = videos[i]
@@ -211,7 +212,12 @@ export default {
       const guard = () => { if (!playing) video.pause() }
       video.addEventListener('playing', guard)
       guards[i] = () => video.removeEventListener('playing', guard)
-      void player.play(entry.url)
+      if (align === 'chain') {
+        const urls = slot.entries.slice(entryIndex).map((e) => e.url).filter((u) => u !== '')
+        void player.playChain(urls)
+      } else {
+        void player.play(entry.url)
+      }
     }
 
     /**
@@ -321,7 +327,13 @@ export default {
         if (posEl !== null && slot.entries.length > 1) {
           posEl.textContent = `${pos.entryIndex + 1}/${slot.entries.length}`
         }
-        if (attached[i] !== pos.entryIndex) attachCell(i, slot, pos.entryIndex)
+        if (align === 'chain') {
+          if (attached[i] < 0 || pos.entryIndex < attached[i]) {
+            attachCell(i, slot, pos.entryIndex)
+          }
+        } else if (attached[i] !== pos.entryIndex) {
+          attachCell(i, slot, pos.entryIndex)
+        }
         if (pos.rel === null) {
           // A recording gap (wall mode) or the chain's tail (chain mode):
           // hold, paused, and show the reason instead of a silent black tile.
@@ -332,13 +344,16 @@ export default {
           continue
         }
         notes[i] = ''
+        const targetRel = align === 'chain'
+          ? Math.max(0, (globalMs - chainOffsetMs(slot.entries, attached[i])) / 1000)
+          : pos.rel
         if (video.buffered.length > 0) {
-          const drift = pos.rel - video.currentTime
+          const drift = targetRel - video.currentTime
           const absDrift = Math.abs(drift)
           if (absDrift > HARD_SEEK_S || !run) {
             if (absDrift > SYNC_DEADBAND_S) {
               const bufStart = video.buffered.start(0)
-              video.currentTime = pos.rel < bufStart ? bufStart : pos.rel
+              video.currentTime = targetRel < bufStart ? bufStart : targetRel
             }
             if (video.playbackRate !== 1) video.playbackRate = 1
           } else if (absDrift > SYNC_DEADBAND_S) {
@@ -474,13 +489,24 @@ export default {
     // ---- 主时钟（rAF 在声明态之外；每 tick 只做 DOM 直写） ------------------------
     let raf = 0
     let last = performance.now()
+    const anyCellBuffering = () => {
+      for (let i = 0; i < layout; i++) {
+        const slot = slots[i]
+        const video = videos[i]
+        if (slot !== null && slot.live !== true && video !== null && attached[i] >= 0 && notes[i] === '') {
+          if (video.readyState < 2 && !video.ended) return true
+        }
+      }
+      return false
+    }
     const loop = (now) => {
       raf = requestAnimationFrame(loop)
       const dt = now - last
       last = now
       const r = range()
       if (r === null) { stopClock(); return }
-      let next = timeMs + dt
+      const advance = anyCellBuffering() ? 0 : dt
+      let next = timeMs + advance
       if (r.liveOnly !== true && next >= r.endMs) {
         next = r.endMs
         playing = false
