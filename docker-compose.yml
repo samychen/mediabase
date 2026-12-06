@@ -17,7 +17,6 @@ services:
       - mediamtx-recordings:/recordings
       - mediamtx-logs:/var/log/mediamtx
     ports:
-      - "1935:1935"   # RTMP
       - "8888:8888"   # HLS
       - "8889:8889"   # WHEP
       - "9996:9996"   # Playback API
@@ -127,6 +126,7 @@ services:
     ports:
       - "80:80"       # HTTP
       - "443:443"     # HTTPS (when certs configured)
+      - "1935:1935"   # RTMP (via nginx stream proxy)
     depends_on:
       studio:
         condition: service_healthy
@@ -135,7 +135,7 @@ services:
       mediamtx:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost/health"]
+      test: ["CMD-SHELL", "wget -q --spider http://localhost/health && nc -z localhost 1935"]
       interval: 30s
       timeout: 5s
       retries: 3
