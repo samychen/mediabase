@@ -9,7 +9,7 @@
 services:
   # MediaMTX - Media server (RTMP ingest, HLS/WHEP egress)
   mediamtx:
-    image: bluenviron/mediamtx:v1.12.0
+    image: bluenviron/mediamtx:latest
     container_name: mediabase-mediamtx
     restart: unless-stopped
     volumes:
@@ -24,11 +24,11 @@ services:
       - "9997:9997"   # Control API (internal)
     command: ["/mediamtx.yml"]
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9997/v3/paths/list"]
-      interval: 10s
+      test: ["CMD", "/mediamtx", "--version"]
+      interval: 30s
       timeout: 5s
-      retries: 5
-      start_period: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - mediabase-network
     logging:
@@ -49,10 +49,10 @@ services:
       - XMEDIA_PLAYWRIGHT_CORE=/app/venv/lib/python3.12/site-packages/playwright/driver
       - PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
       - PYTHONUNBUFFERED=1
+      - XMEDIA_STUDIO_BIND_HOST=0.0.0.0
     volumes:
       - studio-projects:/data/projects
       - studio-thumbs:/data/thumbs
-      - ./product/xmedia/studio/templates:/app/studio/templates:ro
     ports:
       - "8120:8120"
     depends_on:
@@ -103,11 +103,11 @@ services:
       studio:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3088/"]
+      test: ["CMD", "curl", "-f", "http://localhost:3088/api/health"]
       interval: 30s
-      timeout: 10s
+      timeout: 5s
       retries: 3
-      start_period: 15s
+      start_period: 10s
     networks:
       - mediabase-network
     logging:
@@ -126,7 +126,6 @@ services:
       - nginx-logs:/var/log/nginx
     ports:
       - "80:80"       # HTTP
-      - "1935:1935"   # RTMP (TCP proxy)
       - "443:443"     # HTTPS (when certs configured)
     depends_on:
       studio:

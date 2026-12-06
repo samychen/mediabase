@@ -95,6 +95,8 @@
       name: '@mediabase/server'
       config:
         root: !!js ctx.appPaths.root
+        # Docker 部署需绑定 0.0.0.0，开发环境默认 127.0.0.1
+        host: !!js ctx.env.str('HOST') ?? '0.0.0.0'
         # `raw*`: PORT belongs to the deploying environment, not to this app's vocabulary.
         port: !!js ctx.env.rawNum('PORT')
         distIndex: !!js ctx.env.str('DIST_INDEX')

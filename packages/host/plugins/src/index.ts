@@ -177,8 +177,28 @@ function restrictContext(fiberCtx: Context, id: string, allowed: readonly string
  * checkout worked, which is why only a consumer could see it.
  */
 function packagedEntry(): string | undefined {
-  const candidate = join(dirname(fileURLToPath(import.meta.url)), '..', 'sandbox', 'entry.ts')
-  return existsSync(candidate) ? candidate : undefined
+  // In CJS bundles (esbuild), import.meta.url is empty string — guard against it
+  const metaUrl = (typeof import.meta === 'object' && import.meta.url) ? import.meta.url : ''
+  let baseDir: string
+  if (metaUrl && metaUrl.startsWith('file:')) {
+    // ESM or preserved import.meta.url
+    baseDir = dirname(fileURLToPath(metaUrl))
+  } else {
+    // CJS bundle: fall back to checking relative to cwd
+    // In the packaged host, this module lives at /app/build/plugins/mediabase-plugins.cjs
+    // and the sandbox entry is at /app/build/sandbox.cjs (not .ts)
+    // So we check for the compiled .cjs variant too
+    baseDir = process.cwd()
+  }
+  // Check for TypeScript source (checkout) first, then compiled .cjs (packaged)
+  const candidateTs = join(baseDir, '..', 'sandbox', 'entry.ts')
+  if (existsSync(candidateTs)) return candidateTs
+  const candidateCjs = join(baseDir, '..', 'sandbox', 'entry.cjs')
+  if (existsSync(candidateCjs)) return candidateCjs
+  // Also check for build/sandbox.cjs from the app root
+  const candidateBuild = join(baseDir, '..', '..', 'build', 'sandbox.cjs')
+  if (existsSync(candidateBuild)) return candidateBuild
+  return undefined
 }
 
 /**

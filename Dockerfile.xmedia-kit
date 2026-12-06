@@ -1,0 +1,209 @@
+# xmedia-kit engine builder - builds FFmpeg, libyuv, and xmedia-kit from source
+# This ensures API compatibility between all components
+
+FROM ubuntu:24.04 AS deps-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV TZ=UTC
+
+# Install build dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    ninja-build \
+    pkg-config \
+    git \
+    curl \
+    ca-certificates \
+    wget \
+    nasm \
+    yasm \
+    libssl-dev \
+    libx11-dev \
+    libxext-dev \
+    libxfixes-dev \
+    libxrender-dev \
+    libxrandr-dev \
+    libxcomposite-dev \
+    libxdamage-dev \
+    libxtst-dev \
+    libdbus-1-dev \
+    libgl1-mesa-dev \
+    libegl1-mesa-dev \
+    libgles2-mesa-dev \
+    libfontconfig1-dev \
+    libfreetype6-dev \
+    libasound2-dev \
+    libpulse-dev \
+    libva-dev \
+    libvdpau-dev \
+    libdrm-dev \
+    libgbm-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+
+# Build FFmpeg from source (newer version compatible with xmedia-kit)
+ARG FFMPEG_VERSION=7.0.2
+RUN wget -q https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.bz2 && \
+    tar xjf ffmpeg-${FFMPEG_VERSION}.tar.bz2 && \
+    cd ffmpeg-${FFMPEG_VERSION} && \
+    ./configure \
+        --prefix=/opt/ffmpeg \
+        --enable-gpl \
+        --enable-nonfree \
+        --enable-shared \
+        --disable-static \
+        --enable-libfontconfig \
+        --enable-libfreetype \
+        --enable-libmp3lame \
+        --enable-libopus \
+        --enable-libvpx \
+        --enable-libx264 \
+        --enable-libx265 \
+        --enable-vaapi \
+        --enable-vdpau \
+        --enable-libdrm \
+        --enable-gnutls \
+        --enable-openssl \
+        --disable-programs \
+        --disable-doc && \
+    make -j$(nproc) && \
+    make install && \
+    cd /build && rm -rf ffmpeg-${FFMPEG_VERSION} ffmpeg-${FFMPEG_VERSION}.tar.bz2
+
+# Build libyuv from source (compatible version)
+RUN git clone --depth 1 https://chromium.googlesource.com/libyuv/libyuv && \
+    cd libyuv && \
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_PREFIX=/opt/libyuv && \
+    cmake --build build --parallel $(nproc) && \
+    cmake --install build && \
+    cd /build && rm -rf libyuv
+
+# Stage 2: Build xmedia-kit against custom FFmpeg and libyuv
+FROM ubuntu:24.04 AS xmedia-kit-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV TZ=UTC
+
+# Install runtime dependencies for xmedia-kit build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    ninja-build \
+    pkg-config \
+    git \
+    curl \
+    ca-certificates \
+    libssl-dev \
+    libx11-dev \
+    libxext-dev \
+    libxfixes-dev \
+    libxrender-dev \
+    libxrandr-dev \
+    libxcomposite-dev \
+    libxdamage-dev \
+    libxtst-dev \
+    libdbus-1-dev \
+    libgl1-mesa-dev \
+    libegl1-mesa-dev \
+    libgles2-mesa-dev \
+    libfontconfig1-dev \
+    libfreetype6-dev \
+    libasound2-dev \
+    libpulse-dev \
+    libva-dev \
+    libvdpau-dev \
+    libdrm-dev \
+    libgbm-dev \
+    libnss3-dev \
+    libatk1.0-dev \
+    libatk-bridge2.0-dev \
+    libcups2-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy custom FFmpeg and libyuv from deps-builder
+COPY --from=deps-builder /opt/ffmpeg /opt/ffmpeg
+COPY --from=deps-builder /opt/libyuv /opt/libyuv
+
+ENV PKG_CONFIG_PATH="/opt/ffmpeg/lib/pkgconfig:/opt/libyuv/lib/pkgconfig:${PKG_CONFIG_PATH}"
+ENV LD_LIBRARY_PATH="/opt/ffmpeg/lib:/opt/libyuv/lib:${LD_LIBRARY_PATH}"
+
+WORKDIR /src
+
+# Clone xmedia-kit
+ARG XMEDIA_KIT_REPO=https://gh-proxy.com/https://github.com/samychen/xmedia-kit.git
+ARG XMEDIA_KIT_BRANCH=main
+RUN git clone --depth 1 --branch ${XMEDIA_KIT_BRANCH} ${XMEDIA_KIT_REPO} xmedia-kit
+
+WORKDIR /src/xmedia-kit
+
+# Configure and build xmedia-kit with custom FFmpeg/libyuv
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=ON \
+    -DCMAKE_INSTALL_PREFIX=/opt/xmedia-kit \
+    -DCMAKE_CXX_STANDARD=20 \
+    -DCMAKE_CXX_STANDARD_REQUIRED=ON \
+    -DXMEDIA_ENABLE_FFMPEG=ON \
+    -DXMEDIA_BUILD_TESTS=OFF \
+    -DXMEDIA_BUILD_EXAMPLES=OFF \
+    -DXMEDIA_BUILD_QT_PLAYER=OFF \
+    -DXMEDIA_ENABLE_CAPI=OFF \
+    -DXMEDIA_ENABLE_SDL2=OFF \
+    -DXMEDIA_FFMPEG_ROOT=/opt/ffmpeg \
+    -DXMEDIA_DEPS_LIBDIR=/opt/ffmpeg/lib \
+    && cmake --build build --parallel $(nproc) \
+    && cmake --install build
+
+# Stage 3: Runtime with xmedia-kit installed
+FROM ubuntu:24.04 AS xmedia-kit-runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV TZ=UTC
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libssl3t64 \
+    libgl1 \
+    libegl1 \
+    libgles2 \
+    libdbus-1-3 \
+    libx11-6 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxext6 \
+    libxfixes3 \
+    libxrandr2 \
+    libxrender1 \
+    libxtst6 \
+    libnss3 \
+    libatk1.0-0t64 \
+    libatk-bridge2.0-0t64 \
+    libcups2t64 \
+    libdrm2 \
+    libgbm1 \
+    libasound2t64 \
+    libfontconfig1 \
+    libfreetype6 \
+    libva2 \
+    libvdpau1 \
+    libdrm2 \
+    libgbm1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy custom FFmpeg and libyuv runtime libs
+COPY --from=deps-builder /opt/ffmpeg/lib /opt/ffmpeg/lib
+COPY --from=deps-builder /opt/libyuv/lib /opt/libyuv/lib
+
+# Copy xmedia-kit from builder
+COPY --from=xmedia-kit-builder /opt/xmedia-kit /opt/xmedia-kit
+
+# Set library path
+ENV LD_LIBRARY_PATH="/opt/ffmpeg/lib:/opt/libyuv/lib:/opt/xmedia-kit/lib:${LD_LIBRARY_PATH}"
+
+# Verify installation
+RUN ls -la /opt/xmedia-kit/ && \
+    ls -la /opt/xmedia-kit/lib/ && \
+    ls -la /opt/xmedia-kit/bin/ 2>/dev/null || true
+
+CMD ["/bin/bash"]

@@ -16,7 +16,7 @@
 // Run: pnpm run build:host
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 // The loader's own dialect, so `!!js` under `config` parses as an expression node
@@ -173,6 +173,28 @@ writeFileSync(manifestPath, `${JSON.stringify({
   plugins,
 }, null, 2)}\n`)
 
+// ---- Copy bundle directories for closed runtime (profile bundles)
+const BUNDLE_DEST = join(ROOT, 'build/bundles')
+rmSync(BUNDLE_DEST, { recursive: true, force: true })
+
+// @mediabase/bundle-app (the base composition layer)
+const bundleAppSrc = join(ROOT, 'packages/bundle/app')
+const bundleAppDest = join(BUNDLE_DEST, '@mediabase/bundle-app')
+mkdirSync(bundleAppDest, { recursive: true })
+// Copy cordis.patch.yml and package.json
+copyFileSync(join(bundleAppSrc, 'cordis.patch.yml'), join(bundleAppDest, 'cordis.patch.yml'))
+copyFileSync(join(bundleAppSrc, 'package.json'), join(bundleAppDest, 'package.json'))
+
+// @xmedia/bundle-app (the xmedia composition layer, stacked after @mediabase/bundle-app)
+const bundleXmediaSrc = join(ROOT, 'product/xmedia/packages/bundle/app')
+const bundleXmediaDest = join(BUNDLE_DEST, '@xmedia/bundle-app')
+if (existsSync(bundleXmediaSrc)) {
+  mkdirSync(bundleXmediaDest, { recursive: true })
+  copyFileSync(join(bundleXmediaSrc, 'cordis.patch.yml'), join(bundleXmediaDest, 'cordis.patch.yml'))
+  copyFileSync(join(bundleXmediaSrc, 'package.json'), join(bundleXmediaDest, 'package.json'))
+}
+
 console.log(`[build-host] ok: ${OUT}`)
 console.log(`[build-host] closed runtime: ${names.length} plugins + ${manifestPath.replace(`${ROOT}/`, '')}`)
 console.log(`[build-host] shared single instances: ${[...sharedSet].sort().join(', ') || '(none required)'}`)
+console.log(`[build-host] bundle directories: ${BUNDLE_DEST.replace(`${ROOT}/`, '')}`)

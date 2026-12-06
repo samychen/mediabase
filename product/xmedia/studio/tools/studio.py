@@ -5655,14 +5655,17 @@ def serve(contract_path, spec_path, port, no_sfx, home=False):
     class PassThrough(ThreadingHTTPServer):
         daemon_threads = True
 
-    httpd = PassThrough(("127.0.0.1", port), make_handler(srv))
+    # Docker 部署需绑定 0.0.0.0，开发环境默认 127.0.0.1
+    bind_host = os.environ.get("XMEDIA_STUDIO_BIND_HOST", "127.0.0.1")
+    httpd = PassThrough((bind_host, port), make_handler(srv))
     port = httpd.server_address[1]
+    display_host = "localhost" if bind_host == "127.0.0.1" else bind_host
     if contract_path:
-        print(f"xmedia Studio: http://127.0.0.1:{port}  "
+        print(f"xmedia Studio: http://{display_host}:{port}  "
               f"(contract: {os.path.basename(contract_path)}, "
               f"spec: {srv.spec_path or '未绑定——只读预览'})  Ctrl+C 退出")
     else:
-        print(f"xmedia Studio (Home): http://127.0.0.1:{port}  "
+        print(f"xmedia Studio (Home): http://{display_host}:{port}  "
               "Ctrl+C 退出")
     try:
         httpd.serve_forever()

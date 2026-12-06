@@ -19,10 +19,15 @@ env
 *.egg-info
 
 # Build outputs
-build/
 dist/
 *.cjs
 *.map
+!build/host.cjs
+!build/plugins/
+!build/plugins.json
+!build/node_modules/
+!build/examples/
+!build/sandbox.cjs
 
 # IDE
 .vscode
