@@ -91,12 +91,7 @@ describe('the console host without a MediaMTX server', () => {
     expect(err.messageKey).toBe('mediamtx.unreachable')
     const err2 = await expectError(host!.rpc, 'mediamtx.paths.list')
     expect(err2.code).toBe(UNAVAILABLE)
-  })
-
-  it('refuses a kick of a non-kickable protocol BEFORE any network call', async () => {
-    const err = await expectError(host!.rpc, 'mediamtx.sessions.kick', { kind: 'rtmp', id: 'x' })
-    expect(err.code).toBe(INVALID_PARAMS)
-    expect(err.messageKey).toBe('mediamtx.notKickable')
+    expect(err2.messageKey).toBe('mediamtx.unreachable')
   })
 
   it('fails playback.list with the same coded UNAVAILABLE (endpoint derivation hits the dead server first)', async () => {

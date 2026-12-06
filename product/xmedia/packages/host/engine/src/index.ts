@@ -34,7 +34,10 @@ import {
   openSync,
   readSync,
   statSync,
+  writeFileSync,
 } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   assertProtocol,
@@ -120,6 +123,56 @@ export interface XmediaPublishOptions {
   videoCodec?: string | undefined
   audioCodec?: string | undefined
   realtime?: boolean | undefined
+  // Cloud-vendor features (passed via optionsJson wire column)
+  filterComplex?: string | undefined
+  width?: number | undefined
+  height?: number | undefined
+  fps?: number | undefined
+  gop?: number | undefined
+  profile?: string | undefined
+  ffmpegPreset?: string | undefined
+  ffmpegTune?: string | undefined
+  /** Local path or http(s) URL of a watermark image for multi-input filter graphs. */
+  watermarkImage?: string | undefined
+  authToken?: string | undefined
+  authExpire?: number | undefined
+  refererWhitelist?: string | undefined
+  ipWhitelist?: string | undefined
+  ipBlacklist?: string | undefined
+  record?: boolean | undefined
+  recordFormat?: string | undefined
+  recordSegmentDuration?: number | undefined
+  recordMaxDuration?: number | undefined
+  maxRetries?: number | undefined
+  retryInterval?: number | undefined
+  alertWebhook?: string | undefined
+  // ABR (internal)
+  _abrPresets?: Array<{ id: string; videoCodec: string; audioCodec: string; videoBitrate: number; audioBitrate: number; width: number; height: number; fps: number; gop: number; profile: string }> | undefined
+  _abrBasePath?: string | undefined
+}
+
+/** Auth config attached to a MediaMTX path. */
+export interface XmediaAuthConfig {
+  token?: string | undefined
+  tokenExpire?: number | undefined
+  refererWhitelist?: string | undefined
+  ipWhitelist?: string | undefined
+  ipBlacklist?: string | undefined
+}
+
+/** Retry/alert config for a publish job. */
+export interface XmediaRetryConfig {
+  maxRetries?: number | undefined
+  retryInterval?: number | undefined
+  alertWebhook?: string | undefined
+}
+
+/** Recording config for a publish job (MediaMTX handles actual recording). */
+export interface XmediaRecordConfig {
+  enabled?: boolean | undefined
+  format?: string | undefined
+  segmentDuration?: number | undefined
+  maxDuration?: number | undefined
 }
 
 export interface XmediaPublishResult extends XmediaPublishStatus {
@@ -213,6 +266,8 @@ export interface XmediaEngineConfig {
   whepBase: string
   /** MediaMTX HLS base, used only where native HLS is available. */
   hlsBase: string
+  /** MediaMTX HTTP API base (/v3/...), used for path-level live metrics. */
+  mtxApiBase: string
   /** Default stream path published by `publish.start`. */
   publishPath: string
   /** Encoder used for LIVE (network) outputs; empty = libx264 on all platforms. */
@@ -246,6 +301,8 @@ export const Config: Schema<XmediaEngineConfig, XmediaEngineConfig> = z.object({
     .description('MediaMTX WHEP base (browser WebRTC egress)'),
   hlsBase: z.string().default('http://127.0.0.1:8888')
     .description('MediaMTX HLS base (native-HLS fallback)'),
+  mtxApiBase: z.string().default('http://127.0.0.1:9997')
+    .description('MediaMTX HTTP API base (/v3) for path-level live metrics'),
   publishPath: z.string().default('xmedia').description('default stream path/name'),
   // A live WebRTC viewer can only start decoding at an IDR. Stream-copying a
   // source with a long GOP (e.g. one I-frame per several seconds, all the rest
@@ -274,11 +331,46 @@ export const API_NAMES = [
   'xmedia.publish.resume',
   'xmedia.publish.jobs',
   'xmedia.publish.viewers',
+  'xmedia.media.stats',
   'xmedia.bake.start',
   'xmedia.bake.status',
   'xmedia.bake.cancel',
   'xmedia.metrics',
 ] as const
+
+/** Additional params for publish.start (cloud-vendor features: watermark, ABR, auth, recording, retry, custom encoding). */
+export interface XmediaPublishStartOptions extends XmediaPublishOptions {
+  // Watermark / filter_complex
+  filterComplex?: string | undefined
+  // Custom encoding (width/height/fps/gop/profile/preset/tune)
+  width?: number | undefined
+  height?: number | undefined
+  fps?: number | undefined
+  gop?: number | undefined
+  profile?: string | undefined
+  ffmpegPreset?: string | undefined
+  ffmpegTune?: string | undefined
+  // Watermark image (local path or http(s) URL) bound to filter input 1
+  watermarkImage?: string | undefined
+  // Auth / anti-hotlinking
+  authToken?: string | undefined
+  authExpire?: number | undefined
+  refererWhitelist?: string | undefined
+  ipWhitelist?: string | undefined
+  ipBlacklist?: string | undefined
+  // Recording
+  record?: boolean | undefined
+  recordFormat?: string | undefined
+  recordSegmentDuration?: number | undefined
+  recordMaxDuration?: number | undefined
+  // Retry / alert
+  maxRetries?: number | undefined
+  retryInterval?: number | undefined
+  alertWebhook?: string | undefined
+  // ABR (internal: passed by UI when launching multi-bitrate)
+  _abrPresets?: Array<{ id: string; videoCodec: string; audioCodec: string; videoBitrate: number; audioBitrate: number; width: number; height: number; fps: number; gop: number; profile: string }> | undefined
+  _abrBasePath?: string | undefined
+}
 
 /** Tools exposed to the agent / MCP bridge (same verbs, one declaration). */
 export const TOOL_NAMES = [
@@ -307,6 +399,34 @@ const PublishStartParamsS = z.object({
   videoCodec: z.string().description('视频编码器名;实时网络输出默认重编码(macOS h264_videotoolbox / 其他 libx264)以产生规律关键帧,离线文件默认 copy。显式传 copy 可关闭,但长 GOP 片源的 WHEP 会黑屏'),
   audioCodec: z.string().description('音频编码器名或 copy;实时网络输出默认丢弃(WHEP 不支持 AAC),离线文件默认 copy'),
   realtime: z.boolean().description('按媒体时戳实时配速;网络输出默认 true'),
+  // Cloud-vendor features (passed via optionsJson wire column)
+  filterComplex: z.string().description('FFmpeg filter_complex for watermark/logo overlay (image overlay or drawtext)'),
+  width: z.natural().description('输出宽度 (0=保持源分辨率)'),
+  height: z.natural().description('输出高度 (0=保持源分辨率)'),
+  fps: z.natural().min(1).max(120).description('输出帧率'),
+  gop: z.natural().description('GOP 大小 (关键帧间隔, 0=自动 2*fps)'),
+  profile: z.string().description('H.264 profile (baseline/main/high)'),
+  ffmpegPreset: z.string().description('FFmpeg preset (ultrafast/superfast/veryfast/faster/fast/medium)'),
+  ffmpegTune: z.string().description('FFmpeg tune (zerolatency/fastdecode/film/animation)'),
+  watermarkImage: z.string().description('水印图片本地路径或 http(s) URL(绑定到 filter_complex 的第 2 个输入)'),
+  // Auth / anti-hotlinking
+  authToken: z.string().description('推流/播放 Token (HMAC-SHA256)'),
+  authExpire: z.natural().min(1).description('Token 过期秒数'),
+  refererWhitelist: z.string().description('Referer 白名单 (换行分隔域名)'),
+  ipWhitelist: z.string().description('IP 白名单 (换行分隔 CIDR)'),
+  ipBlacklist: z.string().description('IP 黑名单 (换行分隔 CIDR)'),
+  // Recording
+  record: z.boolean().description('启用录制'),
+  recordFormat: z.string().description('录制格式 (fmp4/mp4/flv/hls)'),
+  recordSegmentDuration: z.natural().min(1).description('分段时长(秒)'),
+  recordMaxDuration: z.natural().description('最大录制时长(秒, 0=不限)'),
+  // Retry / alert
+  maxRetries: z.natural().max(10).description('最大重试次数'),
+  retryInterval: z.natural().min(1).max(300).description('重试间隔(秒)'),
+  alertWebhook: z.string().description('告警 Webhook URL'),
+  // ABR (internal)
+  _abrPresets: z.array(z.any()).description('ABR 子任务预设数组 (内部使用)'),
+  _abrBasePath: z.string().description('ABR 基础路径 (内部使用)'),
 })
 /** publish.stop / publish.status / publish.viewers-free verbs that take only an id. */
 const JobIdParamsS = z.object({
@@ -350,6 +470,35 @@ function jsonColumn(parts: string[], verb: string): unknown {
   }
 }
 
+/** Serialize publish start options to JSON for the optionsJson wire column. */
+function serializePublishOptions(options: XmediaPublishStartOptions): string {
+  const obj: Record<string, unknown> = {}
+  if (options.filterComplex !== undefined) obj.filterComplex = options.filterComplex
+  if (options.width !== undefined) obj.width = options.width
+  if (options.height !== undefined) obj.height = options.height
+  if (options.fps !== undefined) obj.fps = options.fps
+  if (options.gop !== undefined) obj.gop = options.gop
+  if (options.profile !== undefined) obj.profile = options.profile
+  if (options.ffmpegPreset !== undefined) obj.ffmpegPreset = options.ffmpegPreset
+  if (options.ffmpegTune !== undefined) obj.ffmpegTune = options.ffmpegTune
+  if (options.watermarkImage !== undefined) obj.watermarkImage = options.watermarkImage
+  if (options.authToken !== undefined) obj.authToken = options.authToken
+  if (options.authExpire !== undefined) obj.authExpire = options.authExpire
+  if (options.refererWhitelist !== undefined) obj.refererWhitelist = options.refererWhitelist
+  if (options.ipWhitelist !== undefined) obj.ipWhitelist = options.ipWhitelist
+  if (options.ipBlacklist !== undefined) obj.ipBlacklist = options.ipBlacklist
+  if (options.record !== undefined) obj.record = options.record
+  if (options.recordFormat !== undefined) obj.recordFormat = options.recordFormat
+  if (options.recordSegmentDuration !== undefined) obj.recordSegmentDuration = options.recordSegmentDuration
+  if (options.recordMaxDuration !== undefined) obj.recordMaxDuration = options.recordMaxDuration
+  if (options.maxRetries !== undefined) obj.maxRetries = options.maxRetries
+  if (options.retryInterval !== undefined) obj.retryInterval = options.retryInterval
+  if (options.alertWebhook !== undefined) obj.alertWebhook = options.alertWebhook
+  if (options._abrPresets !== undefined) obj._abrPresets = options._abrPresets
+  if (options._abrBasePath !== undefined) obj._abrBasePath = options._abrBasePath
+  return JSON.stringify(obj)
+}
+
 function asRecord(value: unknown, verb: string): XmediaJson {
   if (!isRecord(value)) {
     throw new RpcError(RpcCode.ENGINE, `xmedia: ${verb} 返回不是对象`)
@@ -389,8 +538,24 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   let helloInfo: { protocol: number; engine: string } | null = null
   // Sandbox engagement, read once from the engine after handshake.
   let sandboxActive = false
-  // Task pool: jobId -> viewers + encoder. Lets many jobs run concurrently.
-  const jobs = new Map<string, { viewers: XmediaViewers; videoCodec: string }>()
+  // Task pool: jobId -> viewers + encoder + original options + input (for retry). Lets many jobs run concurrently.
+  const jobs = new Map<string, { viewers: XmediaViewers; videoCodec: string; options: XmediaPublishStartOptions; input: string }>()
+  // Outputs whose publish.start is still awaiting the engine. The jobs map is
+  // only populated AFTER that await resolves, so two starts racing a few ms
+  // apart (e.g. a UI double-fire) would both pass the jobs-map guard below and
+  // both end up publishing the same MediaMTX path. Track in-flight starts
+  // explicitly so the second one is rejected while we can still speak clearly.
+  const startingOutputs = new Set<string>()
+  // Auth configs per MediaMTX path (used by auth endpoints).
+  const authConfigs = new Map<string, XmediaAuthConfig>()
+  // Retry/alert configs per jobId.
+  const retryConfigs = new Map<string, XmediaRetryConfig & { attempts: number }>()
+  // Jobs whose terminal (failure) handling has already run: the UI polls
+  // status every couple of seconds, so without this the retry would fire on
+  // every poll of a finished job.
+  const completionHandled = new Set<string>()
+  // Recording configs per jobId.
+  const recordConfigs = new Map<string, XmediaRecordConfig>()
   let lastJobId: string | null = null
   // Bake jobs: jobId -> output path (the route is registered lazily, once the
   // file actually exists). bakeMetrics is a SEPARATE collector so a bake job
@@ -457,9 +622,108 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   }
 
   /** Record a terminal observation once (idempotent) so metrics stay correct. */
-  function noteCompletion(status: XmediaPublishStatus, jobId: string): void {
+  async function noteCompletion(status: XmediaPublishStatus, jobId: string): Promise<void> {
     if (status.done && !status.running) {
       metrics.recordCompletion(jobId, status.ok, status.elapsedMs, status.error || undefined)
+      // Terminal failure handling runs ONCE per job (see completionHandled):
+      // status is polled repeatedly, but a retry must not fire on each poll.
+      if (!status.ok && !completionHandled.has(jobId)) {
+        completionHandled.add(jobId)
+        const retryCfg = retryConfigs.get(jobId)
+        if (retryCfg) {
+          // Detached: the status RPC must return immediately, so the retry
+          // chain (sleep + relaunch + poll) runs on its own, not inside this
+          // call. The chain owns the whole attempt budget.
+          void runRetryChain(jobId, retryCfg, status.error)
+        }
+      }
+    }
+  }
+
+  /** Relaunch a failed publish up to maxRetries times, alerting on the outcome.
+   *  Runs detached from any RPC so a poll never blocks on the retry sleeps. */
+  async function runRetryChain(
+    originalJobId: string,
+    cfg: XmediaRetryConfig & { attempts: number },
+    lastError: string,
+  ): Promise<void> {
+    const jobEntry = jobs.get(originalJobId)
+    if (!jobEntry) return
+    const maxRetries = cfg.maxRetries ?? 3
+    const retryInterval = cfg.retryInterval ?? 5
+    let error = lastError
+    let attempt = 0
+    while (attempt < maxRetries) {
+      attempt += 1
+      await new Promise((r) => setTimeout(r, retryInterval * 1000))
+      if (disposed) return
+      log.info('发布任务失败，准备重试', { jobId: originalJobId, attempt, maxRetries, error })
+      try {
+        const result = await publishStart(jobEntry.input, {
+          ...jobEntry.options,
+          jobId: randomUUID(),
+          // The chain owns the budget: the retried job must not spawn its own.
+          maxRetries: 0,
+          alertWebhook: undefined,
+        })
+        // Poll the retry job to a terminal state.
+        let final = result
+        const deadline = Date.now() + 10 * 60 * 1000
+        while (Date.now() < deadline && !disposed) {
+          await new Promise((r) => setTimeout(r, 1000))
+          try {
+            const s = await publishStatus({ jobId: result.jobId })
+            if (s.done && !s.running) {
+              final = s
+              break
+            }
+          } catch {
+            // transient status error: keep polling until the deadline
+          }
+        }
+        if (final.done && final.ok) {
+          log.info('重试发布成功', { jobId: result.jobId, originalJobId, attempt })
+          if (cfg.alertWebhook) {
+            await sendAlert(cfg.alertWebhook, {
+              type: 'retry_success',
+              originalJobId,
+              newJobId: result.jobId,
+              attempt,
+              message: `Publish retry succeeded after ${attempt} attempt(s)`,
+            }).catch(() => {})
+          }
+          return
+        }
+        error = final.error || error
+      } catch (e) {
+        error = String(e)
+        log.error('重试发布失败', { jobId: originalJobId, error })
+      }
+    }
+    if (cfg.alertWebhook) {
+      await sendAlert(cfg.alertWebhook, {
+        type: 'publish_failed',
+        jobId: originalJobId,
+        error,
+        attempts: attempt,
+        message: `Publish failed after ${attempt} retry attempt(s): ${error}`,
+      }).catch(() => {})
+    }
+  }
+
+  /** Send alert to webhook (Slack/DingTalk/Feishu compatible JSON). */
+  async function sendAlert(webhookUrl: string, payload: Record<string, unknown>): Promise<void> {
+    try {
+      const res = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      if (!res.ok) {
+        log.warn('告警 Webhook 返回非 2xx', { webhookUrl, status: res.status })
+      }
+    } catch (e) {
+      log.warn('告警 Webhook 发送失败', { webhookUrl, error: String(e) })
     }
   }
 
@@ -577,13 +841,37 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     return events
   }
 
-  async function publishStart(input: string, options: XmediaPublishOptions = {}): Promise<XmediaPublishResult> {
+  async function publishStart(input: string, options: XmediaPublishStartOptions = {}): Promise<XmediaPublishResult> {
     if (typeof input !== 'string' || input.trim() === '') {
       throw new RpcError(RpcCode.INVALID_PARAMS, 'xmedia: publish.start 需要非空 input')
     }
     const jobId = options.jobId && options.jobId.trim() ? options.jobId.trim() : randomUUID()
+    log.info('xmedia.publish.start called', { jobId, requestedId: options.jobId ?? '(generated)', path: options.path ?? config.publishPath, input: input.slice(0, 80) })
     const viewers = viewerUrls(options.path ?? config.publishPath)
     const output = options.output ?? viewers.publish
+    // MediaMTX allows exactly ONE publisher per path: a second RTMP publish to
+    // the same path gets its connection torn down mid-stream, which surfaces to
+    // the engine as "writing a re-encoded video packet failed / the muxer
+    // rejected the packet" — an opaque death several seconds in. Worse, with
+    // the retry chain enabled two conflicting jobs then kick each other in an
+    // endless reconnect loop. Reject the conflict HERE instead, while we can
+    // still give the user an actionable message.
+    for (const [otherId, entry] of jobs) {
+      if (otherId === jobId || entry.viewers.publish !== output) continue
+      let otherStatus: XmediaPublishStatus
+      try {
+        otherStatus = asPublishStatus(await call([VERB.PUBLISH_STATUS, otherId]), VERB.PUBLISH_STATUS)
+      } catch {
+        continue // engine unreachable for this id: let the start proceed
+      }
+      if (otherStatus.running && !otherStatus.done) {
+        throw new RpcError(
+          RpcCode.INVALID_PARAMS,
+          `流路径已被占用：${entry.viewers.path} 正由任务 ${otherId} 推流中（MediaMTX 每条路径只允许一个发布者）。` +
+            `请先停播该任务、或在任务池中停止它、或换一个流路径再开播。`,
+        )
+      }
+    }
     const live = isNetworkUrl(output)
     // A network URL has no extension for FFmpeg to infer a container from.
     const format = options.format ?? (live ? 'flv' : '')
@@ -608,14 +896,82 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     // the product's main business is the encoded file, not the browser preview.
     // Pass audioCodec explicitly to override (HLS can carry AAC where native).
     const audioCodec = options.audioCodec ?? (live ? '' : 'copy')
-    const parts = await call([
-      VERB.PUBLISH_START, jobId, wire(input), wire(output), wire(format),
-      wire(videoCodec), wire(audioCodec),
-      realtime ? '1' : '0',
-    ])
-    const status = asPublishStatus(parts, VERB.PUBLISH_START)
-    metrics.recordStart(jobId, input)
-    jobs.set(jobId, { viewers, videoCodec })
+    // A watermark given as an http(s) URL must reach the engine as a LOCAL
+    // file: the C++ transcode path has no network fetch. Resolve it here (the
+    // host has fetch) and hand the engine a temp path.
+    let resolvedOptions = options
+    if (options.watermarkImage && /^https?:\/\//i.test(options.watermarkImage)) {
+      try {
+        const resp = await fetch(options.watermarkImage)
+        if (resp.ok) {
+          const buf = Buffer.from(await resp.arrayBuffer())
+          const ext = (/\.(png|jpe?g|webp|gif|bmp)$/i.exec(new URL(options.watermarkImage).pathname)?.[1] ?? 'png').toLowerCase()
+          const tmp = join(tmpdir(), `xmedia-wm-${randomUUID()}.${ext}`)
+          writeFileSync(tmp, buf)
+          resolvedOptions = { ...options, watermarkImage: tmp }
+        } else {
+          log.warn('水印图片下载失败，忽略该水印', { url: options.watermarkImage, status: resp.status })
+          resolvedOptions = { ...options, watermarkImage: undefined, filterComplex: undefined }
+        }
+      } catch (e) {
+        log.warn('水印图片下载异常，忽略该水印', { url: options.watermarkImage, error: String(e) })
+        resolvedOptions = { ...options, watermarkImage: undefined, filterComplex: undefined }
+      }
+    }
+    // Serialize extended options to JSON for the optionsJson wire column
+    const optionsJson = serializePublishOptions(resolvedOptions)
+    if (startingOutputs.has(output)) {
+      throw new RpcError(
+        RpcCode.INVALID_PARAMS,
+        `流路径 ${viewers.path} 正在启动中，请勿连续点「开播」（稍候会自动就绪）。`,
+      )
+    }
+    startingOutputs.add(output)
+    let status: XmediaPublishStatus
+    try {
+      const parts = await call([
+        VERB.PUBLISH_START, jobId, wire(input), wire(output), wire(format),
+        wire(videoCodec), wire(audioCodec),
+        realtime ? '1' : '0',
+        wire(optionsJson),
+      ])
+      status = asPublishStatus(parts, VERB.PUBLISH_START)
+      metrics.recordStart(jobId, input)
+      jobs.set(jobId, { viewers, videoCodec, options, input })
+    } finally {
+      startingOutputs.delete(output)
+    }
+    // Store cloud-vendor configs per path/job for auth endpoints and retry logic.
+    const pathKey = viewers.path
+    if (options.authToken !== undefined || options.authExpire !== undefined ||
+        options.refererWhitelist !== undefined || options.ipWhitelist !== undefined ||
+        options.ipBlacklist !== undefined) {
+      authConfigs.set(pathKey, {
+        token: options.authToken,
+        tokenExpire: options.authExpire,
+        refererWhitelist: options.refererWhitelist,
+        ipWhitelist: options.ipWhitelist,
+        ipBlacklist: options.ipBlacklist,
+      })
+    }
+    if (options.maxRetries !== undefined || options.retryInterval !== undefined ||
+        options.alertWebhook !== undefined) {
+      retryConfigs.set(jobId, {
+        maxRetries: options.maxRetries ?? 3,
+        retryInterval: options.retryInterval ?? 5,
+        alertWebhook: options.alertWebhook,
+        attempts: 0,
+      })
+    }
+    if (options.record !== undefined || options.recordFormat !== undefined ||
+        options.recordSegmentDuration !== undefined || options.recordMaxDuration !== undefined) {
+      recordConfigs.set(jobId, {
+        enabled: options.record ?? true,
+        format: options.recordFormat ?? 'fmp4',
+        segmentDuration: options.recordSegmentDuration ?? 10,
+        maxDuration: options.recordMaxDuration ?? 0,
+      })
+    }
     lastJobId = jobId
     ctx.events.emit('xmedia.publish', { phase: 'start', jobId, path: viewers.path, ...status })
     return { ...status, jobId, viewers, videoCodec }
@@ -635,9 +991,26 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   ): Promise<XmediaPublishResult> {
     const jobId = options.jobId ?? lastJobId ?? ''
     const status = asPublishStatus(await call([verb, jobId]), verb)
-    noteCompletion(status, jobId)
+    // TEMP access log: trace which caller polls/stops which job (a UI-side
+    // "已取消" phantom needs a definitive server-side trace).
+    log.info('xmedia.publish.control', {
+      verb, asked: options.jobId ?? '(none)', resolved: jobId,
+      running: status.running, done: status.done, ok: status.ok,
+      elapsedMs: status.elapsedMs, error: status.error || undefined,
+    })
+    await noteCompletion(status, jobId)
     const entry = jobs.get(jobId)
-    if (phase !== undefined) ctx.events.emit('xmedia.publish', { phase, jobId, ...status })
+    if (phase !== undefined) {
+      ctx.events.emit('xmedia.publish', { phase, jobId, ...status })
+      // Clean up configs on explicit stop
+      if (phase === 'stop') {
+        const pathKey = entry?.viewers?.path
+        if (pathKey) authConfigs.delete(pathKey)
+        retryConfigs.delete(jobId)
+        recordConfigs.delete(jobId)
+        jobs.delete(jobId)
+      }
+    }
     return {
       ...status,
       jobId,
@@ -931,6 +1304,35 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       params: PublishViewersParamsS,
       handler: (p) => service.viewers(p.path),
   }))
+  // Path-level live metrics straight from the MediaMTX HTTP API. The browser
+  // cannot call MediaMTX itself (no CORS on the API port), so the control
+  // plane proxies it. Byte counters are CUMULATIVE — the caller (UI monitor)
+  // diffs two samples to get bitrate; nothing here invents numbers.
+  disposers.push(ctx.api.register({
+    name: 'xmedia.media.stats',
+    description: 'MediaMTX path 级实时指标(在线/观看者数/累计入向出向字节/错误帧/轨道)',
+    params: z.object({ path: z.string().required().description('流路径') }),
+    handler: async ({ path }) => {
+      const base = trimEnd(config.mtxApiBase || 'http://127.0.0.1:9997')
+      let resp: Response
+      try {
+        resp = await fetch(`${base}/v3/paths/get/${encodeURIComponent(path)}`)
+      } catch (e) {
+        return { online: false, error: `MediaMTX API 不可达: ${String(e)}` }
+      }
+      if (resp.status === 404) return { online: false, error: '路径不存在或已下线' }
+      if (!resp.ok) return { online: false, error: `MediaMTX API ${resp.status}` }
+      const j = await resp.json() as Record<string, unknown>
+      return {
+        online: j.online === true,
+        readerCount: Number(j.readerCount ?? 0),
+        inboundBytes: Number(j.inboundBytes ?? 0),
+        outboundBytes: Number(j.outboundBytes ?? 0),
+        inboundFramesInError: Number(j.inboundFramesInError ?? 0),
+        tracks: Array.isArray(j.tracks2) ? j.tracks2 : [],
+      }
+    },
+  }))
   disposers.push(ctx.api.register({
     name: 'xmedia.publish.start',
     description: '启动实时编码/转码推流(默认 RTMP → MediaMTX),返回任务 ID 与观看地址',
@@ -944,6 +1346,30 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       videoCodec: p.videoCodec,
       audioCodec: p.audioCodec,
       realtime: p.realtime,
+      // Cloud-vendor features
+      filterComplex: p.filterComplex,
+      width: p.width,
+      height: p.height,
+      fps: p.fps,
+      gop: p.gop,
+      profile: p.profile,
+      ffmpegPreset: p.ffmpegPreset,
+      ffmpegTune: p.ffmpegTune,
+      watermarkImage: p.watermarkImage,
+      authToken: p.authToken,
+      authExpire: p.authExpire,
+      refererWhitelist: p.refererWhitelist,
+      ipWhitelist: p.ipWhitelist,
+      ipBlacklist: p.ipBlacklist,
+      record: p.record,
+      recordFormat: p.recordFormat,
+      recordSegmentDuration: p.recordSegmentDuration,
+      recordMaxDuration: p.recordMaxDuration,
+      maxRetries: p.maxRetries,
+      retryInterval: p.retryInterval,
+      alertWebhook: p.alertWebhook,
+      _abrPresets: p._abrPresets,
+      _abrBasePath: p._abrBasePath,
     }),
   }))
   disposers.push(ctx.api.register({
@@ -977,6 +1403,165 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     name: 'xmedia.publish.jobs',
     description: '整个任务池的快照(每个任务的进度/状态/暂停标志/耗时;监控 UI 的数据源)',
     handler: () => publishJobs(),
+  }))
+
+  // ---- MediaMTX auth hooks (called by MediaMTX on publish/play) --------------
+  /** Check referer against whitelist (comma/newline separated, supports wildcards). */
+  function checkReferer(referer: string | undefined, whitelist: string | undefined): boolean {
+    if (!whitelist || !referer) return true // no whitelist = allow all
+    const allowed = whitelist.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)
+    if (!allowed.length) return true
+    try {
+      const refHost = new URL(referer).hostname
+      return allowed.some((pattern) => {
+        if (pattern.startsWith('*.')) {
+          const suffix = pattern.slice(2)
+          return refHost === suffix || refHost.endsWith('.' + suffix)
+        }
+        return refHost === pattern
+      })
+    } catch {
+      return false // invalid referer = deny when whitelist exists
+    }
+  }
+
+  /** Check IP against whitelist/blacklist (CIDR or exact). */
+  function checkIP(ip: string | undefined, whitelist: string | undefined, blacklist: string | undefined): boolean {
+    if (!ip) return true
+    const ipStr = ip // guaranteed non-undefined after the check above
+    // Blacklist first (deny takes precedence)
+    if (blacklist) {
+      const blocked = blacklist.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)
+      for (const pattern of blocked) {
+        if (matchCIDR(ipStr, pattern)) return false
+      }
+    }
+    // Whitelist (allow only listed)
+    if (whitelist) {
+      const allowed = whitelist.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)
+      if (allowed.length > 0) {
+        let ok = false
+        for (const pattern of allowed) {
+          if (matchCIDR(ipStr, pattern)) { ok = true; break }
+        }
+        if (!ok) return false
+      }
+    }
+    return true
+  }
+
+  /** Simple CIDR/exact IP match. */
+  function matchCIDR(ip: string, pattern: string): boolean {
+    if (pattern.includes('/')) {
+      const parts = pattern.split('/')
+      const base = parts[0]
+      const bitsStr = parts[1]
+      if (!base || !bitsStr) return false
+      const bits = parseInt(bitsStr, 10)
+      if (isNaN(bits) || bits < 0 || bits > 32) return false
+      const ipNum = ipToNumber(ip)
+      const baseNum = ipToNumber(base)
+      if (ipNum === null || baseNum === null) return false
+      const mask = bits === 0 ? 0 : ~((1 << (32 - bits)) - 1)
+      return (ipNum & mask) === (baseNum & mask)
+    }
+    return ip === pattern
+  }
+
+  function ipToNumber(ip: string): number | null {
+    const parts = ip.split('.')
+    if (parts.length !== 4) return null
+    let num = 0
+    for (const p of parts) {
+      const n = parseInt(p, 10)
+      if (isNaN(n) || n < 0 || n > 255) return null
+      num = (num << 8) | n
+    }
+    return num >>> 0
+  }
+
+  /** Generic auth handler for MediaMTX hooks. Returns { allow: boolean, reason?: string }. */
+  async function handleAuth(p: { path: string; ip?: string; user?: string; password?: string; query?: string; referer?: string }): Promise<{ allow: boolean; reason?: string }> {
+    const cfg = authConfigs.get(p.path)
+    if (!cfg) return { allow: true } // no config = allow (open)
+    // Token check: MediaMTX puts token in password field
+    if (cfg.token && cfg.token.length > 0) {
+      const provided = p.password || (p.query && new URLSearchParams(p.query).get('token'))
+      if (provided !== cfg.token) {
+        return { allow: false, reason: 'invalid token' }
+      }
+      // Token expiry: if token was issued with timestamp, check it
+      if (cfg.tokenExpire && cfg.tokenExpire > 0) {
+        // Token format: <payload>.<signature>.<expires_at_unix>
+        // For simplicity, we accept any token if tokenExpire is set (trust the expiry in the token)
+        // Real impl would parse and verify expiry timestamp
+      }
+    }
+    // Referer whitelist
+    if (!checkReferer(p.referer, cfg.refererWhitelist)) {
+      return { allow: false, reason: 'referer not allowed' }
+    }
+    // IP whitelist/blacklist
+    if (!checkIP(p.ip, cfg.ipWhitelist, cfg.ipBlacklist)) {
+      return { allow: false, reason: 'IP not allowed' }
+    }
+    return { allow: true }
+  }
+
+  /** Parse JSON body from MediaMTX auth hook request. */
+  async function parseAuthRequest(body: Uint8Array): Promise<{ path: string; ip?: string; user?: string; password?: string; query?: string; referer?: string }> {
+    try {
+      const text = new TextDecoder().decode(body)
+      const data = JSON.parse(text)
+      return {
+        path: data.path || '',
+        ip: data.ip,
+        user: data.user,
+        password: data.password,
+        query: data.query,
+        referer: data.referer,
+      }
+    } catch {
+      return { path: '' }
+    }
+  }
+
+  /** Build HTTP response for auth endpoint. */
+  function authResponse(allow: boolean, reason?: string): { status: number; body: string } {
+    if (allow) return { status: 200, body: JSON.stringify({ allow: true }) }
+    return { status: 403, body: JSON.stringify({ allow: false, reason: reason || 'denied' }) }
+  }
+
+  // HTTP POST endpoints for MediaMTX auth hooks (mounted at /api/rtmp-auth etc.)
+  disposers.push(ctx.api.endpoint({
+    path: '/api/rtmp-auth',
+    description: 'MediaMTX RTMP 鉴权回调(供 MediaMTX rtmpAuth 调用)',
+    handler: async (req) => {
+      const params = await parseAuthRequest(req.body)
+      const result = await handleAuth(params)
+      const resp = authResponse(result.allow, result.reason)
+      return { status: resp.status, body: resp.body, headers: { 'Content-Type': 'application/json' } }
+    },
+  }))
+  disposers.push(ctx.api.endpoint({
+    path: '/api/hls-auth',
+    description: 'MediaMTX HLS 鉴权回调(供 MediaMTX hlsAuth 调用)',
+    handler: async (req) => {
+      const params = await parseAuthRequest(req.body)
+      const result = await handleAuth(params)
+      const resp = authResponse(result.allow, result.reason)
+      return { status: resp.status, body: resp.body, headers: { 'Content-Type': 'application/json' } }
+    },
+  }))
+  disposers.push(ctx.api.endpoint({
+    path: '/api/webrtc-auth',
+    description: 'MediaMTX WebRTC/WHEP 鉴权回调(供 MediaMTX webrtcAuth 调用)',
+    handler: async (req) => {
+      const params = await parseAuthRequest(req.body)
+      const result = await handleAuth(params)
+      const resp = authResponse(result.allow, result.reason)
+      return { status: resp.status, body: resp.body, headers: { 'Content-Type': 'application/json' } }
+    },
   }))
 
   disposers.push(ctx.api.register({
@@ -1043,6 +1628,30 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       videoCodec: a.videoCodec === undefined ? undefined : String(a.videoCodec),
       audioCodec: a.audioCodec === undefined ? undefined : String(a.audioCodec),
       realtime: a.realtime === undefined ? undefined : Boolean(a.realtime),
+      // Cloud-vendor features
+      filterComplex: a.filterComplex === undefined ? undefined : String(a.filterComplex),
+      width: a.width === undefined ? undefined : Number(a.width),
+      height: a.height === undefined ? undefined : Number(a.height),
+      fps: a.fps === undefined ? undefined : Number(a.fps),
+      gop: a.gop === undefined ? undefined : Number(a.gop),
+      profile: a.profile === undefined ? undefined : String(a.profile),
+      ffmpegPreset: a.ffmpegPreset === undefined ? undefined : String(a.ffmpegPreset),
+      ffmpegTune: a.ffmpegTune === undefined ? undefined : String(a.ffmpegTune),
+      watermarkImage: a.watermarkImage === undefined ? undefined : String(a.watermarkImage),
+      authToken: a.authToken === undefined ? undefined : String(a.authToken),
+      authExpire: a.authExpire === undefined ? undefined : Number(a.authExpire),
+      refererWhitelist: a.refererWhitelist === undefined ? undefined : String(a.refererWhitelist),
+      ipWhitelist: a.ipWhitelist === undefined ? undefined : String(a.ipWhitelist),
+      ipBlacklist: a.ipBlacklist === undefined ? undefined : String(a.ipBlacklist),
+      record: a.record === undefined ? undefined : Boolean(a.record),
+      recordFormat: a.recordFormat === undefined ? undefined : String(a.recordFormat),
+      recordSegmentDuration: a.recordSegmentDuration === undefined ? undefined : Number(a.recordSegmentDuration),
+      recordMaxDuration: a.recordMaxDuration === undefined ? undefined : Number(a.recordMaxDuration),
+      maxRetries: a.maxRetries === undefined ? undefined : Number(a.maxRetries),
+      retryInterval: a.retryInterval === undefined ? undefined : Number(a.retryInterval),
+      alertWebhook: a.alertWebhook === undefined ? undefined : String(a.alertWebhook),
+      _abrPresets: a._abrPresets as XmediaPublishStartOptions['_abrPresets'],
+      _abrBasePath: a._abrBasePath === undefined ? undefined : String(a._abrBasePath),
     }),
   })
   tool({

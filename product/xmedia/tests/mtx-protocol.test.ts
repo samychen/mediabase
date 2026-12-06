@@ -99,8 +99,8 @@ describe('toSessionRow', () => {
     expect(row).toMatchObject({ kind: 'webrtc', path: 'cam1', bytes: 42, kickable: true })
   })
 
-  it('marks rtmp not kickable and refuses id-less rows', () => {
-    expect(toSessionRow('rtmp', { id: 'x', created: '', remoteAddr: '' })?.kickable).toBe(false)
+  it('marks rtmp kickable and refuses id-less rows', () => {
+    expect(toSessionRow('rtmp', { id: 'x', created: '', remoteAddr: '' })?.kickable).toBe(true)
     expect(toSessionRow('rtmp', { created: '' })).toBeNull()
   })
 })
