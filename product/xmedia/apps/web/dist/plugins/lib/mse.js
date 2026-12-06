@@ -197,6 +197,19 @@ export class MsePlayer {
   }
 
   async play(url) {
+    return this.playChain([url])
+  }
+
+  /**
+   * Stream one or more fMP4 windows consecutively into a SINGLE MediaSource +
+   * SourceBuffer using `timestampOffset` (and `changeType` when codecs differ),
+   * eliminating cross-window black flashes.
+   */
+  async playChain(urls) {
+    if (!Array.isArray(urls) || urls.length === 0) {
+      this.onState('error', 'empty-playlist')
+      return
+    }
     if (typeof MediaSource === 'undefined') {
       this.onState('error', 'mse-unsupported')
       return
@@ -212,18 +225,6 @@ export class MsePlayer {
       ms.addEventListener('sourceclose', () => reject(new Error('mediasource closed')), { once: true })
     })
 
-    let res
-    try {
-      res = await fetch(url, { signal: this.controller.signal })
-    } catch (e) {
-      this.fail(e)
-      return
-    }
-    if (!res.ok || res.body === null) {
-      this.fail(new Error(`playback server answered ${res.status}`))
-      return
-    }
-
     try {
       await opened
     } catch (e) {
@@ -232,12 +233,12 @@ export class MsePlayer {
     }
     if (this.disposed) return
 
-    const reader = res.body.getReader()
     const queue = []
     let queuedBytes = 0
     let streamDone = false
     let drainWait = null
-    let sb
+    let sb = null
+    let currentMime = ''
 
     const concat = (a, b) => {
       const out = new Uint8Array(a.length + b.length)
@@ -251,28 +252,18 @@ export class MsePlayer {
     // constant — and it genuinely is not.
     const overBuffer = () => !this.disposed && queuedBytes > MAX_BUFFERED_AHEAD
 
-    // 1) Buffer the head until the init segment parses (or the scan cap hits).
-    let head = new Uint8Array(0)
-    let mime
-    for (;;) {
-      mime = fmp4CodecString(head)
-      if (mime !== undefined || head.length >= MAX_INIT_SCAN) break
-      const chunk = await reader.read()
-      if (chunk.done) break
-      if (chunk.value) head = concat(head, chunk.value)
-    }
-    if (this.disposed) return
-    const finalMime = typeof mime === 'string' ? mime : 'video/mp4'
-    if (!MediaSource.isTypeSupported(finalMime)) {
-      this.fail(new Error(`browser cannot play ${finalMime}`))
-      return
-    }
-    try {
-      sb = ms.addSourceBuffer(finalMime)
-    } catch (e) {
-      this.fail(e)
-      return
-    }
+    const waitIdle = () => new Promise((resolve) => {
+      if (this.disposed || (queue.length === 0 && (sb === null || !sb.updating))) {
+        resolve()
+        return
+      }
+      const prev = drainWait
+      drainWait = () => {
+        if (prev !== null) prev()
+        if (this.disposed || (queue.length === 0 && (sb === null || !sb.updating))) resolve()
+        else waitIdle().then(resolve)
+      }
+    })
 
     const finish = () => {
       // "Fetch finished" is NOT "playback finished". endOfStream() only tells
@@ -295,7 +286,7 @@ export class MsePlayer {
 
     const evict = () => {
       try {
-        if (sb.buffered.length === 0) return
+        if (sb === null || sb.buffered.length === 0) return
         const behind = video.currentTime - sb.buffered.start(0)
         if (behind > EVICT_BEHIND) sb.remove(0, video.currentTime - EVICT_KEEP)
       } catch {
@@ -304,7 +295,7 @@ export class MsePlayer {
     }
 
     const pump = () => {
-      if (this.disposed || sb.updating || queue.length === 0) return
+      if (this.disposed || sb === null || sb.updating || queue.length === 0) return
       const next = queue.shift()
       queuedBytes -= next.length
       try {
@@ -313,18 +304,6 @@ export class MsePlayer {
         this.fail(e)
       }
     }
-
-    sb.addEventListener('updateend', () => {
-      evict()
-      pump()
-      if (drainWait !== null) {
-        const w = drainWait
-        drainWait = null
-        w()
-      }
-      if (queue.length === 0 && streamDone) finish()
-    })
-    sb.addEventListener('error', () => this.fail(new Error('source buffer error')))
 
     this.onPlaying = () => this.onState('playing')
     // The ONLY source of a truthful "ended": the <video> fires this after all
@@ -343,36 +322,113 @@ export class MsePlayer {
     video.addEventListener('ended', this.onNativeEnded)
     video.addEventListener('error', this.onVideoError)
 
-    if (head.length > 0) {
-      queue.push(head)
-      queuedBytes += head.length
-    }
     this.onState('opening')
-    pump()
-    video.play().catch((e) => this.fail(e))
 
-    // 2) Stream the rest with byte-based backpressure.
     try {
-      for (;;) {
+      for (let wi = 0; wi < urls.length; wi++) {
         if (this.disposed) return
-        const chunk = await reader.read()
-        if (this.disposed) return
-        if (chunk.done) {
-          streamDone = true
-          if (queue.length === 0 && !sb.updating) finish()
+        const url = urls[wi]
+        let res
+        try {
+          res = await fetch(url, { signal: this.controller.signal })
+        } catch (e) {
+          this.fail(e)
           return
         }
-        if (chunk.value) {
-          queue.push(chunk.value)
-          queuedBytes += chunk.value.length
+        if (!res.ok || res.body === null) {
+          this.fail(new Error(`playback server answered ${res.status}`))
+          return
+        }
+        if (this.disposed) return
+
+        const reader = res.body.getReader()
+
+        // 1) Buffer the head until the init segment parses (or the scan cap hits).
+        let head = new Uint8Array(0)
+        let mime
+        for (;;) {
+          mime = fmp4CodecString(head)
+          if (mime !== undefined || head.length >= MAX_INIT_SCAN) break
+          const chunk = await reader.read()
+          if (chunk.done) break
+          if (chunk.value) head = concat(head, chunk.value)
+        }
+        if (this.disposed) return
+        const finalMime = typeof mime === 'string' ? mime : 'video/mp4'
+        if (!MediaSource.isTypeSupported(finalMime)) {
+          this.fail(new Error(`browser cannot play ${finalMime}`))
+          return
+        }
+
+        if (sb === null) {
+          try {
+            sb = ms.addSourceBuffer(finalMime)
+            currentMime = finalMime
+          } catch (e) {
+            this.fail(e)
+            return
+          }
+          sb.addEventListener('updateend', () => {
+            evict()
+            pump()
+            if (drainWait !== null) {
+              const w = drainWait
+              drainWait = null
+              w()
+            }
+            if (queue.length === 0 && streamDone) finish()
+          })
+          sb.addEventListener('error', () => this.fail(new Error('source buffer error')))
+          if (head.length > 0) {
+            queue.push(head)
+            queuedBytes += head.length
+          }
+          pump()
+          video.play().catch((e) => this.fail(e))
+        } else {
+          // Wait for the previous window's queued buffers to finish appending
+          // before shifting timestampOffset to the end of its buffered range.
+          await waitIdle()
+          if (this.disposed) return
+          try {
+            if (finalMime !== currentMime && typeof sb.changeType === 'function') {
+              sb.changeType(finalMime)
+              currentMime = finalMime
+            }
+            const end = sb.buffered.length > 0 ? sb.buffered.end(sb.buffered.length - 1) : 0
+            sb.timestampOffset = end
+          } catch (e) {
+            this.fail(e)
+            return
+          }
+          if (head.length > 0) {
+            queue.push(head)
+            queuedBytes += head.length
+          }
           pump()
         }
-        while (overBuffer()) {
-          await new Promise((resolve) => {
-            drainWait = resolve
-          })
+
+        // 2) Stream the rest of this window with byte-based backpressure.
+        for (;;) {
+          if (this.disposed) return
+          const chunk = await reader.read()
+          if (this.disposed) return
+          if (chunk.done) break
+          if (chunk.value) {
+            queue.push(chunk.value)
+            queuedBytes += chunk.value.length
+            pump()
+          }
+          while (overBuffer()) {
+            await new Promise((resolve) => {
+              drainWait = resolve
+            })
+          }
         }
       }
+
+      streamDone = true
+      if (queue.length === 0 && (sb === null || !sb.updating)) finish()
     } catch (e) {
       if (!this.disposed) this.fail(e)
     }

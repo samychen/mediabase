@@ -104,29 +104,23 @@ export default {
 
     const startRecordingWindow = () => {
       if (chain === null) return
-      const entry = chain.playlist[chain.index]
-      if (entry === undefined || entry.url === '') { setState('error', '窗口无地址'); return }
+      const urls = chain.playlist.slice(chain.index).map((e) => e.url).filter((u) => u !== '')
+      if (urls.length === 0) { setState('error', '窗口无地址'); return }
       teardown()
       mse = new MsePlayer(video, (mseState, mseDetail) => {
         if (mseState === 'opening') setState('connecting')
         else if (mseState === 'playing') setState('live')
         else if (mseState === 'ended') {
-          // 跨窗自动前进：末窗收尾清台，否则 index 前进并重挂载到下一窗口。
-          if (chain.index < chain.playlist.length - 1) {
-            chain.index += 1
-            startRecordingWindow()
-          } else {
-            chain = null
-            setState('idle')
-            renderChrome()
-          }
+          chain = null
+          setState('idle')
+          renderChrome()
         } else setState('error', mseDetail === 'mse-unsupported' ? '此浏览器不支持 MSE' : (mseDetail ?? '回放错误'))
       })
       video.addEventListener('progress', onProgress)
       video.addEventListener('timeupdate', onTime)
       video.addEventListener('playing', onPlaying)
       video.addEventListener('error', onError)
-      void mse.play(entry.url)
+      void mse.playChain(urls)
     }
 
     // ---- 舞台装配 -------------------------------------------------------------
@@ -169,20 +163,27 @@ export default {
       if (chain === null) return
       const v = Number(scrub.value)
       if (!Number.isFinite(v)) return
-      const pos = chainLocate(chain.playlist, v)
-      if (pos.index !== chain.index) {
-        pendingSeekMs = pos.relMs / 1000
-        chain.index = pos.index
-        startRecordingWindow()
-      } else if (video !== null) {
-        const rel = pos.relMs / 1000
-        if (video.buffered.length > 0) {
-          const bufStart = video.buffered.start(0)
-          video.currentTime = rel < bufStart ? bufStart : rel
-        } else {
-          pendingSeekMs = rel
+      const startOffsetMs = chainOffsetMs(chain.playlist, chain.index)
+      const relSec = (v - startOffsetMs) / 1000
+      if (video !== null && relSec >= 0 && video.buffered.length > 0) {
+        // Check if target time is already inside the gapless single-MediaSource buffer.
+        let bufferedHit = false
+        for (let b = 0; b < video.buffered.length; b++) {
+          if (relSec >= video.buffered.start(b) && relSec <= video.buffered.end(b)) {
+            bufferedHit = true
+            break
+          }
+        }
+        if (bufferedHit) {
+          video.currentTime = relSec
+          chainTime.textContent = `${fmtDur(Math.min(v, chainTotalMs(chain.playlist)) / 1000)} / ${fmtDur(chainTotalMs(chain.playlist) / 1000)}`
+          return
         }
       }
+      const pos = chainLocate(chain.playlist, v)
+      pendingSeekMs = pos.relMs / 1000
+      chain.index = pos.index
+      startRecordingWindow()
       chainTime.textContent = `${fmtDur(Math.min(v, chainTotalMs(chain.playlist)) / 1000)} / ${fmtDur(chainTotalMs(chain.playlist) / 1000)}`
     })
 
