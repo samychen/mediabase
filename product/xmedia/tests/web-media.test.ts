@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fmp4CodecString } from '../apps/web/src/plugins/lib/mse.ts'
+import { fmp4CodecString, Fmp4TrunSanitizer } from '../apps/web/src/plugins/lib/mse.ts'
 import { chainSeconds, locateInChain, locateInSlot, parseSyncPayload, encodeSyncPayload } from '../apps/web/src/plugins/lib/sync-math.ts'
 import { chainLocate, chainOffsetMs, chainTotalMs } from '../apps/web/src/plugins/lib/chain.ts'
 import { configDiff, groupConfig, seedDraft } from '../apps/web/src/plugins/lib/conf.ts'
@@ -52,6 +52,41 @@ describe('xmedia web media utilities', () => {
     expect(fmp4CodecString(init.subarray(0, 12))).toBeUndefined()
     expect(fmp4CodecString(init.subarray(0, init.length - 4))).toBeUndefined()
     expect(fmp4CodecString(init)).toBe('video/mp4; codecs="avc1.42C01E"')
+  })
+
+  it('Fmp4TrunSanitizer redistributes zero-duration samples across arbitrary stream chunks', () => {
+    const u32be = (v: number): Uint8Array => new Uint8Array([(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff])
+    const readU32 = (b: Uint8Array, o: number): number => (((b[o] ?? 0) << 24) | ((b[o + 1] ?? 0) << 16) | ((b[o + 2] ?? 0) << 8) | (b[o + 3] ?? 0)) >>> 0
+    // trun flags=0x000301 (data_offset + sample_duration + sample_size), count=5
+    const trunPayload = concatBytes(
+      u32be(0x00000301),
+      u32be(5),
+      u32be(128), // data_offset
+      u32be(2970), u32be(100),
+      u32be(0), u32be(100),
+      u32be(3060), u32be(100),
+      u32be(0), u32be(100),
+      u32be(0), u32be(100),
+    )
+    const moof = box('moof', box('traf', box('trun', trunPayload)))
+    const mdat = box('mdat', new Uint8Array(64).fill(0xaa))
+    const stream = concatBytes(box('ftyp', new Uint8Array(8)), moof, mdat)
+
+    // Feed in tiny 7-byte chunks to verify box-boundary reassembly
+    const sanitizer = new Fmp4TrunSanitizer()
+    const chunks: Uint8Array[] = []
+    for (let i = 0; i < stream.length; i += 7) {
+      chunks.push(...sanitizer.push(stream.subarray(i, Math.min(i + 7, stream.length))))
+    }
+    chunks.push(...sanitizer.flush())
+    const out = concatBytes(...chunks)
+    expect(out.length).toBe(stream.length)
+
+    // Read patched durations inside moof -> traf -> trun (offset: ftyp(16) + moof(8) + traf(8) + trun(8) + flags(4) + count(4) + dataOffset(4) = 52)
+    const durs: number[] = []
+    for (let i = 0; i < 5; i++) durs.push(readU32(out, 52 + i * 8))
+    expect(durs).toEqual([1485, 1485, 1020, 1020, 1020])
+    expect(durs.reduce((a, b) => a + b, 0)).toBe(2970 + 3060)
   })
 
   it('sync-math and chain helpers locate windows consistently', () => {

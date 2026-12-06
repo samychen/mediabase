@@ -2,7 +2,7 @@ var __defProp = Object.defineProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 import { startWhep, nativeHlsSupported } from "../whep.js";
-import { i as isHlsSupported, s as startHls } from "../assets/hls-DYzJKdKu.js";
+import { i as isHlsSupported, s as startHls } from "../assets/hls-Bz63Z4kb.js";
 import "../assets/hls-DEoHuuT4.js";
 const BUILTIN_PRESETS = [
   { id: "passthrough", name: "直通 (无转码)", videoCodec: "copy", audioCodec: "copy", videoBitrate: 0, audioBitrate: 0, width: 0, height: 0, fps: 0, gop: 0, profile: "", desc: "原封不动转发，适合已是标准编码的源" },
@@ -822,8 +822,15 @@ HLS   ${viewers.hls ?? ""}`;
       }
       const result = await call("xmedia.publish.start", params);
       if (result && !result.error && result.jobId) {
-        if (!isAbrChild) currentJobId = result.jobId;
-        else currentMultiJobIds.push(result.jobId);
+        if (!isAbrChild) {
+          currentJobId = result.jobId;
+          if (result.viewers) {
+            viewers = result.viewers;
+            renderUrls();
+          }
+        } else {
+          currentMultiJobIds.push(result.jobId);
+        }
       }
       show(result);
       return result;

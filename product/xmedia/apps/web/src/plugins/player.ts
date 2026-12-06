@@ -1,4 +1,4 @@
-import { MsePlayer } from './lib/mse.js'
+import { MsePlayer, isSafariWebKit } from './lib/mse.js'
 import { chainLocate, chainOffsetMs, chainTotalMs } from './lib/chain.js'
 import { fmtDur } from './lib/_lib.js'
 import type { PlaybackEntry } from './lib/sync-math.js'
@@ -129,13 +129,22 @@ const plugin: UiPanelDef = {
 
     const startRecordingWindow = (): void => {
       if (chain === null || video === null) return
-      const urls = chain.playlist.slice(chain.index).map((e) => e.url).filter((u) => u !== '')
+      const singleWindow = isSafariWebKit()
+      const curEntry = chain.playlist[chain.index]
+      const urls = singleWindow
+        ? (curEntry && curEntry.url !== '' ? [curEntry.url] : [])
+        : chain.playlist.slice(chain.index).map((e) => e.url).filter((u) => u !== '')
       if (urls.length === 0) { setState('error', '窗口无地址'); return }
       teardown()
       mse = new MsePlayer(video, (mseState, mseDetail) => {
         if (mseState === 'opening') setState('connecting')
         else if (mseState === 'playing') setState('live')
         else if (mseState === 'ended') {
+          if (singleWindow && chain !== null && chain.index + 1 < chain.playlist.length) {
+            chain.index += 1
+            startRecordingWindow()
+            return
+          }
           chain = null
           setState('idle')
           renderChrome()

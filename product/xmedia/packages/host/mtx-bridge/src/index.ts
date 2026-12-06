@@ -447,6 +447,11 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     }
     mtxStarting = true
     mtxError = null
+    const boot: {
+      lastOutput: string
+      spawnErr: string | null
+      exitInfo: { code: number | null; signal: NodeJS.Signals | null } | null
+    } = { lastOutput: '', spawnErr: null, exitInfo: null }
     try {
       if (!childAlive(mtxChild)) {
         const child = spawn(mtxBinary, [mtxConfigFile], {
@@ -456,16 +461,21 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
         mtxChild = child
         const relay = (chunk: Buffer): void => {
           const line = String(chunk).trimEnd()
-          if (line !== '') log.debug('[mediamtx]', { line })
+          if (line !== '') {
+            boot.lastOutput = line.split('\n').pop()?.trim() ?? boot.lastOutput
+            log.debug('[mediamtx]', { line })
+          }
         }
         child.stdout?.on('data', relay)
         child.stderr?.on('data', relay)
         child.on('error', (err) => {
+          boot.spawnErr = err.message
           mtxError = err.message
           mtxChild = null
           log.warn('MediaMTX 进程启动失败', { error: err.message })
         })
         child.on('exit', (code, signal) => {
+          boot.exitInfo = { code, signal }
           if (mtxChild === child) mtxChild = null
           log.warn('MediaMTX 进程退出', { code, signal })
           ctx.events.emit('mediamtx.process', { phase: 'exit', code, signal })
@@ -480,6 +490,21 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
       while (Date.now() < deadline) {
         await sleep(200)
         if (await probeOnline()) return readStatus()
+        if (boot.spawnErr !== null) {
+          mtxError = `MediaMTX 启动失败 (${mtxBinary}): ${boot.spawnErr}`
+          throw new RpcError(RpcCode.UNAVAILABLE, mtxError, undefined, {
+            messageKey: 'mediamtx.startFailed',
+            messageParams: { detail: boot.spawnErr },
+          })
+        }
+        if (boot.exitInfo !== null) {
+          const detail = boot.lastOutput !== '' ? `：${boot.lastOutput}` : ''
+          mtxError = `MediaMTX 进程启动后立即退出 (code=${boot.exitInfo.code ?? 'null'}${boot.exitInfo.signal ? `, signal=${boot.exitInfo.signal}` : ''})${detail}`
+          throw new RpcError(RpcCode.UNAVAILABLE, mtxError, undefined, {
+            messageKey: 'mediamtx.startExited',
+            messageParams: { detail: boot.lastOutput || String(boot.exitInfo.code ?? 'unknown') },
+          })
+        }
       }
       mtxError = `MediaMTX API 在 ${waitMs}ms 内未响应: ${activeServer().url}`
       throw new RpcError(RpcCode.UNAVAILABLE, mtxError, undefined, {

@@ -938,8 +938,15 @@ const plugin: UiPanelDef = {
 
       const result = await call<PublishStatus>('xmedia.publish.start', params)
       if (result && !result.error && result.jobId) {
-        if (!isAbrChild) currentJobId = result.jobId
-        else currentMultiJobIds.push(result.jobId)
+        if (!isAbrChild) {
+          currentJobId = result.jobId
+          if (result.viewers) {
+            viewers = result.viewers
+            renderUrls()
+          }
+        } else {
+          currentMultiJobIds.push(result.jobId)
+        }
       }
       show(result)
       return result as PublishStatus & { error?: unknown }

@@ -12,6 +12,9 @@ services:
     image: bluenviron/mediamtx:latest
     container_name: mediabase-mediamtx
     restart: unless-stopped
+    environment:
+      - MTX_LOGDESTINATIONS=stdout,file
+      - MTX_LOGFILE=/var/log/mediamtx/mediamtx.log
     volumes:
       - ./product/xmedia/mediamtx.yml:/mediamtx.yml:ro
       - mediamtx-recordings:/recordings

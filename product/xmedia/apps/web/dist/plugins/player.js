@@ -1,4 +1,4 @@
-import { MsePlayer } from "./lib/mse.js";
+import { MsePlayer, isSafariWebKit } from "./lib/mse.js";
 import { chainOffsetMs, chainLocate, chainTotalMs } from "./lib/chain.js";
 import { b as fmtDur } from "../assets/_lib-uv4cCvQz.js";
 import "../assets/mp4box-B8Dr3sm0.js";
@@ -111,7 +111,9 @@ const plugin = {
     };
     const startRecordingWindow = () => {
       if (chain === null || video === null) return;
-      const urls = chain.playlist.slice(chain.index).map((e) => e.url).filter((u) => u !== "");
+      const singleWindow = isSafariWebKit();
+      const curEntry = chain.playlist[chain.index];
+      const urls = singleWindow ? curEntry && curEntry.url !== "" ? [curEntry.url] : [] : chain.playlist.slice(chain.index).map((e) => e.url).filter((u) => u !== "");
       if (urls.length === 0) {
         setState("error", "窗口无地址");
         return;
@@ -121,6 +123,11 @@ const plugin = {
         if (mseState === "opening") setState("connecting");
         else if (mseState === "playing") setState("live");
         else if (mseState === "ended") {
+          if (singleWindow && chain !== null && chain.index + 1 < chain.playlist.length) {
+            chain.index += 1;
+            startRecordingWindow();
+            return;
+          }
           chain = null;
           setState("idle");
           renderChrome();

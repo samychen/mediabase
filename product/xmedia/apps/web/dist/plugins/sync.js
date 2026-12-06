@@ -1,6 +1,6 @@
 import { startWhep, nativeHlsSupported } from "../whep.js";
-import { i as isHlsSupported, s as startHls } from "../assets/hls-DYzJKdKu.js";
-import { MsePlayer } from "./lib/mse.js";
+import { i as isHlsSupported, s as startHls } from "../assets/hls-Bz63Z4kb.js";
+import { isSafariWebKit, MsePlayer } from "./lib/mse.js";
 import { chainOffsetMs } from "./lib/chain.js";
 import { SYNC_MAX_SLOTS, firstFreeSlot, parseSyncPayload, chainSeconds, syncRange, locateInSlot, locateInChain } from "./lib/sync-math.js";
 import { a as fmtClock, b as fmtDur } from "../assets/_lib-uv4cCvQz.js";
@@ -165,7 +165,7 @@ const plugin = {
       };
       video.addEventListener("playing", guard);
       guards[i] = () => video.removeEventListener("playing", guard);
-      if (align === "chain") {
+      if (align === "chain" && !isSafariWebKit()) {
         const urls = slot.entries.slice(entryIndex).map((e) => e.url).filter((u) => u !== "");
         void player.playChain(urls);
       } else {
@@ -276,7 +276,8 @@ const plugin = {
           posEl.textContent = `${pos.entryIndex + 1}/${slot.entries.length}`;
         }
         const curAttached = attached[i] ?? -1;
-        if (align === "chain") {
+        const singleWindow = isSafariWebKit();
+        if (align === "chain" && !singleWindow) {
           if (curAttached < 0 || pos.entryIndex < curAttached) {
             attachCell(i, slot, pos.entryIndex);
           }
@@ -291,7 +292,7 @@ const plugin = {
           continue;
         }
         notes[i] = "";
-        const targetRel = align === "chain" ? Math.max(0, (globalMs - chainOffsetMs(slot.entries, attached[i] ?? 0)) / 1e3) : pos.rel;
+        const targetRel = align === "chain" && !singleWindow ? Math.max(0, (globalMs - chainOffsetMs(slot.entries, attached[i] ?? 0)) / 1e3) : pos.rel;
         if (video.buffered.length > 0) {
           const drift = targetRel - video.currentTime;
           const absDrift = Math.abs(drift);

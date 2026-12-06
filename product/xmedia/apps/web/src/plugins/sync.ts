@@ -1,6 +1,6 @@
 import { startWhep, nativeHlsSupported } from '../whep.js'
 import { isHlsSupported, startHls } from './lib/hls.js'
-import { MsePlayer } from './lib/mse.js'
+import { MsePlayer, isSafariWebKit } from './lib/mse.js'
 import { chainOffsetMs } from './lib/chain.js'
 import {
   chainSeconds,
@@ -191,7 +191,7 @@ const plugin: UiPanelDef = {
       const guard = () => { if (!playing) video.pause() }
       video.addEventListener('playing', guard)
       guards[i] = () => video.removeEventListener('playing', guard)
-      if (align === 'chain') {
+      if (align === 'chain' && !isSafariWebKit()) {
         const urls = slot.entries.slice(entryIndex).map((e) => e.url).filter((u) => u !== '')
         void player.playChain(urls)
       } else {
@@ -295,7 +295,8 @@ const plugin: UiPanelDef = {
           posEl.textContent = `${pos.entryIndex + 1}/${slot.entries.length}`
         }
         const curAttached = attached[i] ?? -1
-        if (align === 'chain') {
+        const singleWindow = isSafariWebKit()
+        if (align === 'chain' && !singleWindow) {
           if (curAttached < 0 || pos.entryIndex < curAttached) {
             attachCell(i, slot, pos.entryIndex)
           }
@@ -310,7 +311,7 @@ const plugin: UiPanelDef = {
           continue
         }
         notes[i] = ''
-        const targetRel = align === 'chain'
+        const targetRel = (align === 'chain' && !singleWindow)
           ? Math.max(0, (globalMs - chainOffsetMs(slot.entries, attached[i] ?? 0)) / 1000)
           : pos.rel
         if (video.buffered.length > 0) {

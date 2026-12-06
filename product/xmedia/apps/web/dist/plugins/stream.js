@@ -61,7 +61,7 @@ class MiniChart {
   formatValue(v) {
     if (v >= 1e9) return (v / 1e9).toFixed(1) + "G";
     if (v >= 1e6) return (v / 1e6).toFixed(1) + "M";
-    if (v >= 1e3) return (v / this.maxValue ? (v / 1e3).toFixed(1) : "0") + "K";
+    if (v >= 1e3) return (v / 1e3).toFixed(1) + "K";
     return String(Math.round(v));
   }
 }
@@ -257,6 +257,9 @@ ${rows.join("\n")}` : "";
     let allPaths = [];
     let pathSearch = "";
     let pathFilter = "";
+    let lastApiRttMs = void 0;
+    const prevPathSample = /* @__PURE__ */ new Map();
+    const prevSessSample = /* @__PURE__ */ new Map();
     const updateBatchButtons = () => {
       const checked = $id(el, "stream-body").querySelectorAll(".path-check:checked");
       const bar = $id(el, "batch-bar");
@@ -305,14 +308,31 @@ ${rows.join("\n")}` : "";
       updateBatchButtons();
     };
     const renderPaths = (paths) => {
-      allPaths = Array.isArray(paths) ? paths : [];
+      const now = Date.now();
+      const list = Array.isArray(paths) ? paths : [];
+      allPaths = list.map((p) => {
+        const inB = typeof p.inboundBytes === "number" ? p.inboundBytes : 0;
+        const outB = typeof p.outboundBytes === "number" ? p.outboundBytes : 0;
+        const prev = prevPathSample.get(p.name);
+        let inBps = p.inboundBps ?? 0;
+        let outBps = p.outboundBps ?? 0;
+        if (prev && now > prev.ts) {
+          const dtSec = (now - prev.ts) / 1e3;
+          if (inB >= prev.inBytes) inBps = Math.round((inB - prev.inBytes) * 8 / dtSec);
+          if (outB >= prev.outBytes) outBps = Math.round((outB - prev.outBytes) * 8 / dtSec);
+        }
+        prevPathSample.set(p.name, { inBytes: inB, outBytes: outB, ts: now });
+        return { ...p, inboundBps: inBps, outboundBps: outBps };
+      });
       applyPathFilters();
     };
     const refreshPaths = async () => {
+      const t0 = performance.now();
       try {
         const value = await call("mediamtx.paths.list");
+        lastApiRttMs = Math.max(1, Math.round(performance.now() - t0));
         renderPaths((value == null ? void 0 : value.paths) ?? []);
-        return (value == null ? void 0 : value.paths) ?? [];
+        return allPaths;
       } catch (e) {
         $id(el, "stream-body").innerHTML = `<tr><td colspan="10">MediaMTX API 不可达: ${String(e)}</td></tr>`;
         return [];
@@ -362,8 +382,8 @@ ${rows.join("\n")}` : "";
         { label: "就绪路径", value: m.pathsReady ?? 0, unit: "", color: "var(--xm-ok)" },
         { label: "未就绪", value: m.pathsNotReady ?? 0, unit: "", color: "var(--xm-warn)" },
         { label: "总观看者", value: m.totalReaders ?? 0, unit: "", color: "var(--xm-accent)" },
-        { label: "总入流", value: fmtBitrate(m.totalInboundBps ?? 0), unit: "/s", color: "#06b6d4" },
-        { label: "总出流", value: fmtBitrate(m.totalOutboundBps ?? 0), unit: "/s", color: "#a855f7" },
+        { label: "总入流", value: fmtBitrate(m.totalInboundBps ?? 0), unit: "", color: "#06b6d4" },
+        { label: "总出流", value: fmtBitrate(m.totalOutboundBps ?? 0), unit: "", color: "#a855f7" },
         { label: "活跃会话", value: m.totalSessions ?? 0, unit: "", color: "#f59e0b" }
       ];
       wrap.innerHTML = cards.map((c) => `
@@ -381,26 +401,26 @@ ${rows.join("\n")}` : "";
         <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">就绪路径数</div><canvas id="chart-ready" style="width:100%;height:70px"></canvas><div class="label" id="chart-ready-val">—</div></div>
         <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">观看者总数</div><canvas id="chart-readers" style="width:100%;height:70px"></canvas><div class="label" id="chart-readers-val">—</div></div>
         <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">活跃会话数</div><canvas id="chart-sessions" style="width:100%;height:70px"></canvas><div class="label" id="chart-sessions-val">—</div></div>
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">平均延迟 (ms)</div><canvas id="chart-latency" style="width:100%;height:70px"></canvas><div class="label" id="chart-latency-val">—</div></div>
+        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">控制面响应 (ms)</div><canvas id="chart-latency" style="width:100%;height:70px"></canvas><div class="label" id="chart-latency-val">—</div></div>
       `;
       charts = {
         in: new MiniChart($id(el, "chart-in"), { color: "#06b6d4" }),
         out: new MiniChart($id(el, "chart-out"), { color: "#a855f7" }),
-        ready: new MiniChart($id(el, "chart-ready"), { color: "var(--xm-ok)" }),
-        readers: new MiniChart($id(el, "chart-readers"), { color: "var(--xm-accent)" }),
+        ready: new MiniChart($id(el, "chart-ready"), { color: "#10b981" }),
+        readers: new MiniChart($id(el, "chart-readers"), { color: "#3b82f6" }),
         sessions: new MiniChart($id(el, "chart-sessions"), { color: "#f59e0b" }),
-        latency: new MiniChart($id(el, "chart-latency"), { color: "var(--xm-warn)" })
+        latency: new MiniChart($id(el, "chart-latency"), { color: "#ef4444" })
       };
     };
     const updateChartsFromMetrics = (m) => {
       if (!m) return;
       if (charts.in) {
         charts.in.push(m.totalInboundBps ?? 0);
-        $id(el, "chart-in-val").textContent = fmtBitrate(m.totalInboundBps ?? 0) + "/s";
+        $id(el, "chart-in-val").textContent = fmtBitrate(m.totalInboundBps ?? 0);
       }
       if (charts.out) {
         charts.out.push(m.totalOutboundBps ?? 0);
-        $id(el, "chart-out-val").textContent = fmtBitrate(m.totalOutboundBps ?? 0) + "/s";
+        $id(el, "chart-out-val").textContent = fmtBitrate(m.totalOutboundBps ?? 0);
       }
       if (charts.ready) {
         charts.ready.push(m.pathsReady ?? 0);
@@ -419,16 +439,48 @@ ${rows.join("\n")}` : "";
         $id(el, "chart-latency-val").textContent = `${m.avgLatencyMs} ms`;
       }
     };
+    const synthesizeMetrics = (prom) => {
+      const pathsReady = (prom == null ? void 0 : prom.pathsReady) ?? allPaths.filter((p) => p.ready).length;
+      const pathsNotReady = (prom == null ? void 0 : prom.pathsNotReady) ?? allPaths.filter((p) => !p.ready).length;
+      const totalReaders = (prom == null ? void 0 : prom.totalReaders) ?? allPaths.reduce((sum, p) => sum + (p.readers ?? 0), 0);
+      let totalInboundBps = allPaths.reduce((sum, p) => sum + (p.inboundBps ?? 0), 0);
+      let totalOutboundBps = allPaths.reduce((sum, p) => sum + (p.outboundBps ?? 0), 0);
+      const now = Date.now();
+      let sessInBps = 0;
+      let sessOutBps = 0;
+      for (const s of allSessions) {
+        const b = typeof s.bytes === "number" ? s.bytes : 0;
+        const prev = prevSessSample.get(s.id);
+        if (prev && now > prev.ts && b >= prev.bytes) {
+          const bps = Math.round((b - prev.bytes) * 8 / ((now - prev.ts) / 1e3));
+          if (/publish/i.test(String(s.detail ?? ""))) sessInBps += bps;
+          else sessOutBps += bps;
+        }
+        prevSessSample.set(s.id, { bytes: b, ts: now });
+      }
+      if (totalInboundBps === 0 && sessInBps > 0) totalInboundBps = sessInBps;
+      if (totalOutboundBps === 0 && sessOutBps > 0) totalOutboundBps = sessOutBps;
+      return {
+        pathsReady,
+        pathsNotReady,
+        totalReaders,
+        totalInboundBps,
+        totalOutboundBps,
+        totalSessions: allSessions.length,
+        avgLatencyMs: lastApiRttMs ?? 0
+      };
+    };
     const refreshMetrics = async () => {
+      let prom;
       try {
         const value = await call("mediamtx.metrics");
-        if (value == null ? void 0 : value.error) return void 0;
-        renderMetricCards(value);
-        updateChartsFromMetrics(value);
-        return value;
+        if (value && !value.error) prom = value;
       } catch {
-        return void 0;
       }
+      const payload = synthesizeMetrics(prom);
+      renderMetricCards(payload);
+      updateChartsFromMetrics(payload);
+      return payload;
     };
     const renderRecPaths = (recordings) => {
       const sel = $id(el, "rec-path");
@@ -491,9 +543,9 @@ ${rows.join("\n")}` : "";
         refreshEndpoints(),
         refreshPaths(),
         refreshSessions(),
-        refreshMetrics(),
         refreshRecordings()
       ]);
+      await refreshMetrics();
       return { refreshed: true, failed: results.filter((r) => r.status === "rejected").length };
     };
     const openPatchModal = async (name) => {
@@ -876,13 +928,14 @@ ${rows.join("\n")}` : "";
       var _a;
       if ((_a = e.target) == null ? void 0 : _a.matches(".path-check")) updateBatchButtons();
     });
+    initCharts();
     void refreshAll().then(() => {
-      initCharts();
       setInterval(() => {
         void refreshAll();
       }, 5e3);
-      setInterval(() => {
-        void refreshMetrics();
+      setInterval(async () => {
+        await Promise.allSettled([refreshPaths(), refreshSessions()]);
+        await refreshMetrics();
       }, 3e3);
     });
   }

@@ -17,8 +17,9 @@
 # tighten MediaMTX auth/TLS yourself.
 
 logLevel: info
-logDestinations: [stdout, file]
-logFile: /var/log/mediamtx/mediamtx.log
+# Default to stdout so local (non-root macOS/Linux) runs work without /var/log/mediamtx.
+# Docker Compose enables file logging via MTX_LOGDESTINATIONS / MTX_LOGFILE env vars.
+logDestinations: [stdout]
 
 # The v3 API is enabled ONLY so verify.mjs can assert that a publisher really
 # arrived (path.ready). It is not used by the product's control plane.
@@ -30,7 +31,8 @@ logFile: /var/log/mediamtx/mediamtx.log
 api: true
 apiAddress: :9997
 
-metrics: false
+metrics: true
+metricsAddress: :9998
 
 # MediaMTX v1.22 gates the v3 API behind the auth subsystem: the default
 # `any` user has publish/read/playback but NOT `api`, so /v3/* answers 401
@@ -66,10 +68,17 @@ rtmpAddress: :1935
 webrtc: true
 webrtcAddress: :8889
 
-# Native HLS is a zero-dependency fallback for Safari/iOS. No hls.js: this
-# product keeps the front end dependency-free.
+# Native HLS is a zero-dependency fallback for Safari/iOS.
+# Over plain HTTP (:8888), Apple Safari rejects LL-HLS (the default `lowLatency`
+# variant requires HTTPS/TLS) with MEDIA_ERR_SRC_NOT_SUPPORTED (media error 4).
+# `mpegts` works over plain HTTP in both Safari native HLS and hls.js, and
+# `hlsAlwaysRemux: true` keeps segments warm so clicking HLS fallback won't hit
+# a cold-start 404.
 hls: true
 hlsAddress: :8888
+hlsVariant: mpegts
+hlsAlwaysRemux: true
+hlsSegmentDuration: 1s
 
 # Everything else is switched off: the acceptance is about the encode+publish
 # path and the browser's native player, not about ingesting other protocols.
