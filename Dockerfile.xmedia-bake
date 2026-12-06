@@ -90,7 +90,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libavdevice60 \
     libswresample4 \
     libyuv0 \
-    libssl3 \
+    libssl3t64 \
     libgl1 \
     libegl1 \
     libgles2 \
@@ -104,12 +104,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxrender1 \
     libxtst6 \
     libnss3 \
-    libatk1.0-0 \
-    libatk-bridge2.0-0 \
-    libcups2 \
+    libatk1.0-0t64 \
+    libatk-bridge2.0-0t64 \
+    libcups2t64 \
     libdrm2 \
     libgbm1 \
-    libasound2 \
+    libasound2t64 \
     libfontconfig1 \
     && rm -rf /var/lib/apt/lists/*
 

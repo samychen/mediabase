@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>mediabase 上线检查表</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --border: #e3e6ea;
+    --text: #1f2329;
+    --muted: #8a919f;
+    --pass: #2ea121;
+    --fail: #d03050;
+    --accent: #3370ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px 16px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.6;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 28px 32px;
+    box-shadow: 0 1px 3px rgba(0,0,0,.04);
+  }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+  .bar {
+    display: flex; align-items: center; gap: 12px;
+    margin-bottom: 20px; font-size: 13px; color: var(--muted);
+  }
+  .progress {
+    flex: 1; height: 8px; background: #eef0f3; border-radius: 6px; overflow: hidden;
+  }
+  .progress > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 12px 10px; border-bottom: 1px solid var(--border); font-size: 14px; vertical-align: middle; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  td.num { width: 36px; color: var(--muted); }
+  td.done { width: 52px; text-align: center; }
+  td.concl { width: 130px; }
+  .item-name { font-weight: 600; }
+  .item-desc { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; font-weight: 400; }
+  input[type=checkbox] { width: 18px; height: 18px; cursor: pointer; accent-color: var(--accent); }
+  select {
+    width: 100%; padding: 6px 8px; border: 1px solid var(--border);
+    border-radius: 7px; background: #fff; font-size: 13px; cursor: pointer; color: var(--text);
+  }
+  select.pass { border-color: var(--pass); color: var(--pass); background: #f2fbf3; font-weight: 600; }
+  select.fail { border-color: var(--fail); color: var(--fail); background: #fef2f4; font-weight: 600; }
+  tr.is-done .item-name { color: var(--muted); text-decoration: line-through; }
+  tr.is-fail { background: #fef2f4; }
+  tr.is-fail .item-name { color: var(--fail); text-decoration: none; }
+  .err-wrap { margin-top: 8px; }
+  .err-msg {
+    width: 100%; padding: 7px 10px; border: 1px solid var(--border);
+    border-radius: 7px; background: #fbfbfc; font-size: 13px; color: var(--text);
+  }
+  .err-msg::placeholder { color: #c0c4cc; }
+  tr.is-fail .err-msg { border-color: var(--fail); background: #fff; }
+  .actions { margin-top: 22px; display: flex; gap: 10px; flex-wrap: wrap; }
+  button {
+    border: 1px solid var(--border); background: #fff; color: var(--text);
+    padding: 8px 16px; border-radius: 8px; font-size: 13px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  .print-hint { margin-top: 14px; font-size: 12px; color: var(--muted); }
+  @media print {
+    body { background: #fff; padding: 0; }
+    .card { box-shadow: none; border: none; padding: 0; }
+    .actions, .print-hint { display: none; }
+    select { border: none; -webkit-appearance: none; appearance: none; }
+    .err-msg { border: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>mediabase 上线检查表</h1>
+    <div class="sub">版本 v1.0 · 更新 2026-12-06 · 适用 Docker Compose 部署</div>
+
+    <div class="bar">
+      <span id="progressText">已完成 0 / 8</span>
+      <div class="progress"><i id="progressBar"></i></div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th class="num">#</th>
+          <th>检查项</th>
+          <th class="done">完成</th>
+          <th class="concl">结论</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="num">1</td>
+          <td><span class="item-name">SSL 证书</span><span class="item-desc">证书挂载到 /etc/nginx/certs/，改 nginx.conf 启用 443</span><div class="err-wrap"><input type="text" class="err-msg" placeholder="报错信息（选 Fail 时填写）"></div></td>
+          <td class="done"><input type="checkbox" class="chk"></td>
+          <td class="concl"><select class="sel"><option value="">请选择</option><option value="Pass">Pass</option><option value="Fail">Fail</option></select></td>
+        </tr>
+        <tr>
+          <td class="num">2</td>
+          <td><span class="item-name">MediaMTX 认证</span><span class="item-desc">mediamtx.yml 加 rtmpAuth / hlsAuth / webrtcAuth</span><div class="err-wrap"><input type="text" class="err-msg" placeholder="报错信息（选 Fail 时填写）"></div></td>
+          <td class="done"><input type="checkbox" class="chk"></td>
+          <td class="concl"><select class="sel"><option value="">请选择</option><option value="Pass">Pass</option><option value="Fail">Fail</option></select></td>
+        </tr>
+        <tr>
+          <td class="num">3</td>
+          <td><span class="item-name">Host Token</span><span class="item-desc">设置 MEDIABASE_TOKEN 保护 API / RPC</span><div class="err-wrap"><input type="text" class="err-msg" placeholder="报错信息（选 Fail 时填写）"></div></td>
+          <td class="done"><input type="checkbox" class="chk"></td>
+          <td class="concl"><select class="sel"><option value="">请选择</option><option value="Pass">Pass</option><option value="Fail">Fail</option></select></td>
+        </tr>
+        <tr>
+          <td class="num">4</td>
+          <td><span class="item-name">访问控制</span><span class="item-desc">Nginx /media/api/ 仅限内网访问</span><div class="err-wrap"><input type="text" class="err-msg" placeholder="报错信息（选 Fail 时填写）"></div></td>
+          <td class="done"><input type="checkbox" class="chk"></td>
+          <td class="concl"><select class="sel"><option value="">请选择</option><option value="Pass">Pass</option><option value="Fail">Fail</option></select></td>
+        </tr>
+        <tr>
+          <td class="num">5</td>
+          <td><span class="item-name">日志轮转</span><span class="item-desc">已配置 max-size: 10m, max-file: 3</span><div class="err-wrap"><input type="text" class="err-msg" placeholder="报错信息（选 Fail 时填写）"></div></td>
+          <td class="done"><input type="checkbox" class="chk"></td>
+          <td class="concl"><select class="sel"><option value="">请选择</option><option value="Pass">Pass</option><option value="Fail">Fail</option></select></td>
+        </tr>
+        <tr>
+          <td class="num">6</td>
+          <td><span class="item-name">监控告警</span><span class="item-desc">覆盖 /health、/studio/api/projects、/api/health</span><div class="err-wrap"><input type="text" class="err-msg" placeholder="报错信息（选 Fail 时填写）"></div></td>
+          <td class="done"><input type="checkbox" class="chk"></td>
+          <td class="concl"><select class="sel"><option value="">请选择</option><option value="Pass">Pass</option><option value="Fail">Fail</option></select></td>
+        </tr>
+        <tr>
+          <td class="num">7</td>
+          <td><span class="item-name">定期备份</span><span class="item-desc">studio-projects 和 host-data 卷</span><div class="err-wrap"><input type="text" class="err-msg" placeholder="报错信息（选 Fail 时填写）"></div></td>
+          <td class="done"><input type="checkbox" class="chk"></td>
+          <td class="concl"><select class="sel"><option value="">请选择</option><option value="Pass">Pass</option><option value="Fail">Fail</option></select></td>
+        </tr>
+        <tr>
+          <td class="num">8</td>
+          <td><span class="item-name">灾难恢复</span><span class="item-desc">演练一次数据恢复流程</span><div class="err-wrap"><input type="text" class="err-msg" placeholder="报错信息（选 Fail 时填写）"></div></td>
+          <td class="done"><input type="checkbox" class="chk"></td>
+          <td class="concl"><select class="sel"><option value="">请选择</option><option value="Pass">Pass</option><option value="Fail">Fail</option></select></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="actions">
+      <button onclick="window.print()">打印 / 存为 PDF</button>
+      <button onclick="resetAll()">重置全部</button>
+    </div>
+    <div class="print-hint">提示：报错信息框常驻显示，结论选 Fail 时该行标红并自动聚焦，可直接输入；打印时自动隐藏按钮。</div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    // 结论 -> 完成状态联动：Pass 自动勾选，Fail 自动取消勾选
+    function syncDone(sel) {
+      var chk = sel.closest('tr').querySelector('.chk');
+      if (!chk) return;
+      if (sel.value === 'Pass') chk.checked = true;
+      else if (sel.value === 'Fail') chk.checked = false;
+    }
+
+    function refresh(sync) {
+      if (sync) {
+        document.querySelectorAll('.sel').forEach(syncDone);
+      }
+      var checks = document.querySelectorAll('.chk');
+      var done = 0, fail = 0;
+      checks.forEach(function (c) {
+        var tr = c.closest('tr');
+        if (c.checked) { done++; tr.classList.add('is-done'); }
+        else { tr.classList.remove('is-done'); }
+      });
+      document.querySelectorAll('.sel').forEach(function (s) {
+        var tr = s.closest('tr');
+        var err = tr.querySelector('.err-msg');
+        s.classList.remove('pass', 'fail');
+        tr.classList.remove('is-fail');
+        if (s.value === 'Pass') {
+          s.classList.add('pass');
+        } else if (s.value === 'Fail') {
+          s.classList.add('fail');
+          tr.classList.add('is-fail');
+          fail++;
+          if (err && !err.value) {
+            err.focus();
+            err.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          }
+        }
+      });
+      var pt = document.getElementById('progressText');
+      var pb = document.getElementById('progressBar');
+      if (pt) pt.textContent = '已完成 ' + done + ' / ' + checks.length + (fail ? ' · 失败 ' + fail : '');
+      if (pb) pb.style.width = (checks.length ? done / checks.length * 100 : 0) + '%';
+    }
+    document.querySelectorAll('.sel').forEach(function (el) {
+      el.addEventListener('change', function () { refresh(true); });
+    });
+    document.querySelectorAll('.chk').forEach(function (el) {
+      el.addEventListener('change', function () { refresh(false); });
+    });
+    window.resetAll = function () {
+      document.querySelectorAll('.chk').forEach(function (c) { c.checked = false; });
+      document.querySelectorAll('.sel').forEach(function (s) { s.value = ''; });
+      document.querySelectorAll('.err-msg').forEach(function (e) { e.value = ''; });
+      refresh(false);
+    };
+    refresh(false);
+  })();
+</script>
+</body>
+</html>

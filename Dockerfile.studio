@@ -1,6 +1,7 @@
-# xmedia Studio - Python HTTP server with xmedia-kit engine integration
-# NOTE: xmedia-kit engine must be pre-built. Run ./scripts/build-xmedia-kit.sh first,
-# or use the CI pipeline which builds and publishes the engine as a separate artifact.
+# xmedia Studio - Python HTTP server with Playwright-based export
+# This version works for preview/edit and iframe export (via pw_bake.mjs).
+# CEF-based export (html_bake/xmedia-bake) requires xmedia-kit engine which
+# must be built separately and mounted at /opt/xmedia-kit.
 
 FROM ubuntu:24.04 AS studio-runtime
 
@@ -10,6 +11,7 @@ ENV PYTHONUNBUFFERED=1
 ENV XMEDIA_STUDIO_PROJECTS=/data/projects
 ENV XMEDIA_PLAYWRIGHT_CORE=/app/venv/lib/python3.12/site-packages/playwright/driver
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+ENV NODE_ENV=production
 
 # Install runtime dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -26,8 +28,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libswresample4 \
     # libyuv
     libyuv0 \
-    # CEF runtime deps
-    libssl3 \
+    # CEF runtime deps (for xmedia-bridge if available)
+    libssl3t64 \
     libgl1 \
     libegl1 \
     libgles2 \
@@ -41,18 +43,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxrender1 \
     libxtst6 \
     libnss3 \
-    libatk1.0-0 \
-    libatk-bridge2.0-0 \
-    libcups2 \
+    libatk1.0-0t64 \
+    libatk-bridge2.0-0t64 \
+    libcups2t64 \
     libdrm2 \
     libgbm1 \
-    libasound2 \
+    libasound2t64 \
     libfontconfig1 \
     # For subprocess/ffprobe
     ffmpeg \
     # For Playwright
     libgtk-3-0 \
     libgdk-pixbuf2.0-0 \
+    libatomic1 \
+    # For health check
+    curl \
+    # Node.js for pw_bake.mjs (iframe export)
+    nodejs \
+    npm \
     && rm -rf /var/lib/apt/lists/*
 
 # Create Python venv and install deps
@@ -69,9 +77,10 @@ RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
 RUN playwright install chromium \
     && playwright install-deps chromium
 
-# Copy pre-built xmedia-kit engine (expects artifacts in build context)
-# This directory should contain: bin/, lib/, include/ from cmake --install
-COPY xmedia-kit-linux/ /opt/xmedia-kit/
+# Install Node.js dependencies for pw_bake.mjs
+# playwright-core will be installed at runtime via XMEDIA_PLAYWRIGHT_CORE
+# but we need to ensure it's available for the CLI
+RUN npm install -g playwright-core@latest 2>/dev/null || true
 
 # Copy Studio source
 COPY product/xmedia/studio/tools/ /app/studio/
