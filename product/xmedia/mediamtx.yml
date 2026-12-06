@@ -17,7 +17,12 @@
 # tighten MediaMTX auth/TLS yourself.
 
 logLevel: info
-logDestinations: [stdout]
+logDestinations: [stdout, file]
+logFile: /var/log/mediamtx/mediamtx.log
+logFileMaxSize: 10      # MB
+logFileMaxBackups: 3    # keep 3 rotated files
+logFileMaxAge: 7        # days
+logFileCompress: true   # gzip old logs
 
 # The v3 API is enabled ONLY so verify.mjs can assert that a publisher really
 # arrived (path.ready). It is not used by the product's control plane.
@@ -35,8 +40,12 @@ playbackAddress: 127.0.0.1:9996
 
 pprof: false
 
+# RTMP ingest with connection limits
 rtmp: true
 rtmpAddress: :1935
+rtmpMaxConnections: 100          # global max concurrent RTMP connections
+rtmpMaxConnectionsPerIP: 5       # max concurrent RTMP connections per IP
+rtmpReadTimeout: 10s             # fail fast on dead publishers
 
 # WHEP is the primary viewer path. `webrtcAddress` is the HTTP signaling port;
 # the ICE/UDP listeners stay on MediaMTX defaults (8189).
@@ -60,9 +69,17 @@ pathDefaults:
   # No recordDeleteAfter => segments are kept indefinitely; set e.g. 7d in prod.
   record: yes
   recordFormat: fmp4
+  
+  # Per-path limits (defense in depth)
+  maxPublishers: 1               # only 1 publisher per path
+  maxReaders: 50                 # max concurrent viewers per path
 
 # An absent `paths` map allows NOTHING; `all_others` is the documented
 # catch-all, so any `xmedia.publish.start { path }` works without editing this
 # file. Never add per-path `source:` entries here — publishers push to us.
 paths:
   all_others:
+    # Auth hooks (enable in prod by pointing to Host /api/rtmp-auth)
+    # rtmpAuth: http://host:3088/api/rtmp-auth
+    # hlsAuth: http://host:3088/api/hls-auth
+    # webrtcAuth: http://host:3088/api/webrtc-auth
