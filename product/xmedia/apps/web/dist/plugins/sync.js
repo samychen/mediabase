@@ -30,8 +30,10 @@ import {
 } from './lib/sync-math.js'
 import { fmtClock, fmtDur } from './lib/_lib.js'
 
-/** How far a video may drift from the master clock before it gets snapped. */
-const DRIFT_S = 0.4
+/** Deadband within which playbackRate stays 1.0. */
+const SYNC_DEADBAND_S = 0.08
+/** Drift above this threshold triggers a hard seek; below it uses smooth playbackRate. */
+const HARD_SEEK_S = 1.5
 /** A fresh WHEP endpoint can be up before the first frame reaches MediaMTX. */
 const LIVE_CONNECT_RETRIES = 8
 const LIVE_RETRY_MS = 1000
@@ -77,7 +79,6 @@ export default {
           <span id="sy-count" class="badge pause" title="同一墙钟时间线上对齐的录像路数">已接入 0 路</span>
           <span class="label">布局</span>
           <select id="sy-layout" style="font: inherit; padding: 6px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: #fff">
-            <option value="1">1 窗</option>
             <option value="4" selected>4 窗</option>
             <option value="9">9 窗</option>
           </select>
@@ -326,19 +327,34 @@ export default {
           // hold, paused, and show the reason instead of a silent black tile.
           notes[i] = align === 'chain' ? '本路已播完' : '录像间隙'
           paintBadge(i)
+          if (video.playbackRate !== 1) video.playbackRate = 1
           if (!video.paused) video.pause()
           continue
         }
         notes[i] = ''
-        if (video.buffered.length > 0 && Math.abs(video.currentTime - pos.rel) > DRIFT_S) {
-          const bufStart = video.buffered.start(0)
-          video.currentTime = pos.rel < bufStart ? bufStart : pos.rel
+        if (video.buffered.length > 0) {
+          const drift = pos.rel - video.currentTime
+          const absDrift = Math.abs(drift)
+          if (absDrift > HARD_SEEK_S || !run) {
+            if (absDrift > SYNC_DEADBAND_S) {
+              const bufStart = video.buffered.start(0)
+              video.currentTime = pos.rel < bufStart ? bufStart : pos.rel
+            }
+            if (video.playbackRate !== 1) video.playbackRate = 1
+          } else if (absDrift > SYNC_DEADBAND_S) {
+            // Smooth catch-up: adjust playbackRate in [0.92, 1.08] instead of hard seeking.
+            const targetRate = Math.min(1.08, Math.max(0.92, 1 + drift * 0.25))
+            if (Math.abs(video.playbackRate - targetRate) > 0.01) video.playbackRate = targetRate
+          } else if (video.playbackRate !== 1) {
+            video.playbackRate = 1
+          }
         }
         if (run) {
           if (video.paused) video.play().catch(() => { /* next tick retries */ })
           paintBadge(i)
-        } else if (!video.paused) {
-          video.pause()
+        } else {
+          if (video.playbackRate !== 1) video.playbackRate = 1
+          if (!video.paused) video.pause()
         }
       }
     }
@@ -365,7 +381,7 @@ export default {
         detachCell(i)
       }
       grid.dataset.layout = String(layout)
-      grid.style.gridTemplateColumns = `repeat(${layout === 1 ? 1 : layout === 4 ? 2 : 3}, 1fr)`
+      grid.style.gridTemplateColumns = `repeat(${layout === 4 ? 2 : 3}, 1fr)`
       grid.innerHTML = ''
       for (let i = 0; i < layout; i++) {
         const slot = slots[i]
