@@ -35,6 +35,8 @@ import { fmtClock, fmtDur } from './lib/_lib.js'
 const SYNC_DEADBAND_S = 0.08
 /** Drift above this threshold triggers a hard seek; below it uses smooth playbackRate. */
 const HARD_SEEK_S = 1.5
+/** Max time a single buffering cell may stall the master clock before tripping. */
+const BUFFER_TIMEOUT_MS = 5000
 /** A fresh WHEP endpoint can be up before the first frame reaches MediaMTX. */
 const LIVE_CONNECT_RETRIES = 8
 const LIVE_RETRY_MS = 1000
@@ -109,6 +111,8 @@ export default {
     const badgeEls = Array.from({ length: SYNC_MAX_SLOTS }, () => null)
     const playerState = Array.from({ length: SYNC_MAX_SLOTS }, () => ({ state: '', detail: '' }))
     const notes = Array.from({ length: SYNC_MAX_SLOTS }, () => '')
+    const bufferingSince = Array.from({ length: SYNC_MAX_SLOTS }, () => 0)
+    const bufferTimedOut = Array.from({ length: SYNC_MAX_SLOTS }, () => false)
     // Live cells keep a WHEP/HLS handle instead of an MsePlayer. `liveSeq`
     // invalidates in-flight connects after a teardown; `liveRetry` owns the
     // bounded reconnect while the encoder is still starting the stream.
@@ -160,6 +164,7 @@ export default {
       const note = notes[i]
       let text = ''
       if (note !== '') text = note
+      else if (bufferTimedOut[i]) text = '缓冲超时'
       else if (ps.state === 'error') text = ps.detail || '错误'
       else if (ps.state === 'opening') text = '连接中'
       else if (ps.state === 'ended') text = '已结束'
@@ -191,6 +196,8 @@ export default {
       attached[i] = -1
       playerState[i] = { state: '', detail: '' }
       notes[i] = ''
+      bufferingSince[i] = 0
+      bufferTimedOut[i] = false
       if (badgeEls[i] !== null) badgeEls[i].style.display = 'none'
     }
 
@@ -489,15 +496,31 @@ export default {
     // ---- 主时钟（rAF 在声明态之外；每 tick 只做 DOM 直写） ------------------------
     let raf = 0
     let last = performance.now()
-    const anyCellBuffering = () => {
+    const anyCellBuffering = (now) => {
+      let blocking = false
       for (let i = 0; i < layout; i++) {
         const slot = slots[i]
         const video = videos[i]
-        if (slot !== null && slot.live !== true && video !== null && attached[i] >= 0 && notes[i] === '') {
-          if (video.readyState < 2 && !video.ended) return true
+        const activeMse = slot !== null && slot.live !== true && video !== null && attached[i] >= 0 && notes[i] === ''
+        if (activeMse && video.readyState < 2 && !video.ended) {
+          if (bufferingSince[i] === 0) bufferingSince[i] = now
+          if (now - bufferingSince[i] >= BUFFER_TIMEOUT_MS) {
+            if (!bufferTimedOut[i]) {
+              bufferTimedOut[i] = true
+              paintBadge(i)
+            }
+          } else {
+            blocking = true
+          }
+        } else {
+          bufferingSince[i] = 0
+          if (bufferTimedOut[i]) {
+            bufferTimedOut[i] = false
+            paintBadge(i)
+          }
         }
       }
-      return false
+      return blocking
     }
     const loop = (now) => {
       raf = requestAnimationFrame(loop)
@@ -505,7 +528,7 @@ export default {
       last = now
       const r = range()
       if (r === null) { stopClock(); return }
-      const advance = anyCellBuffering() ? 0 : dt
+      const advance = anyCellBuffering(now) ? 0 : dt
       let next = timeMs + advance
       if (r.liveOnly !== true && next >= r.endMs) {
         next = r.endMs
