@@ -1,30 +1,85 @@
-// config 插件 —— 流服务配置：多服务器注册表 + 全局配置编辑器。
-// （完整管理台能力；纯逻辑在 lib/conf.js。）
-//
-// Global config: MediaMTX's /v3/config/global/get is a FLAT dict of ~122 keys
-// rendered ALL (bucketed by key prefix, scalars editable, composite read-only
-// JSON). Save sends ONLY the diff via mediamtx.config.global.patch and
-// re-reads, because the server normalizes values and listener changes apply
-// immediately — the panel must show the server's truth, not the draft.
-// Servers: a registry (serversFile) with switch/add/update/remove; blank
-// credential fields KEEP existing ones; bearer expiry is decoded client-side
-// (never verified — that is the server's job).
-
-import { configDiff, groupConfig, seedDraft } from './lib/conf.js'
-import { fmtClock, fmtDay } from './lib/_lib.js'
-
-const TOKEN_SOON_MS = 10 * 60 * 1000
-
-export default {
-  id: 'mtxconfig',
-  title: '流服务配置',
-  area: 'sidebar',
-  group: '工具',
+import { f as fmtDay, a as fmtClock } from "../assets/_lib-uv4cCvQz.js";
+function fieldKind(value) {
+  if (typeof value === "boolean") return "bool";
+  if (typeof value === "number") return "number";
+  if (typeof value === "string" || value === null) return "string";
+  return "complex";
+}
+const GROUP_RULES = [
+  { group: "rtsp", prefixes: ["rtsp"] },
+  { group: "rtmp", prefixes: ["rtmp"] },
+  { group: "hls", prefixes: ["hls"] },
+  { group: "webrtc", prefixes: ["webrtc"] },
+  { group: "srt", prefixes: ["srt"] },
+  { group: "mqtt", prefixes: ["mqtt"] },
+  { group: "record", prefixes: ["record"] },
+  { group: "auth", prefixes: ["auth"] },
+  { group: "servers", prefixes: ["api", "metrics", "playback", "pprof"] },
+  { group: "paths", prefixes: ["path"] }
+];
+const GROUP_ORDER = ["general", "servers", "rtsp", "rtmp", "hls", "webrtc", "srt", "mqtt", "record", "auth", "paths", "other"];
+function groupOf(key) {
+  const lower = key.toLowerCase();
+  for (const rule of GROUP_RULES) {
+    for (const prefix of rule.prefixes) {
+      if (lower.startsWith(prefix)) return rule.group;
+    }
+  }
+  if (lower.startsWith("log") || lower.startsWith("session") || lower.startsWith("udp") || lower.startsWith("read")) return "general";
+  return "other";
+}
+function groupConfig(config) {
+  const buckets = /* @__PURE__ */ new Map();
+  for (const key of Object.keys(config).sort()) {
+    const group = groupOf(key);
+    const field = { key, kind: fieldKind(config[key]), value: config[key] };
+    const fields = buckets.get(group);
+    if (fields === void 0) buckets.set(group, [field]);
+    else fields.push(field);
+  }
+  const known = GROUP_ORDER.filter((g) => buckets.has(g)).map((g) => ({ group: g, fields: buckets.get(g) ?? [] }));
+  const extra = [...buckets.keys()].filter((g) => !GROUP_ORDER.includes(g)).sort().map((g) => ({ group: g, fields: buckets.get(g) ?? [] }));
+  return [...known, ...extra];
+}
+function seedDraft(config) {
+  const draft = {};
+  for (const [key, value] of Object.entries(config)) {
+    const kind = fieldKind(value);
+    if (kind === "bool") draft[key] = value;
+    else if (kind === "number") draft[key] = value;
+    else if (kind === "string") draft[key] = value ?? "";
+  }
+  return draft;
+}
+function configDiff(config, draft) {
+  const out = {};
+  for (const [key, drafted] of Object.entries(draft)) {
+    if (!(key in config)) continue;
+    const original = config[key];
+    if (typeof drafted === "boolean") {
+      if (original !== drafted) out[key] = drafted;
+    } else if (typeof drafted === "number") {
+      if (typeof original !== "number" || !Number.isFinite(drafted) || original !== drafted) {
+        if (Number.isFinite(drafted)) out[key] = drafted;
+      }
+    } else {
+      const originalText = original === null ? "" : typeof original === "string" ? original : null;
+      if (originalText === null) continue;
+      if (originalText !== drafted) out[key] = drafted;
+    }
+  }
+  return out;
+}
+const TOKEN_SOON_MS = 10 * 60 * 1e3;
+const plugin = {
+  id: "mtxconfig",
+  title: "流服务配置",
+  area: "sidebar",
+  group: "工具",
   order: 45,
   icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
-
   mount(el, ctx) {
-    const { call, show } = ctx
+    const { call } = ctx;
     el.innerHTML = `
       <header class="view-head">
         <h1>流服务配置</h1>
@@ -61,223 +116,230 @@ export default {
         </div>
         <p class="hint" id="cf-msg" style="color: var(--xm-muted)"></p>
         <div id="cf-groups" style="margin-top: 8px"></div>
-      </div>`
-
-    const $id = (id) => el.querySelector('#' + id)
-    const msg = (e) => (e instanceof Error ? e.message : String(e))
+      </div>`;
+    const $id = (id) => el.querySelector("#" + id);
     const note = (text, isError) => {
-      const node = $id('cf-srv-msg')
-      node.textContent = text
-      node.style.color = isError ? 'var(--xm-danger)' : ''
-    }
-
-    // ---- 全局配置编辑器 -----------------------------------------------------------
-    let cfg = null          // 上游真相（flat dict）
-    let draft = {}          // 标量草稿
-    let cfgSaving = false
-    let cfgLoading = false
-
-    const numText = (v) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : '')
-
+      const node = $id("cf-srv-msg");
+      node.textContent = text;
+      node.style.color = isError ? "var(--xm-danger)" : "";
+    };
+    let cfg = null;
+    let draft = {};
+    let cfgSaving = false;
+    const numText = (v) => typeof v === "number" && Number.isFinite(v) ? String(v) : "";
     const renderGroups = () => {
-      const wrap = $id('cf-groups')
-      if (cfg === null) { wrap.innerHTML = '<p class="hint">尚未加载</p>'; return }
-      const dirty = configDiff(cfg, draft)
-      const dirtyCount = Object.keys(dirty).length
-      $id('cf-save').disabled = dirtyCount === 0 || cfgSaving
-      $id('cf-reset').disabled = dirtyCount === 0
-      const dirtyEl = $id('cf-dirty')
-      dirtyEl.style.display = dirtyCount > 0 ? '' : 'none'
-      dirtyEl.textContent = `待保存 ${dirtyCount} 项`
-      const groups = groupConfig(cfg)
-      wrap.innerHTML = ''
+      const wrap = $id("cf-groups");
+      if (cfg === null) {
+        wrap.innerHTML = '<p class="hint">尚未加载</p>';
+        return;
+      }
+      const dirty = configDiff(cfg, draft);
+      const dirtyCount = Object.keys(dirty).length;
+      $id("cf-save").disabled = dirtyCount === 0 || cfgSaving;
+      $id("cf-reset").disabled = dirtyCount === 0;
+      const dirtyEl = $id("cf-dirty");
+      dirtyEl.style.display = dirtyCount > 0 ? "" : "none";
+      dirtyEl.textContent = `待保存 ${dirtyCount} 项`;
+      const groups = groupConfig(cfg);
+      wrap.innerHTML = "";
       for (const g of groups) {
-        const details = document.createElement('details')
-        details.style.cssText = 'border: 1px solid var(--xm-border); border-radius: 8px; padding: 6px 10px; margin-bottom: 6px'
+        const details = document.createElement("details");
+        details.style.cssText = "border: 1px solid var(--xm-border); border-radius: 8px; padding: 6px 10px; margin-bottom: 6px";
         const fields = g.fields.map((f) => {
-          const keyHtml = `<span class="label" title="${f.key}" style="font-family: var(--xm-mono)">${f.key}</span>`
-          if (f.kind === 'complex') {
+          const keyHtml = `<span class="label" title="${f.key}" style="font-family: var(--xm-mono)">${f.key}</span>`;
+          if (f.kind === "complex") {
             return `<div class="row" style="align-items:flex-start"><div style="flex:0 0 260px">${keyHtml}</div>
-              <pre style="flex:1" title="复合值只读——它的编辑器是 mediamtx.yml">${JSON.stringify(f.value, null, 1)}</pre></div>`
+              <pre style="flex:1" title="复合值只读——它的编辑器是 mediamtx.yml">${JSON.stringify(f.value, null, 1)}</pre></div>`;
           }
-          if (f.kind === 'bool') {
+          if (f.kind === "bool") {
             return `<div class="row"><div style="flex:0 0 260px">${keyHtml}</div>
-              <input type="checkbox" data-cf-key="${f.key}" data-cf-kind="bool" ${draft[f.key] === true ? 'checked' : ''}></div>`
+              <input type="checkbox" data-cf-key="${f.key}" data-cf-kind="bool" ${draft[f.key] === true ? "checked" : ""}></div>`;
           }
-          if (f.kind === 'number') {
+          if (f.kind === "number") {
             return `<div class="row"><div style="flex:0 0 260px">${keyHtml}</div>
-              <input type="number" step="any" data-cf-key="${f.key}" data-cf-kind="number" value="${numText(draft[f.key])}" style="max-width: 200px"></div>`
+              <input type="number" step="any" data-cf-key="${f.key}" data-cf-kind="number" value="${numText(draft[f.key])}" style="max-width: 200px"></div>`;
           }
           return `<div class="row"><div style="flex:0 0 260px">${keyHtml}</div>
-            <input type="text" data-cf-key="${f.key}" data-cf-kind="string" value="${typeof draft[f.key] === 'string' ? draft[f.key] : ''}" style="flex:1 1 320px"></div>`
-        }).join('')
+            <input type="text" data-cf-key="${f.key}" data-cf-kind="string" value="${typeof draft[f.key] === "string" ? draft[f.key] : ""}" style="flex:1 1 320px"></div>`;
+        }).join("");
         details.innerHTML = `<summary class="label" style="cursor:pointer">${g.group} · ${g.fields.length}</summary>
-          <div style="padding: 8px 0">${fields}</div>`
-        wrap.appendChild(details)
+          <div style="padding: 8px 0">${fields}</div>`;
+        wrap.appendChild(details);
       }
-    }
-
-    $id('cf-groups').addEventListener('change', (event) => {
-      const input = event.target.closest('input[data-cf-key]')
-      if (input === null || cfg === null) return
-      const key = input.dataset.cfKey
-      if (input.dataset.cfKind === 'bool') draft[key] = input.checked
-      else if (input.dataset.cfKind === 'number') draft[key] = input.value === '' ? Number.NaN : Number(input.value)
-      else draft[key] = input.value
-      renderGroups()
-    })
-
+    };
+    $id("cf-groups").addEventListener("change", (event) => {
+      const target = event.target;
+      const input = target == null ? void 0 : target.closest("input[data-cf-key]");
+      if (!input || cfg === null) return;
+      const key = input.dataset.cfKey;
+      if (!key) return;
+      if (input.dataset.cfKind === "bool") draft[key] = input.checked;
+      else if (input.dataset.cfKind === "number") draft[key] = input.value === "" ? Number.NaN : Number(input.value);
+      else draft[key] = input.value;
+      renderGroups();
+    });
     const loadConfig = async () => {
-      cfgLoading = true
-      $id('cf-refresh').disabled = true
-      const value = await call('mediamtx.config.global.get')
-      cfgLoading = false
-      $id('cf-refresh').disabled = false
+      $id("cf-refresh").disabled = true;
+      const value = await call("mediamtx.config.global.get");
+      $id("cf-refresh").disabled = false;
       if (value && value.error) {
-        cfg = null
-        $id('cf-msg').textContent = `全局配置不可达: ${value.error.message ?? JSON.stringify(value.error)}`
-        renderGroups()
-        return
+        cfg = null;
+        $id("cf-msg").textContent = `全局配置不可达: ${value.error.message ?? JSON.stringify(value.error)}`;
+        renderGroups();
+        return;
       }
-      cfg = value.config ?? {}
-      draft = seedDraft(cfg)
-      $id('cf-msg').textContent = `已加载 ${Object.keys(cfg).length} 个键 —— 显示上游全部，保存只发送 diff`
-      renderGroups()
-    }
-
-    $id('cf-save').addEventListener('click', async () => {
-      if (cfg === null || cfgSaving) return
-      const dirty = configDiff(cfg, draft)
-      const n = Object.keys(dirty).length
-      if (n === 0) return
-      cfgSaving = true
-      $id('cf-save').disabled = true
-      const res = await call('mediamtx.config.global.patch', { values: dirty })
-      cfgSaving = false
+      cfg = value.config ?? {};
+      draft = seedDraft(cfg);
+      $id("cf-msg").textContent = `已加载 ${Object.keys(cfg).length} 个键 —— 显示上游全部，保存只发送 diff`;
+      renderGroups();
+    };
+    $id("cf-save").addEventListener("click", async () => {
+      if (cfg === null || cfgSaving) return;
+      const dirty = configDiff(cfg, draft);
+      const n = Object.keys(dirty).length;
+      if (n === 0) return;
+      cfgSaving = true;
+      $id("cf-save").disabled = true;
+      const res = await call("mediamtx.config.global.patch", { values: dirty });
+      cfgSaving = false;
       if (res && res.error) {
-        $id('cf-msg').textContent = `保存失败: ${res.error.message ?? JSON.stringify(res.error)}`
-        $id('cf-msg').style.color = 'var(--xm-danger)'
-        return
+        $id("cf-msg").textContent = `保存失败: ${res.error.message ?? JSON.stringify(res.error)}`;
+        $id("cf-msg").style.color = "var(--xm-danger)";
+        return;
       }
-      $id('cf-msg').style.color = ''
-      await loadConfig()  // 保存后立即重读：服务端会归一化值，面板必须显示上游真相
-    })
-    $id('cf-reset').addEventListener('click', () => {
-      if (cfg !== null) draft = seedDraft(cfg)
-      renderGroups()
-    })
-    $id('cf-refresh').addEventListener('click', () => { void loadConfig() })
-
-    // ---- 服务器注册表 ---------------------------------------------------------------
-    let servers = []
-    let activeServer = null
-    let editing = null
-    const SRV_FIELDS = ['name', 'url', 'user', 'pass', 'token']
-
+      $id("cf-msg").style.color = "";
+      await loadConfig();
+    });
+    $id("cf-reset").addEventListener("click", () => {
+      if (cfg !== null) draft = seedDraft(cfg);
+      renderGroups();
+    });
+    $id("cf-refresh").addEventListener("click", () => {
+      void loadConfig();
+    });
+    let servers = [];
+    let activeServer = null;
+    let editing = null;
+    const SRV_FIELDS = ["name", "url", "user", "pass", "token"];
     const srvForm = () => ({
-      name: $id('cf-srv-name').value.trim(),
-      url: $id('cf-srv-url').value.trim(),
-      username: $id('cf-srv-user').value.trim(),
-      password: $id('cf-srv-pass').value,
-      token: $id('cf-srv-token').value.trim(),
-    })
+      name: $id("cf-srv-name").value.trim(),
+      url: $id("cf-srv-url").value.trim(),
+      username: $id("cf-srv-user").value.trim(),
+      password: $id("cf-srv-pass").value,
+      token: $id("cf-srv-token").value.trim()
+    });
     const resetSrvForm = () => {
-      for (const f of SRV_FIELDS) $id(`cf-srv-${f}`).value = ''
-      $id('cf-srv-name').disabled = false
-      editing = null
-      $id('cf-srv-submit').textContent = '注册'
-      $id('cf-srv-submit').classList.add('primary')
-      $id('cf-srv-cancel').style.display = 'none'
-    }
-
+      for (const f of SRV_FIELDS) $id(`cf-srv-${f}`).value = "";
+      $id("cf-srv-name").disabled = false;
+      editing = null;
+      $id("cf-srv-submit").textContent = "注册";
+      $id("cf-srv-submit").classList.add("primary");
+      $id("cf-srv-cancel").style.display = "none";
+    };
     const tokenBadge = (expiresAt) => {
-      const ms = expiresAt * 1000
-      const iso = new Date(ms).toISOString()
-      const time = `${fmtDay(iso)} ${fmtClock(iso)}`
-      if (ms < Date.now()) return { state: 'fail', text: `已过期 ${time}` }
-      if (ms - Date.now() < TOKEN_SOON_MS) return { state: 'pause', text: `即将过期 ${time}` }
-      return { state: 'cancel', text: `有效期至 ${time}` }
-    }
-
+      const ms = expiresAt * 1e3;
+      const iso = new Date(ms).toISOString();
+      const time = `${fmtDay(iso)} ${fmtClock(iso)}`;
+      if (ms < Date.now()) return { state: "fail", text: `已过期 ${time}` };
+      if (ms - Date.now() < TOKEN_SOON_MS) return { state: "pause", text: `即将过期 ${time}` };
+      return { state: "cancel", text: `有效期至 ${time}` };
+    };
     const renderServers = () => {
-      const sel = $id('cf-active')
-      sel.innerHTML = servers.map((s) =>
-        `<option value="${s.name}" ${s.name === activeServer ? 'selected' : ''}>${s.name} · ${s.url}</option>`).join('')
-      const tbody = $id('cf-servers').querySelector('tbody')
+      const sel = $id("cf-active");
+      sel.innerHTML = servers.map((s) => `<option value="${s.name}" ${s.name === activeServer ? "selected" : ""}>${s.name} · ${s.url}</option>`).join("");
+      const tbody = $id("cf-servers").querySelector("tbody");
       tbody.innerHTML = servers.map((s) => {
         const exp = s.expiresAt !== null ? (() => {
-          const b = tokenBadge(s.expiresAt)
-          return `<span class="badge ${b.state}">${b.text}</span>`
-        })() : s.auth
+          const b = tokenBadge(s.expiresAt);
+          return `<span class="badge ${b.state}">${b.text}</span>`;
+        })() : s.auth ?? "";
         return `<tr>
-          <td class="path">${s.name}${s.name === activeServer ? ' · 当前' : ''}</td>
+          <td class="path">${s.name}${s.name === activeServer ? " · 当前" : ""}</td>
           <td class="path">${s.url}</td>
           <td>${exp}</td>
           <td>
             <button class="btn" data-edit="${s.name}" data-url="${s.url}">编辑</button>
-            <button class="btn" data-remove="${s.name}" ${s.name === activeServer ? 'disabled' : ''}>删除</button>
+            <button class="btn" data-remove="${s.name}" ${s.name === activeServer ? "disabled" : ""}>删除</button>
           </td>
-        </tr>`
-      }).join('')
-    }
-
+        </tr>`;
+      }).join("");
+    };
     const loadServers = async () => {
-      const value = await call('mediamtx.servers.list')
-      if (value && value.error) { note(`注册表不可读: ${value.error.message ?? ''}`, true); return }
-      servers = value.servers ?? []
-      activeServer = value.active ?? null
-      renderServers()
-    }
-
-    $id('cf-active').addEventListener('change', async (e) => {
-      const name = e.target.value
-      if (name === '' || name === activeServer) return
-      const res = await call('mediamtx.servers.switch', { name })
-      if (res && res.error) { note(`切换失败: ${res.error.message ?? ''}`, true); return }
-      activeServer = name
-      note(`已切换到 ${name}`, false)
-      renderServers()
-    })
-
-    $id('cf-srv-submit').addEventListener('click', async () => {
-      const form = srvForm()
-      if (form.name === '' || form.url === '') { note('名称与 URL 必填', true); return }
-      // 凭据空字段 KEEP：payload 省略它们；显式空串才会清空（编辑态也不发空串）。
-      const payload = { name: form.name, url: form.url }
-      if (form.username !== '') { payload.username = form.username; payload.password = form.password }
-      if (form.token !== '') payload.token = form.token
-      const res = await call(editing === null ? 'mediamtx.servers.add' : 'mediamtx.servers.update', payload)
-      if (res && res.error) { note(`${editing === null ? '注册' : '更新'}失败: ${res.error.message ?? ''}`, true); return }
-      note(`${editing === null ? '已注册' : '已更新'} ${form.name}`, false)
-      resetSrvForm()
-      void loadServers()
-    })
-    $id('cf-srv-cancel').addEventListener('click', resetSrvForm)
-    $id('cf-servers').addEventListener('click', (event) => {
-      const editBtn = event.target.closest('button[data-edit]')
-      if (editBtn !== null) {
-        editing = editBtn.dataset.edit
-        $id('cf-srv-name').value = editing
-        $id('cf-srv-name').disabled = true
-        $id('cf-srv-url').value = editBtn.dataset.url
-        $id('cf-srv-submit').textContent = '更新'
-        $id('cf-srv-submit').classList.remove('primary')
-        $id('cf-srv-cancel').style.display = ''
-        note(`正在编辑 ${editing} —— 凭据留空即保留`, false)
-        return
+      const value = await call("mediamtx.servers.list");
+      if (value && value.error) {
+        note(`注册表不可读: ${value.error.message ?? ""}`, true);
+        return;
       }
-      const removeBtn = event.target.closest('button[data-remove]')
-      if (removeBtn !== null) {
-        void call('mediamtx.servers.remove', { name: removeBtn.dataset.remove })
-          .then((res) => {
-            if (res && res.error) { note(`删除失败: ${res.error.message ?? ''}`, true); return }
-            note(`已删除 ${removeBtn.dataset.remove}`, false)
-            void loadServers()
-          })
+      servers = value.servers ?? [];
+      activeServer = value.active ?? null;
+      renderServers();
+    };
+    $id("cf-active").addEventListener("change", async (e) => {
+      const name = e.target.value;
+      if (name === "" || name === activeServer) return;
+      const res = await call("mediamtx.servers.switch", { name });
+      if (res && res.error) {
+        note(`切换失败: ${res.error.message ?? ""}`, true);
+        return;
       }
-    })
-
-    void loadConfig()
-    void loadServers()
-  },
-}
+      activeServer = name;
+      note(`已切换到 ${name}`, false);
+      renderServers();
+    });
+    $id("cf-srv-submit").addEventListener("click", async () => {
+      const form = srvForm();
+      if (form.name === "" || form.url === "") {
+        note("名称与 URL 必填", true);
+        return;
+      }
+      const payload = { name: form.name, url: form.url };
+      if (form.username !== "") {
+        payload.username = form.username;
+        payload.password = form.password;
+      }
+      if (form.token !== "") payload.token = form.token;
+      const res = await call(editing === null ? "mediamtx.servers.add" : "mediamtx.servers.update", payload);
+      if (res && res.error) {
+        note(`${editing === null ? "注册" : "更新"}失败: ${res.error.message ?? ""}`, true);
+        return;
+      }
+      note(`${editing === null ? "已注册" : "已更新"} ${form.name}`, false);
+      resetSrvForm();
+      void loadServers();
+    });
+    $id("cf-srv-cancel").addEventListener("click", resetSrvForm);
+    $id("cf-servers").addEventListener("click", (event) => {
+      const target = event.target;
+      const editBtn = target == null ? void 0 : target.closest("button[data-edit]");
+      if (editBtn) {
+        editing = editBtn.dataset.edit ?? null;
+        $id("cf-srv-name").value = editing ?? "";
+        $id("cf-srv-name").disabled = true;
+        $id("cf-srv-url").value = editBtn.dataset.url ?? "";
+        $id("cf-srv-submit").textContent = "更新";
+        $id("cf-srv-submit").classList.remove("primary");
+        $id("cf-srv-cancel").style.display = "";
+        note(`正在编辑 ${editing ?? ""} —— 凭据留空即保留`, false);
+        return;
+      }
+      const removeBtn = target == null ? void 0 : target.closest("button[data-remove]");
+      if (removeBtn) {
+        const name = removeBtn.dataset.remove ?? "";
+        void call("mediamtx.servers.remove", { name }).then((res) => {
+          if (res && res.error) {
+            note(`删除失败: ${res.error.message ?? ""}`, true);
+            return;
+          }
+          note(`已删除 ${name}`, false);
+          void loadServers();
+        });
+      }
+    });
+    void loadConfig();
+    void loadServers();
+  }
+};
+export {
+  plugin as default
+};
+//# sourceMappingURL=config.js.map

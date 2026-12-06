@@ -1,0 +1,1422 @@
+import { startWhep, nativeHlsSupported } from '../whep.js'
+import { isHlsSupported, startHls, type HlsHandle } from './lib/hls.js'
+import type { UiPanelDef } from '../types.ts'
+
+interface TranscodePreset {
+  id: string
+  name: string
+  videoCodec: string
+  audioCodec: string
+  videoBitrate: number
+  audioBitrate: number
+  width: number
+  height: number
+  fps: number
+  gop: number
+  profile: string
+  desc: string
+}
+
+interface LiveConfig {
+  input: string
+  path: string
+  loop: boolean
+  transcodeMode: 'preset' | 'abr' | 'custom'
+  selectedPreset: string
+  abrLadder: string
+  customPresets: string[]
+  custom: {
+    videoCodec: string
+    audioCodec: string
+    videoBitrate: number
+    audioBitrate: number
+    width: number
+    height: number
+    fps: number
+    gop: number
+    profile: string
+    preset: string
+    tune: string
+  }
+  watermark: {
+    enabled: boolean
+    type: 'image' | 'text'
+    imageUrl: string
+    text: string
+    fontSize: number
+    fontColor: string
+    opacity: number
+    position: string
+    margin: number
+  }
+  auth: {
+    enabled: boolean
+    token: string
+    tokenExpire: number
+    refererWhitelist: string
+    ipWhitelist: string
+    ipBlacklist: string
+  }
+  record: {
+    enabled: boolean
+    format: string
+    segmentDuration: number
+    maxDuration: number
+  }
+  retry: {
+    enabled: boolean
+    maxRetries: number
+    retryInterval: number
+    alertWebhook: string
+  }
+  monitor: {
+    enabled: boolean
+    interval: number
+    showCharts: boolean
+  }
+}
+
+interface ViewersInfo {
+  path?: string
+  publish?: string
+  whep?: string
+  hls?: string
+}
+
+interface PublishStatus {
+  jobId?: string
+  input?: string
+  output?: string
+  running?: boolean
+  paused?: boolean
+  done?: boolean
+  ok?: boolean
+  error?: string
+  progress?: number
+  elapsedMs?: number
+  videoCodec?: string
+  videoBitrate?: number
+  width?: number
+  height?: number
+  fps?: number
+  viewers?: ViewersInfo
+  _abrIndex?: number
+  _isAbrChild?: boolean
+}
+
+interface MtxStatus {
+  online?: boolean
+  managed?: boolean
+  api?: string
+  pid?: number
+  error?: string
+}
+
+const BUILTIN_PRESETS: TranscodePreset[] = [
+  { id: 'passthrough', name: '直通 (无转码)', videoCodec: 'copy', audioCodec: 'copy', videoBitrate: 0, audioBitrate: 0, width: 0, height: 0, fps: 0, gop: 0, profile: '', desc: '原封不动转发，适合已是标准编码的源' },
+  { id: '1080p', name: '1080p 高清', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 5000, audioBitrate: 128, width: 1920, height: 1080, fps: 30, gop: 60, profile: 'high', desc: '主流高清，5 Mbps，适合 PC/TV' },
+  { id: '720p', name: '720p 标清', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 2500, audioBitrate: 128, width: 1280, height: 720, fps: 30, gop: 60, profile: 'high', desc: '移动端首选，2.5 Mbps' },
+  { id: '480p', name: '480p 流畅', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 1000, audioBitrate: 96, width: 854, height: 480, fps: 30, gop: 60, profile: 'main', desc: '弱网兜底，1 Mbps' },
+  { id: '360p', name: '360p 极速', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 500, audioBitrate: 64, width: 640, height: 360, fps: 25, gop: 50, profile: 'baseline', desc: '最低带宽，500 Kbps' },
+  { id: 'audio-only', name: '纯音频', videoCodec: 'none', audioCodec: 'aac', videoBitrate: 0, audioBitrate: 128, width: 0, height: 0, fps: 0, gop: 0, profile: '', desc: '仅转码音频，适合电台/播客' },
+]
+
+const ABR_LADDERS: Record<string, { name: string; presets: string[]; desc: string }> = {
+  'live-standard': { name: '标准直播阶梯 (3档)', presets: ['1080p', '720p', '480p'], desc: '覆盖 PC/移动/弱网，最常用配置' },
+  'live-full': { name: '全阶梯 (5档)', presets: ['1080p', '720p', '480p', '360p', 'audio-only'], desc: '最大兼容性，含纯音频兜底' },
+  'mobile-first': { name: '移动优先 (3档)', presets: ['720p', '480p', '360p'], desc: '移动端为主，省带宽' },
+  'custom': { name: '自定义阶梯', presets: [], desc: '手动勾选预设组合' },
+}
+
+const WATERMARK_POSITIONS = [
+  { value: 'top-left', label: '左上', x: '10', y: '10' },
+  { value: 'top-center', label: '顶中', x: '(main_w-overlay_w)/2', y: '10' },
+  { value: 'top-right', label: '右上', x: 'main_w-overlay_w-10', y: '10' },
+  { value: 'middle-left', label: '左中', x: '10', y: '(main_h-overlay_h)/2' },
+  { value: 'center', label: '正中', x: '(main_w-overlay_w)/2', y: '(main_h-overlay_h)/2' },
+  { value: 'middle-right', label: '右中', x: 'main_w-overlay_w-10', y: '(main_h-overlay_h)/2' },
+  { value: 'bottom-left', label: '左下', x: '10', y: 'main_h-overlay_h-10' },
+  { value: 'bottom-center', label: '底中', x: '(main_w-overlay_w)/2', y: 'main_h-overlay_h-10' },
+  { value: 'bottom-right', label: '右下', x: 'main_w-overlay_w-10', y: 'main_h-overlay_h-10' },
+]
+
+const DEFAULT_CONFIG: LiveConfig = {
+  input: '',
+  path: '',
+  loop: false,
+  transcodeMode: 'preset',
+  selectedPreset: '720p',
+  abrLadder: 'live-standard',
+  customPresets: ['720p', '480p'],
+  custom: {
+    videoCodec: 'libx264',
+    audioCodec: 'aac',
+    videoBitrate: 2500,
+    audioBitrate: 128,
+    width: 1280,
+    height: 720,
+    fps: 30,
+    gop: 60,
+    profile: 'high',
+    preset: 'veryfast',
+    tune: 'zerolatency',
+  },
+  watermark: {
+    enabled: false,
+    type: 'image',
+    imageUrl: '',
+    text: 'xmedia',
+    fontSize: 24,
+    fontColor: '#FFFFFF',
+    opacity: 0.8,
+    position: 'top-right',
+    margin: 10,
+  },
+  auth: {
+    enabled: false,
+    token: '',
+    tokenExpire: 3600,
+    refererWhitelist: '',
+    ipWhitelist: '',
+    ipBlacklist: '',
+  },
+  record: {
+    enabled: true,
+    format: 'fmp4',
+    segmentDuration: 10,
+    maxDuration: 0,
+  },
+  retry: {
+    enabled: true,
+    maxRetries: 3,
+    retryInterval: 5,
+    alertWebhook: '',
+  },
+  monitor: {
+    enabled: true,
+    interval: 2000,
+    showCharts: true,
+  },
+}
+
+const fmtBitrate = (kbps: number): string => (kbps >= 1000 ? (kbps / 1000).toFixed(1) + ' Mbps' : kbps + ' Kbps')
+const fmtResolution = (w: number, h: number): string => (w && h ? `${w}×${h}` : '—')
+const genJobId = (): string => globalThis.crypto?.randomUUID?.() ?? `live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+const genPath = (): string => `live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+const clamp = (v: number, min: number, max: number): number => Math.max(min, Math.min(max, v))
+
+const STORAGE_KEY = 'xmedia:live:config'
+
+function loadConfig(): LiveConfig {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (raw) return { ...DEFAULT_CONFIG, ...(JSON.parse(raw) as Partial<LiveConfig>) }
+  } catch { /* ignore */ }
+  return structuredClone(DEFAULT_CONFIG)
+}
+
+function saveConfig(cfg: LiveConfig): void {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg)) } catch { /* ignore */ }
+}
+
+function applyPreset(cfg: LiveConfig, presetId: string): LiveConfig {
+  const preset = BUILTIN_PRESETS.find((p) => p.id === presetId)
+  if (!preset) return cfg
+  if (preset.id === 'passthrough') {
+    return { ...cfg, custom: { ...cfg.custom, videoCodec: 'copy', audioCodec: 'copy' } }
+  }
+  if (preset.id === 'audio-only') {
+    return { ...cfg, custom: { ...cfg.custom, videoCodec: 'none', audioCodec: preset.audioCodec, videoBitrate: 0, width: 0, height: 0, fps: 0, gop: 0 } }
+  }
+  return { ...cfg, custom: { ...cfg.custom, ...preset } }
+}
+
+function buildFilterComplex(cfg: LiveConfig, outputWidth: number, outputHeight: number): string {
+  const wm = cfg.watermark
+  if (!wm.enabled) return ''
+  if (wm.type === 'image' && wm.imageUrl) {
+    const pos = WATERMARK_POSITIONS.find((p) => p.value === wm.position) ?? WATERMARK_POSITIONS[2]!
+    const m = String(Math.max(0, Number(wm.margin ?? 10) || 0))
+    const x = pos.x.replaceAll('10', m)
+    const y = pos.y.replaceAll('10', m)
+    const head = `[1:v]format=rgba,colorchannelmixer=aa=${wm.opacity}[wm]`
+    if (outputWidth > 0 && outputHeight > 0) {
+      return `${head};[0:v]scale=${outputWidth}:${outputHeight}[base];[base][wm]overlay=${x}:${y}`
+    }
+    return `${head};[0:v][wm]overlay=${x}:${y}`
+  }
+  return ''
+}
+
+class MiniChart {
+  canvas: HTMLCanvasElement
+  ctx: CanvasRenderingContext2D
+  maxPoints: number
+  color: string
+  data: number[] = []
+  maxValue = 1
+
+  constructor(canvas: HTMLCanvasElement, opts: { maxPoints?: number; color?: string } = {}) {
+    this.canvas = canvas
+    this.ctx = canvas.getContext('2d')!
+    this.maxPoints = opts.maxPoints ?? 60
+    this.color = opts.color ?? 'var(--xm-accent)'
+    this.resize()
+    window.addEventListener('resize', () => this.resize())
+  }
+
+  resize(): void {
+    const parent = this.canvas.parentElement
+    if (!parent) return
+    const rect = parent.getBoundingClientRect()
+    this.canvas.width = rect.width * devicePixelRatio
+    this.canvas.height = (parent.clientHeight || 80) * devicePixelRatio
+    this.ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
+    this.draw()
+  }
+
+  push(value: number): void {
+    this.data.push(value)
+    if (this.data.length > this.maxPoints) this.data.shift()
+    this.maxValue = Math.max(1, ...this.data, this.maxValue * 0.99)
+    this.draw()
+  }
+
+  draw(): void {
+    const ctx = this.ctx
+    const w = this.canvas.width / devicePixelRatio
+    const h = this.canvas.height / devicePixelRatio
+    ctx.clearRect(0, 0, w, h)
+    if (this.data.length < 2) return
+    ctx.strokeStyle = this.color
+    ctx.lineWidth = 2
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    ctx.beginPath()
+    const stepX = w / (this.maxPoints - 1)
+    this.data.forEach((v, i) => {
+      const x = i * stepX
+      const y = h - (v / this.maxValue) * h * 0.9 - h * 0.05
+      if (i === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    })
+    ctx.stroke()
+    const last = this.data[this.data.length - 1] ?? 0
+    ctx.fillStyle = this.color
+    ctx.font = '10px monospace'
+    ctx.textAlign = 'right'
+    ctx.fillText(this.formatValue(last), w - 4, 14)
+  }
+
+  formatValue(v: number): string {
+    if (v >= 1e6) return (v / 1e6).toFixed(1) + 'M'
+    if (v >= 1e3) return (v / 1e3).toFixed(1) + 'K'
+    return String(Math.round(v))
+  }
+}
+
+const plugin: UiPanelDef = {
+  id: 'live',
+  title: '实时转码推流',
+  area: 'sidebar',
+  group: '媒体面',
+  order: 10,
+  icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>',
+
+  mount(el, ctx) {
+    const { call, show } = ctx
+    let cfg = loadConfig()
+
+    let viewers: ViewersInfo | null = null
+    let whep: { close: () => Promise<void> } | null = null
+    let hlsHandle: HlsHandle | null = null
+    let statusTimer: ReturnType<typeof setInterval> | null = null
+    let playbackError = ''
+    let watchSeq = 0
+    let currentJobId: string | null = null
+    let currentMultiJobIds: string[] = []
+    let loopIntent = false
+    let autoRepublishBusy = false
+    let engineStale = false
+    let charts: Record<string, MiniChart> = {}
+    let monLast: { in: number; out: number } | null = null
+    let monTs = 0
+    let fpsFrames = 0
+
+    const $ = <T extends HTMLElement = HTMLElement>(id: string): T => el.querySelector('#' + id)!
+
+    const renderPresetDetail = (c: LiveConfig): string => {
+      const preset = BUILTIN_PRESETS.find((p) => p.id === c.selectedPreset) ?? BUILTIN_PRESETS[2]!
+      if (preset.id === 'passthrough') return '<span style="color:var(--xm-accent)">直通模式：不转码，原封不动转发。要求源已为标准编码（H.264 + AAC，关键帧间隔规律）。</span>'
+      if (preset.id === 'audio-only') return '<span style="color:var(--xm-accent)">纯音频模式：仅转码音频为 AAC，视频轨丢弃。适合电台/播客直播。</span>'
+      return `
+        <strong>${preset.name}</strong> · ${preset.desc}
+        <br>编码器: <code>${preset.videoCodec}</code> / <code>${preset.audioCodec}</code> · 码率: <code>${fmtBitrate(preset.videoBitrate)}</code> / <code>${fmtBitrate(preset.audioBitrate)}</code>
+        <br>分辨率: <code>${fmtResolution(preset.width, preset.height)}</code> · 帧率: <code>${preset.fps}fps</code> · GOP: <code>${preset.gop}</code> · Profile: <code>${preset.profile}</code>
+        <br>FFmpeg preset: <code>veryfast</code> · tune: <code>zerolatency</code>
+      `
+    }
+
+    const renderABRDetail = (c: LiveConfig): string => {
+      const ladder = ABR_LADDERS[c.abrLadder] ?? ABR_LADDERS['live-standard']!
+      const presets = ladder.presets.length ? ladder.presets : c.customPresets
+      if (presets.length === 0) return '<span style="color:var(--xm-danger)">未选择任何预设，请至少勾选一个</span>'
+      const rows = presets.map((pid) => {
+        const p = BUILTIN_PRESETS.find((x) => x.id === pid)
+        return p ? `<tr><td>${p.name}</td><td>${fmtBitrate(p.videoBitrate)}</td><td>${fmtResolution(p.width, p.height)}</td><td>${p.fps}fps</td><td>${p.gop}</td><td>${p.profile}</td></tr>` : ''
+      }).join('')
+      const totalKbps = presets.reduce((sum, pid) => sum + (BUILTIN_PRESETS.find((p) => p.id === pid)?.videoBitrate ?? 0), 0)
+      return `
+        <strong>${ladder.name}</strong> · 共 ${presets.length} 档 · ${ladder.desc}
+        <table class="jobs" style="margin-top:8px;font-size:11px">
+          <thead><tr><th>预设</th><th>视频码率</th><th>分辨率</th><th>帧率</th><th>GOP</th><th>Profile</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        总估算出流带宽: <strong>${fmtBitrate(totalKbps)}</strong> (不含音频/开销)
+      `
+    }
+
+    const renderPresetMode = (c: LiveConfig): string => `
+      <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center">
+        <span class="label">选择预设</span>
+        <select id="preset-select" class="btn" style="min-width:200px;padding:6px 12px">
+          ${BUILTIN_PRESETS.map((p) => `<option value="${p.id}" ${p.id === c.selectedPreset ? 'selected' : ''}>${p.name} ${p.id !== 'passthrough' && p.id !== 'audio-only' ? `(${fmtBitrate(p.videoBitrate)} / ${fmtResolution(p.width, p.height)} @ ${p.fps}fps)` : ''}</option>`).join('')}
+        </select>
+      </div>
+      <div id="preset-detail" style="margin-top:8px;padding:10px;background:var(--xm-panel-soft);border-radius:8px;font-size:12px;font-family:var(--xm-mono)">
+        ${renderPresetDetail(c)}
+      </div>
+      <p class="hint">「直通」不转码直接转发；「纯音频」仅转码音频轨。其余预设均为重新编码，保证规律关键帧。如需调整参数，请切换到「完全自定义」模式。</p>
+    `
+
+    const renderABRMode = (c: LiveConfig): string => {
+      const ladder = ABR_LADDERS[c.abrLadder] ?? ABR_LADDERS['live-standard']!
+      const presets = ladder.presets.length ? ladder.presets : c.customPresets
+      return `
+        <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+          <span class="label">阶梯预设</span>
+          <select id="abr-ladder" class="btn" style="min-width:200px;padding:6px 12px">
+            ${Object.entries(ABR_LADDERS).map(([k, v]) => `<option value="${k}" ${k === c.abrLadder ? 'selected' : ''}>${v.name}</option>`).join('')}
+          </select>
+        </div>
+        <div id="abr-custom-row" style="display:${c.abrLadder === 'custom' ? '' : 'none'};margin-bottom:8px">
+          <span class="label">自定义勾选预设：</span>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-left:60px">
+            ${BUILTIN_PRESETS.filter((p) => !['passthrough', 'audio-only'].includes(p.id)).map((p) => `
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer">
+                <input type="checkbox" class="abr-preset-check" data-preset="${p.id}" ${presets.includes(p.id) ? 'checked' : ''}>
+                ${p.name} (${fmtBitrate(p.videoBitrate)}/${fmtResolution(p.width, p.height)})
+              </label>
+            `).join('')}
+          </div>
+        </div>
+        <div id="abr-detail" style="padding:10px;background:var(--xm-panel-soft);border-radius:8px;font-size:12px;font-family:var(--xm-mono)">
+          ${renderABRDetail(c)}
+        </div>
+        <p class="hint">ABR 模式下，「开播」会并发启动 ${presets.length} 个编码任务，分别推向 <code>${c.path || 'live-xxx'}_1080p</code> / <code>_720p</code> 等子路径。播放端通过 hls.js 支持自适应码率切换。</p>
+      `
+    }
+
+    const renderCustomMode = (c: LiveConfig): string => {
+      const cu = c.custom
+      return `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px">
+          <div><label class="label">视频编码器</label><select id="vcodec" class="btn" style="width:100%"><option value="libx264" ${cu.videoCodec === 'libx264' ? 'selected' : ''}>libx264 (CPU)</option><option value="h264_videotoolbox" ${cu.videoCodec === 'h264_videotoolbox' ? 'selected' : ''}>h264_videotoolbox (macOS 硬编)</option><option value="h264_nvenc" ${cu.videoCodec === 'h264_nvenc' ? 'selected' : ''}>h264_nvenc (NVIDIA)</option><option value="h264_qsv" ${cu.videoCodec === 'h264_qsv' ? 'selected' : ''}>h264_qsv (Intel)</option><option value="h264_amf" ${cu.videoCodec === 'h264_amf' ? 'selected' : ''}>h264_amf (AMD)</option><option value="libx265" ${cu.videoCodec === 'libx265' ? 'selected' : ''}>libx265 (HEVC)</option><option value="copy" ${cu.videoCodec === 'copy' ? 'selected' : ''}>copy (直通)</option></select></div>
+          <div><label class="label">音频编码器</label><select id="acodec" class="btn" style="width:100%"><option value="aac" ${cu.audioCodec === 'aac' ? 'selected' : ''}>aac</option><option value="libmp3lame" ${cu.audioCodec === 'libmp3lame' ? 'selected' : ''}>mp3</option><option value="copy" ${cu.audioCodec === 'copy' ? 'selected' : ''}>copy</option><option value="none" ${cu.audioCodec === 'none' ? 'selected' : ''}>无音频</option></select></div>
+          <div><label class="label">视频码率</label><input id="vbitrate" type="number" class="grow" min="0" max="50000" step="100" value="${cu.videoBitrate}" placeholder="Kbps, 0=VBR"></div>
+          <div><label class="label">音频码率</label><input id="abitrate" type="number" class="grow" min="0" max="512" step="8" value="${cu.audioBitrate}" placeholder="Kbps"></div>
+          <div><label class="label">宽度</label><input id="width" type="number" class="grow" min="0" max="7680" step="2" value="${cu.width}"></div>
+          <div><label class="label">高度</label><input id="height" type="number" class="grow" min="0" max="4320" step="2" value="${cu.height}"></div>
+          <div><label class="label">帧率</label><input id="fps" type="number" class="grow" min="1" max="120" step="1" value="${cu.fps}"></div>
+          <div><label class="label">GOP 大小</label><input id="gop" type="number" class="grow" min="0" max="500" step="1" value="${cu.gop}" placeholder="0=自动(2*fps)"></div>
+          <div><label class="label">H.264 Profile</label><select id="profile" class="btn" style="width:100%"><option value="baseline" ${cu.profile === 'baseline' ? 'selected' : ''}>baseline（实时推流固定值）</option><option value="main" ${cu.profile === 'main' ? 'selected' : ''}>main（仅离线转码生效）</option><option value="high" ${cu.profile === 'high' ? 'selected' : ''}>high（仅离线转码生效）</option></select></div>
+          <div><label class="label">FFmpeg preset</label><select id="ffmpeg-preset" class="btn" style="width:100%"><option value="ultrafast" ${cu.preset === 'ultrafast' ? 'selected' : ''}>ultrafast</option><option value="superfast" ${cu.preset === 'superfast' ? 'selected' : ''}>superfast</option><option value="veryfast" ${cu.preset === 'veryfast' ? 'selected' : ''}>veryfast</option><option value="faster" ${cu.preset === 'faster' ? 'selected' : ''}>faster</option><option value="fast" ${cu.preset === 'fast' ? 'selected' : ''}>fast</option><option value="medium" ${cu.preset === 'medium' ? 'selected' : ''}>medium</option></select></div>
+          <div><label class="label">FFmpeg tune</label><select id="ffmpeg-tune" class="btn" style="width:100%"><option value="zerolatency" ${cu.tune === 'zerolatency' ? 'selected' : ''}>zerolatency</option><option value="fastdecode" ${cu.tune === 'fastdecode' ? 'selected' : ''}>fastdecode</option><option value="film" ${cu.tune === 'film' ? 'selected' : ''}>film</option><option value="animation" ${cu.tune === 'animation' ? 'selected' : ''}>animation</option><option value="" ${cu.tune === '' ? 'selected' : ''}>无</option></select></div>
+        </div>
+        <p class="hint">完全自定义模式：所有参数直接透传给 FFmpeg。建议保持 <code>zerolatency</code> tune 以获得最低延迟。</p>
+      `
+    }
+
+    const renderTranscodePanel = (c: LiveConfig): void => {
+      const panel = $('transcode-panel')
+      const mode = c.transcodeMode
+      panel.innerHTML = `
+        <div class="row" style="margin-bottom:12px;gap:16px;align-items:center;flex-wrap:wrap">
+          <span class="label">转码模式</span>
+          <select id="transcode-mode" class="btn" style="padding:6px 12px;min-width:160px">
+            <option value="preset" ${mode === 'preset' ? 'selected' : ''}>单预设</option>
+            <option value="abr" ${mode === 'abr' ? 'selected' : ''}>ABR 多码率阶梯</option>
+            <option value="custom" ${mode === 'custom' ? 'selected' : ''}>完全自定义</option>
+          </select>
+        </div>
+        <div id="mode-preset" style="display:${mode === 'preset' ? '' : 'none'}">${renderPresetMode(c)}</div>
+        <div id="mode-abr" style="display:${mode === 'abr' ? '' : 'none'}">${renderABRMode(c)}</div>
+        <div id="mode-custom" style="display:${mode === 'custom' ? '' : 'none'}">${renderCustomMode(c)}</div>
+      `
+    }
+
+    const renderWatermarkPanel = (c: LiveConfig): void => {
+      const wm = c.watermark
+      $('watermark-panel').innerHTML = `
+        <div class="row" style="gap:12px;align-items:center;margin-bottom:8px">
+          <span class="label">启用水印</span>
+          <input id="wm-enabled" type="checkbox" ${wm.enabled ? 'checked' : ''}>
+          <span class="label">类型</span>
+          <select id="wm-type" class="btn" style="min-width:140px"><option value="image" ${wm.type === 'image' ? 'selected' : ''}>图片水印</option><option value="text" ${wm.type === 'text' ? 'selected' : ''}>文字水印（当前引擎不可用）</option></select>
+        </div>
+        <div id="wm-panel" style="display:${wm.enabled ? '' : 'none'}">
+          <div id="wm-image-row" style="display:${wm.type === 'image' ? '' : 'none'}">
+            <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">图片 URL</span><input id="wm-image" class="grow" placeholder="https://example.com/logo.png" value="${wm.imageUrl}"></div>
+          </div>
+          <div id="wm-text-row" style="display:${wm.type === 'text' ? '' : 'none'}">
+            <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">文字内容</span><input id="wm-text" class="grow" value="${wm.text}"></div>
+            <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">字号</span><input id="wm-fontsize" type="number" min="8" max="200" value="${wm.fontSize}" style="width:80px"><span class="label">颜色</span><input id="wm-color" type="color" value="${wm.fontColor}" style="width:40px;height:32px;border-radius:6px"></div>
+          </div>
+          <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">透明度</span><input id="wm-opacity" type="range" min="0" max="1" step="0.05" value="${wm.opacity}" style="flex:1 1 200px"><span id="wm-opacity-val" class="label">${(wm.opacity * 100).toFixed(0)}%</span></div>
+          <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">位置</span><select id="wm-position" class="btn" style="min-width:140px">${WATERMARK_POSITIONS.map((p) => `<option value="${p.value}" ${p.value === wm.position ? 'selected' : ''}>${p.label}</option>`).join('')}</select><span class="label">边距</span><input id="wm-margin" type="number" min="0" max="100" value="${wm.margin}" style="width:80px">px</div>
+        </div>
+        <p class="hint">图片水印：推荐 PNG/WebP 透明背景，FFmpeg 通过 <code>overlay</code> 滤镜叠加。</p>
+      `
+      const opacityEl = el.querySelector<HTMLInputElement>('#wm-opacity')
+      const opacityVal = el.querySelector('#wm-opacity-val')
+      if (opacityEl && opacityVal) opacityEl.addEventListener('input', () => { opacityVal.textContent = (parseFloat(opacityEl.value) * 100).toFixed(0) + '%' })
+    }
+
+    const renderAuthPanel = (c: LiveConfig): void => {
+      const auth = c.auth
+      $('auth-panel').innerHTML = `
+        <div class="row" style="gap:12px;align-items:center;margin-bottom:8px">
+          <span class="label">启用鉴权</span>
+          <input id="auth-enabled" type="checkbox" ${auth.enabled ? 'checked' : ''}>
+        </div>
+        <div id="auth-panel-inner" style="display:${auth.enabled ? '' : 'none'}">
+          <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">Token</span><input id="auth-token" class="grow" placeholder="留空则不校验 Token" value="${auth.token}"><span class="label">过期(秒)</span><input id="auth-expire" type="number" min="60" max="86400" value="${auth.tokenExpire}" style="width:100px"></div>
+          <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">Referer 白名单</span><input id="auth-referer" class="grow" placeholder="每行一个域名" value="${auth.refererWhitelist}"></div>
+          <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">IP 白名单</span><input id="auth-ip-white" class="grow" placeholder="每行一个 CIDR" value="${auth.ipWhitelist}"></div>
+          <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">IP 黑名单</span><input id="auth-ip-black" class="grow" placeholder="每行一个 CIDR" value="${auth.ipBlacklist}"></div>
+        </div>
+      `
+    }
+
+    const renderRecordPanel = (c: LiveConfig): void => {
+      const rec = c.record
+      $('record-panel').innerHTML = `
+        <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center">
+          <span class="label">启用录制</span>
+          <input id="rec-enabled" type="checkbox" ${rec.enabled ? 'checked' : ''}>
+          <span class="label">格式</span>
+          <select id="rec-format" class="btn" style="min-width:120px"><option value="fmp4" ${rec.format === 'fmp4' ? 'selected' : ''}>fMP4 (推荐，可Seek)</option><option value="mp4" ${rec.format === 'mp4' ? 'selected' : ''}>MP4</option><option value="flv" ${rec.format === 'flv' ? 'selected' : ''}>FLV</option><option value="hls" ${rec.format === 'hls' ? 'selected' : ''}>HLS</option></select>
+          <span class="label">分段时长</span><input id="rec-seg" type="number" min="2" max="600" value="${rec.segmentDuration}" style="width:80px">秒
+          <span class="label">最大时长</span><input id="rec-max" type="number" min="0" max="86400" value="${rec.maxDuration}" style="width:80px">秒 (0=不限)
+        </div>
+      `
+    }
+
+    const renderRetryPanel = (c: LiveConfig): void => {
+      const retry = c.retry
+      $('retry-panel').innerHTML = `
+        <div class="row" style="gap:12px;align-items:center;margin-bottom:8px">
+          <span class="label">启用自动重试</span>
+          <input id="retry-enabled" type="checkbox" ${retry.enabled ? 'checked' : ''}>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px">
+          <div><label class="label">最大重试次数</label><input id="retry-max" type="number" min="0" max="10" value="${retry.maxRetries}" style="width:100%"></div>
+          <div><label class="label">重试间隔</label><input id="retry-interval" type="number" min="1" max="300" value="${retry.retryInterval}" style="width:100%">秒</div>
+          <div><label class="label">告警 Webhook</label><input id="retry-webhook" class="grow" placeholder="Webhook URL" value="${retry.alertWebhook}"></div>
+        </div>
+      `
+    }
+
+    const renderHTML = (c: LiveConfig): string => `
+      <header class="view-head">
+        <h1>实时转码推流</h1>
+        <p>云厂商级一键开播：预设/ABR/水印/鉴权/监控全内置。媒体字节不经过 Host，xmedia-kit 直推 MediaMTX，浏览器 WHEP/HLS 直连。</p>
+      </header>
+
+      <div class="panel" style="margin-bottom:12px">
+        <div class="row" style="align-items:center;gap:8px">
+          <span id="mtx-badge" class="badge pause" title="MediaMTX 流服务状态">流服务检测中…</span>
+          <button id="mtx-start" class="btn primary" style="display:none">启动流服务</button>
+          <button id="mtx-check" class="btn">检测状态</button>
+          <span id="mtx-detail" class="label"></span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="row" style="gap:12px;align-items:flex-end;flex-wrap:wrap">
+          <div style="flex:1 1 320px;min-width:280px">
+            <label class="label">输入源</label>
+            <div class="row" style="gap:6px;flex-wrap:nowrap">
+              <input id="input" class="grow" style="min-width:0" size="46" list="live-presets" placeholder="本地文件、https://… 或 FFmpeg 设备 URI (avfoundation/x11grab/gdigrab)" value="${c.input}">
+              <button id="pick-file" class="btn" title="选择本地文件" style="white-space:nowrap">📁 选择文件</button>
+              <datalist id="live-presets">
+                <option value="/path/to/video.mp4">
+                <option value="https://example.com/live.m3u8">
+                <option value="rtsp://camera.local:554/stream">
+                <option value="avfoundation:0:0">
+                <option value="x11grab::0:0">
+              </datalist>
+            </div>
+          </div>
+          <div style="flex:0 0 160px;min-width:140px">
+            <label class="label">流路径</label>
+            <input id="path" style="min-width:0;width:100%" size="18" placeholder="留空自动生成（多路必填不同）" value="${c.path}">
+          </div>
+          <div style="flex:0 0 auto;display:flex;align-items:center;gap:6px">
+            <label class="label" style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">
+              <input id="loop" type="checkbox" ${c.loop ? 'checked' : ''}>循环推流
+            </label>
+            <button id="go" class="btn primary" style="padding:7px 20px;font-size:14px">▶ 开播</button>
+            <button id="stop" class="btn" style="display:none;padding:7px 20px">■ 停播</button>
+            <button id="hls" class="btn">HLS 回退</button>
+          </div>
+        </div>
+
+        <div class="row" style="margin-top:12px;align-items:center;gap:10px;flex-wrap:wrap">
+          <span id="live-badge" class="badge cancel">未开播</span>
+          <div class="bar" style="width:180px;flex:1 1 180px"><i id="live-progress"></i></div>
+          <span id="live-metric" class="label"></span>
+          <span id="live-codec" class="badge pause" style="display:none"></span>
+        </div>
+        <div id="player-state" class="hint">点「开播」后将自动等待首帧并接通画面</div>
+      </div>
+
+      <details class="panel" open>
+        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">⚙ 转码配置（预设 / ABR阶梯 / 自定义）</summary>
+        <div id="transcode-panel" style="margin-top:12px"></div>
+      </details>
+
+      <details class="panel">
+        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🖼 水印/Logo 叠加</summary>
+        <div id="watermark-panel" style="margin-top:12px"></div>
+      </details>
+
+      <details class="panel">
+        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🔐 推流鉴权/防盗链</summary>
+        <div id="auth-panel" style="margin-top:12px;display:${c.auth.enabled ? '' : 'none'}"></div>
+      </details>
+
+      <details class="panel">
+        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">💾 录制配置</summary>
+        <div id="record-panel" style="margin-top:12px"></div>
+      </details>
+
+      <details class="panel">
+        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🔁 失败重试与告警</summary>
+        <div id="retry-panel" style="margin-top:12px"></div>
+      </details>
+
+      <details class="panel" id="charts-wrap" open>
+        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">📊 实时监控大盘</summary>
+        <div class="row" style="gap:12px;align-items:center;margin-top:12px;flex-wrap:wrap">
+          <label class="row" style="gap:6px;align-items:center"><input id="mon-enabled" type="checkbox" ${c.monitor.enabled ? 'checked' : ''}> 启用实时监控</label>
+          <label class="row" style="gap:6px;align-items:center"><span class="label">采样间隔</span><input id="mon-interval" type="number" min="500" max="10000" step="500" value="${c.monitor.interval}" style="width:100px"> 毫秒</label>
+        </div>
+        <div id="charts" style="margin-top:12px;display:${c.monitor.enabled ? 'grid' : 'none'};grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px"></div>
+      </details>
+
+      <div class="panel">
+        <h2>多流任务池</h2>
+        <table class="jobs" id="pool-table">
+          <thead><tr><th>任务 ID</th><th>路径</th><th>模式</th><th>状态</th><th>进度</th><th>码率/分辨率</th><th>操作</th></tr></thead>
+          <tbody id="pool-body"><tr><td colspan="7">读取中…</td></tr></tbody>
+        </table>
+      </div>
+
+      <div class="panel">
+        <h2>实时画面</h2>
+        <video id="video" controls autoplay playsinline muted style="width:100%;aspect-ratio:16/9;background:#000;border-radius:10px"></video>
+        <details style="margin-top:10px">
+          <summary class="label" style="cursor:pointer">观看地址（展开可复制）</summary>
+          <div id="urls" style="margin-top:8px;font-family:var(--xm-mono);font-size:11.5px;color:var(--xm-muted);word-break:break-all">观看地址读取中…</div>
+          <button id="copy" class="btn" style="margin-top:8px">复制 WHEP 地址</button>
+        </details>
+      </div>
+
+      <details class="panel">
+        <summary class="label" style="cursor:pointer">原理与排查</summary>
+        <p class="hint">
+          实时推流<strong>默认重新编码（libx264）</strong>，保证规律关键帧。
+          有限片源按实时配速推完会断开推流；<strong>默认不循环</strong>，勾选「循环推流」后才会自动重新发布并重连。
+          HLS 回退已接入 <code>hls.js</code>，Chrome / Firefox / Safari 均可播放。
+        </p>
+      </details>
+    `
+
+    el.innerHTML = renderHTML(cfg)
+    renderTranscodePanel(cfg)
+    renderWatermarkPanel(cfg)
+    renderAuthPanel(cfg)
+    renderRecordPanel(cfg)
+    renderRetryPanel(cfg)
+
+    const note = (text: string, isError: boolean): void => {
+      playbackError = isError ? text : ''
+      const elState = el.querySelector<HTMLElement>('#player-state')
+      if (elState) { elState.textContent = text; elState.style.color = isError ? 'var(--xm-danger)' : '' }
+    }
+
+    const freshVideo = (): HTMLVideoElement => {
+      const old = el.querySelector('#video')!
+      const video = document.createElement('video')
+      video.id = 'video'
+      video.controls = true
+      video.autoplay = true
+      video.playsInline = true
+      video.muted = true
+      video.style.cssText = 'width:100%;aspect-ratio:16/9;background:#000;border-radius:10px'
+      old.replaceWith(video)
+      return video
+    }
+
+    const stopViewer = (): void => {
+      if (whep) { void whep.close(); whep = null }
+      if (hlsHandle) { hlsHandle.dispose(); hlsHandle = null }
+      const v = el.querySelector<HTMLVideoElement>('#video')
+      if (v) { v.srcObject = null; v.removeAttribute('src'); v.load() }
+      note('已停止观看', false)
+    }
+
+    const hasDecodableVideo = (video: HTMLVideoElement | null): boolean =>
+      !!video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0
+
+    const waitForFrames = async (
+      video: HTMLVideoElement | null,
+      timeoutMs: number,
+      stillActive: () => boolean,
+    ): Promise<boolean> => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline && stillActive()) {
+        if (hasDecodableVideo(video)) return true
+        await wait(250)
+      }
+      return hasDecodableVideo(video)
+    }
+
+    const renderUrls = (): void => {
+      if (!viewers) { $('urls').textContent = '观看地址读取中…'; return }
+      $('urls').textContent = `推流  ${viewers.publish ?? ''}\nWHEP  ${viewers.whep ?? ''}\nHLS   ${viewers.hls ?? ''}`
+    }
+
+    const jobParam = (): Record<string, unknown> => (currentJobId ? { jobId: currentJobId } : {})
+
+    const syncLoopIntent = (): void => {
+      loopIntent = el.querySelector<HTMLInputElement>('#loop')?.checked ?? false
+    }
+
+    const checkEngineStale = async (): Promise<void> => {
+      try {
+        const state = await call<{ binaryStale?: boolean }>('xmedia.engine.state')
+        engineStale = state?.binaryStale === true
+      } catch {
+        engineStale = false
+      }
+    }
+
+    const renderMtx = (s: MtxStatus | null): void => {
+      const badge = $('mtx-badge')
+      if (!s) { badge.className = 'badge fail'; badge.textContent = '流服务状态未知'; $('mtx-start').style.display = ''; return }
+      badge.className = s.online ? 'badge run' : 'badge cancel'
+      badge.textContent = s.online ? (s.managed ? '流服务运行中' : '流服务运行中（外部）') : '流服务未运行'
+      $('mtx-start').style.display = s.online ? 'none' : ''
+      const detail = s.online ? `${s.api ?? ''}${s.pid ? ' · PID ' + s.pid : ''}` : (s.error || `未检测到服务：${s.api ?? ''}`)
+      $('mtx-detail').textContent = engineStale ? `${detail} · ⚠ bridge 已重建，请重启宿主服务后再开播` : detail
+      $('mtx-detail').style.color = engineStale ? 'var(--xm-danger)' : ''
+    }
+
+    const checkMtx = async (): Promise<MtxStatus | null> => {
+      await checkEngineStale()
+      try {
+        const value = await call<{ status?: MtxStatus }>('mediamtx.status')
+        renderMtx(value?.status ?? null)
+        return value?.status ?? null
+      } catch (e) {
+        renderMtx(null)
+        const msg = e instanceof Error ? e.message : String(e)
+        $('mtx-detail').textContent = msg.slice(0, 120)
+        return null
+      }
+    }
+
+    const refreshViewers = async (): Promise<unknown> => {
+      const value = await call<ViewersInfo>('xmedia.publish.viewers', viewers?.path ? { path: viewers.path } : {})
+      if (value && !value.error) { viewers = value; renderUrls() }
+      return value
+    }
+
+    const initCharts = (): void => {
+      const wrap = $('charts')
+      wrap.innerHTML = `
+        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">推流码率</div><canvas id="chart-vbitrate" style="width:100%;height:80px"></canvas><div class="label" id="chart-vbitrate-val" style="margin-top:4px">—</div></div>
+        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">出向码率</div><canvas id="chart-abitrate" style="width:100%;height:80px"></canvas><div class="label" id="chart-abitrate-val" style="margin-top:4px">—</div></div>
+        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">播放帧率（实测）</div><canvas id="chart-fps" style="width:100%;height:80px"></canvas><div class="label" id="chart-fps-val" style="margin-top:4px">—</div></div>
+        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">解码丢帧</div><canvas id="chart-drop" style="width:100%;height:80px"></canvas><div class="label" id="chart-drop-val" style="margin-top:4px">—</div></div>
+        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">端到端延迟</div><canvas id="chart-latency" style="width:100%;height:80px"></canvas><div class="label" id="chart-latency-val" style="margin-top:4px">—</div></div>
+        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">观看者数</div><canvas id="chart-viewers" style="width:100%;height:80px"></canvas><div class="label" id="chart-viewers-val" style="margin-top:4px">—</div></div>
+      `
+      charts = {
+        vbitrate: new MiniChart($<HTMLCanvasElement>('chart-vbitrate'), { color: 'var(--xm-accent)' }),
+        abitrate: new MiniChart($<HTMLCanvasElement>('chart-abitrate'), { color: '#06b6d4' }),
+        fps: new MiniChart($<HTMLCanvasElement>('chart-fps'), { color: 'var(--xm-ok)' }),
+        drop: new MiniChart($<HTMLCanvasElement>('chart-drop'), { color: 'var(--xm-danger)' }),
+        latency: new MiniChart($<HTMLCanvasElement>('chart-latency'), { color: 'var(--xm-warn)' }),
+        viewers: new MiniChart($<HTMLCanvasElement>('chart-viewers'), { color: '#a855f7' }),
+      }
+    }
+
+    const ensureFpsMeter = (video: HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }): void => {
+      if (video.dataset.fpsMeter === '1' || !video.requestVideoFrameCallback) return
+      video.dataset.fpsMeter = '1'
+      const tick = (): void => {
+        fpsFrames++
+        video.requestVideoFrameCallback?.(tick)
+      }
+      video.requestVideoFrameCallback(tick)
+    }
+
+    const updateCharts = (status: PublishStatus | null): void => {
+      if (!cfg.monitor.enabled || !status) return
+      const path = status.viewers?.path
+      if (!path) return
+      void (async () => {
+        try {
+          const stats = await call<{ online?: boolean; inboundBytes?: number; outboundBytes?: number; readerCount?: number }>('xmedia.media.stats', { path })
+          const val = (id: string, text: string): void => { const n = el.querySelector('#' + id); if (n) n.textContent = text }
+          const now = Date.now()
+          const dt = monTs > 0 ? (now - monTs) / 1000 : 0
+          monTs = now
+          if (!stats || !stats.online) {
+            monLast = null
+            val('chart-vbitrate-val', '流未在线')
+            val('chart-abitrate-val', '—')
+            return
+          }
+          const inBytes = stats.inboundBytes ?? 0
+          const outBytes = stats.outboundBytes ?? 0
+          if (monLast && dt > 0.2) {
+            const kbpsIn = Math.max(0, Math.round((inBytes - monLast.in) * 8 / dt / 1000))
+            const kbpsOut = Math.max(0, Math.round((outBytes - monLast.out) * 8 / dt / 1000))
+            charts.vbitrate?.push(kbpsIn)
+            val('chart-vbitrate-val', fmtBitrate(kbpsIn) + '/s（视频+音频）')
+            charts.abitrate?.push(kbpsOut)
+            val('chart-abitrate-val', fmtBitrate(kbpsOut) + '/s')
+            charts.viewers?.push(stats.readerCount ?? 0)
+            val('chart-viewers-val', String(stats.readerCount ?? 0))
+          }
+          monLast = { in: inBytes, out: outBytes }
+          const video = el.querySelector<HTMLVideoElement>('#video')
+          if (video) {
+            ensureFpsMeter(video)
+            if (dt > 0.2 && !video.paused && !video.ended && video.readyState >= 2) {
+              const fps = fpsFrames / dt
+              fpsFrames = 0
+              charts.fps?.push(fps)
+              val('chart-fps-val', fps.toFixed(1) + ' fps')
+            } else {
+              fpsFrames = 0
+            }
+            if (typeof video.getVideoPlaybackQuality === 'function') {
+              const q = video.getVideoPlaybackQuality()
+              charts.drop?.push(q.droppedVideoFrames)
+              val('chart-drop-val', `累计 ${q.droppedVideoFrames} / 总帧 ${q.totalVideoFrames}`)
+            }
+          } else {
+            val('chart-fps-val', '未观看')
+          }
+          val('chart-latency-val', '不可用（WHEP/HLS 无实测真源）')
+        } catch { /* ignore */ }
+      })()
+    }
+
+    const buildPublishParams = (baseParams: { input: string; jobId: string; path: string }): Record<string, unknown> => {
+      const params: Record<string, unknown> = { ...baseParams }
+      if (cfg.transcodeMode === 'preset') {
+        const preset = BUILTIN_PRESETS.find((p) => p.id === cfg.selectedPreset)
+        if (preset && preset.id !== 'passthrough' && preset.id !== 'audio-only') {
+          params.videoCodec = preset.videoCodec
+          params.audioCodec = preset.audioCodec
+          params.format = 'flv'
+          params.width = preset.width || undefined
+          params.height = preset.height || undefined
+          params.fps = preset.fps || undefined
+          params.gop = preset.gop || undefined
+          params.filterComplex = buildFilterComplex(cfg, preset.width, preset.height)
+        } else if (preset?.id === 'passthrough') {
+          params.videoCodec = 'copy'
+          params.audioCodec = 'copy'
+          params.format = 'flv'
+        } else if (preset?.id === 'audio-only') {
+          params.videoCodec = 'none'
+          params.audioCodec = preset.audioCodec
+          params.format = 'flv'
+        }
+      } else if (cfg.transcodeMode === 'abr') {
+        const ladder = ABR_LADDERS[cfg.abrLadder] ?? ABR_LADDERS['live-standard']!
+        const presets = ladder.presets.length ? ladder.presets : cPresets()
+        const abrPresets = presets.map((pid) => BUILTIN_PRESETS.find((p) => p.id === pid)).filter((x): x is TranscodePreset => !!x)
+        const first = abrPresets[0]
+        if (first) {
+          params.videoCodec = first.videoCodec
+          params.audioCodec = first.audioCodec
+          params.format = 'flv'
+          params.filterComplex = buildFilterComplex(cfg, first.width, first.height)
+        }
+      } else if (cfg.transcodeMode === 'custom') {
+        const cu = cfg.custom
+        params.videoCodec = cu.videoCodec
+        params.audioCodec = cu.audioCodec
+        params.format = 'flv'
+        params.width = cu.width || undefined
+        params.height = cu.height || undefined
+        params.fps = cu.fps || undefined
+        params.gop = cu.gop || undefined
+        params.profile = cu.profile || undefined
+        params.ffmpegPreset = cu.preset || undefined
+        params.ffmpegTune = cu.tune || undefined
+        params.filterComplex = cu.width && cu.height ? buildFilterComplex(cfg, cu.width, cu.height) : ''
+      }
+      if (params.filterComplex && cfg.watermark.enabled && cfg.watermark.type === 'image' && cfg.watermark.imageUrl) {
+        params.watermarkImage = cfg.watermark.imageUrl
+      }
+      if (cfg.auth.enabled) {
+        params.authToken = cfg.auth.token || undefined
+        params.authExpire = cfg.auth.tokenExpire
+        params.refererWhitelist = cfg.auth.refererWhitelist || undefined
+        params.ipWhitelist = cfg.auth.ipWhitelist || undefined
+        params.ipBlacklist = cfg.auth.ipBlacklist || undefined
+      }
+      if (cfg.record.enabled) {
+        params.record = true
+        params.recordFormat = cfg.record.format
+        params.recordSegmentDuration = cfg.record.segmentDuration
+        params.recordMaxDuration = cfg.record.maxDuration || undefined
+      }
+      if (cfg.retry.enabled) {
+        params.maxRetries = cfg.retry.maxRetries
+        params.retryInterval = cfg.retry.retryInterval
+        params.alertWebhook = cfg.retry.alertWebhook || undefined
+      }
+      return params
+    }
+
+    const cPresets = (): string[] => cfg.customPresets
+
+    async function startPublish(isAbrChild = false, abrPreset: TranscodePreset | null = null): Promise<PublishStatus & { error?: unknown }> {
+      await checkEngineStale()
+      if (engineStale) {
+        const error = '引擎程序已重建但宿主仍在运行旧 bridge，请重启宿主服务后再开播'
+        note(error, true)
+        show({ error })
+        return { error }
+      }
+      const input = $<HTMLInputElement>('input').value.trim()
+      if (!input) { show({ error: '请输入输入源' }); return { error: '请输入输入源' } }
+
+      const jobId = genJobId()
+      const basePath = $<HTMLInputElement>('path').value.trim() || genPath()
+      const path = isAbrChild && abrPreset ? `${basePath}_${abrPreset.id}` : basePath
+
+      const params = buildPublishParams({ input, jobId, path })
+      if (cfg.watermark?.enabled && cfg.watermark.type === 'text' && cfg.watermark.text) {
+        note('文字水印当前引擎不可用（缺少 drawtext 滤镜），本次开播已跳过水印。', true)
+      }
+
+      if (isAbrChild && abrPreset) {
+        params.videoCodec = abrPreset.videoCodec
+        params.audioCodec = abrPreset.audioCodec
+        params.width = abrPreset.width || undefined
+        params.height = abrPreset.height || undefined
+        params.fps = abrPreset.fps || undefined
+        params.gop = abrPreset.gop || undefined
+        params.profile = abrPreset.profile || undefined
+        params.filterComplex = buildFilterComplex(cfg, abrPreset.width, abrPreset.height)
+        if (params.filterComplex && cfg.watermark.enabled && cfg.watermark.type === 'image' && cfg.watermark.imageUrl) {
+          params.watermarkImage = cfg.watermark.imageUrl
+        }
+      }
+
+      const result = await call<PublishStatus>('xmedia.publish.start', params)
+      if (result && !result.error && result.jobId) {
+        if (!isAbrChild) currentJobId = result.jobId
+        else currentMultiJobIds.push(result.jobId)
+      }
+      show(result)
+      return result as PublishStatus & { error?: unknown }
+    }
+
+    function playHls(text: string, isError: boolean, _keepLoop = false): void {
+      watchSeq += 1
+      if (whep) { void whep.close(); whep = null }
+      if (hlsHandle) { hlsHandle.dispose(); hlsHandle = null }
+      note(text, isError)
+      const video = freshVideo()
+      if (!viewers?.hls) { note('HLS 地址尚未就绪', true); return }
+      hlsHandle = startHls(viewers.hls, video, (err) => {
+        note(`HLS 加载失败: ${err}`, true)
+      })
+    }
+
+    function watchHls(): void {
+      if (!viewers) { note('观看地址尚未就绪', true); return }
+      stopViewer()
+      if (!isHlsSupported()) { note('此浏览器不支持 HLS 播放', true); return }
+      playHls(`HLS 播放（hls.js / 原生，延迟高于 WHEP）· ${viewers.hls ?? ''} · 若提示无流，请先重新「开播」`, false)
+    }
+
+    async function ensurePublishing(): Promise<{ running: boolean; reason?: string; auto?: boolean }> {
+      const status = await call<PublishStatus>('xmedia.publish.status', jobParam())
+      if (status && !status.error && status.running) return { running: true }
+      if (!$<HTMLInputElement>('input').value.trim()) {
+        return { running: false, reason: '请先填输入源再点「开播」。' }
+      }
+      note('当前无活跃流，正在自动重新发布输入源…', false)
+      const result = await startPublish()
+      if (!result || result.error) {
+        return { running: false, reason: `自动发布失败: ${JSON.stringify(result?.error ?? result)}` }
+      }
+      return { running: true, auto: true }
+    }
+
+    async function watch(path?: string): Promise<void> {
+      const seq = ++watchSeq
+      const live = (): boolean => seq === watchSeq
+      const external = typeof path === 'string' && path !== ''
+      if (external) {
+        const v = await call<ViewersInfo>('xmedia.publish.viewers', { path })
+        if (!v || v.error) { note(`观看地址获取失败: ${JSON.stringify(v?.error ?? v)}`, true); return }
+        viewers = v
+        renderUrls()
+      }
+      if (!viewers) { note('观看地址尚未就绪', true); return }
+      stopViewer()
+
+      let ready: { running: boolean; reason?: string; auto?: boolean } = { running: true }
+      if (!external) {
+        ready = await ensurePublishing()
+        if (!ready.running) { note(ready.reason ?? '未开播', true); return }
+      }
+      note(`等待首帧并连接 WHEP… ${viewers.whep ?? ''}`, false)
+
+      const deadline = Date.now() + 12000
+      const startGrace = ready.auto ? Date.now() + 3000 : 0
+      let detail = ''
+      while (Date.now() < deadline && live()) {
+        try {
+          const handle = await startWhep(viewers.whep ?? '', $<HTMLVideoElement>('video'), { audio: false })
+          if (!live()) { void handle.close(); return }
+          whep = handle
+          note(`直播中（低延迟，媒体直连 MediaMTX）· ${viewers.path ?? path ?? ''}${ready.auto ? ' · 已自动重启发布' : ''}`, false)
+          const observed = handle
+          void waitForFrames($<HTMLVideoElement>('video'), 12000, () => live() && whep === observed).then((ok) => {
+            if (ok || !live() || whep !== observed) return
+            note('已连接但迟迟未出现画面（>12s）：请确认浏览器允许本地 WebRTC/UDP。', true)
+          })
+          return
+        } catch (e) {
+          whep = null
+          detail = e instanceof Error ? e.message : String(e)
+          if (!/no stream/i.test(detail)) break
+          if (external) break
+          const status = await call<PublishStatus>('xmedia.publish.status', jobParam())
+          if (!live()) return
+          if ((!status || status.error || !status.running) && Date.now() >= startGrace) {
+            detail = '推流已结束（片源播完）'
+            break
+          }
+          note(`等待首帧到达 MediaMTX… ${detail}`, false)
+          await wait(400)
+        }
+      }
+      if (!live()) return
+      const streamEnded = /推流已结束|播完/.test(detail)
+      if ((isHlsSupported() || nativeHlsSupported()) && !streamEnded) {
+        playHls(`${external ? 'WHEP 失败' : 'WHEP 无可用流'}：${detail} · 自动回退 HLS（hls.js / 原生）· ${viewers.hls ?? ''}`, false, true)
+      } else {
+        const hint = external ? '该路径可能已断开。' : '片源播完后 MediaMTX 会移除该 path，请重新点「开播」。'
+        note(`WHEP 无可用流/失败：${detail}。${hint}`, true)
+      }
+    }
+
+    const setBadge = (text: string, kind: string): void => {
+      const badge = el.querySelector('#live-badge')
+      if (badge) { badge.className = 'badge ' + kind; badge.textContent = text }
+    }
+
+    const renderPublishState = (value: PublishStatus | null): void => {
+      if (!value) { setBadge('状态未知', 'fail'); $('live-metric').textContent = ''; return }
+      if (value.input && !$<HTMLInputElement>('input').value.trim()) $<HTMLInputElement>('input').value = value.input
+      if (value.error) {
+        const errMsg = typeof value.error === 'string' ? value.error : JSON.stringify(value.error)
+        const cancelled = /cancel/i.test(errMsg)
+        setBadge(cancelled ? '已取消' : (value.done ? '失败' : '异常'), cancelled ? 'cancel' : 'fail')
+        $('live-progress').style.width = `${value.progress ?? 0}%`
+        $('live-metric').textContent = cancelled
+          ? `${((value.elapsedMs ?? 0) / 1000).toFixed(1)}s · 已取消`
+          : `${((value.elapsedMs ?? 0) / 1000).toFixed(1)}s · ${errMsg}`
+        $('stop').style.display = value.running ? '' : 'none'
+        $('live-codec').style.display = 'none'
+        updateCharts(null)
+        return
+      }
+      const phase = value.running ? '直播中' : value.done ? (value.ok ? '已完成' : '失败') : '未开播'
+      if (value.running && playbackError) setBadge('画面未接通', 'fail')
+      else setBadge(phase, value.running ? 'done' : value.done ? (value.ok ? 'done' : 'fail') : 'cancel')
+      $('live-progress').style.width = `${value.progress ?? 0}%`
+      $('live-metric').textContent = value.running
+        ? `进度 ${value.progress ?? 0}% · ${((value.elapsedMs ?? 0) / 1000).toFixed(1)}s · ${value.videoCodec || '—'}`
+        : value.done ? `${((value.elapsedMs ?? 0) / 1000).toFixed(1)}s · ${value.videoCodec || ''}` : ''
+      $('stop').style.display = value.running ? '' : 'none'
+      const codecBadge = $('live-codec')
+      if (value.videoCodec) {
+        codecBadge.style.display = ''
+        codecBadge.textContent = `${value.videoCodec} ${value.width ? `· ${value.width}×${value.height ?? ''}` : ''} ${value.fps ? `· ${value.fps}fps` : ''}`
+        codecBadge.className = 'badge ' + (value.running ? 'run' : 'done')
+      }
+      updateCharts(value)
+    }
+
+    const refreshPublish = async (): Promise<PublishStatus | null> => {
+      const value = await call<PublishStatus>('xmedia.publish.status', jobParam())
+      if (value && !value.error && value.jobId) currentJobId = value.jobId
+      renderPublishState(value)
+      if (!value) return value
+      if (value.done && !value.ok && !value.running) {
+        if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+        note(`推流已中断：${value.error || '编码/写包失败'}。请重新开播。`, true)
+        return value
+      }
+      if (!value.error) {
+        viewers = value.viewers ?? viewers
+        renderUrls()
+        if (!value.running && value.done && value.ok) {
+          if (!loopIntent) {
+            if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+            stopViewer()
+            note('片源已播完（未开启循环推流）。如需反复播放，请勾选「循环推流」后重新开播。', false)
+            return value
+          }
+          if (autoRepublishBusy) return value
+          autoRepublishBusy = true
+          note('片源已播完，自动重新发布并重连画面…', false)
+          if (whep) { void whep.close(); whep = null }
+          void (async () => { try { await watch() } finally { autoRepublishBusy = false } })()
+          return value
+        }
+        if (!value.running && !value.done && statusTimer !== null) {
+          clearInterval(statusTimer); statusTimer = null
+        }
+      }
+      return value
+    }
+
+    const restartStatusTimer = (): void => {
+      if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+      if (cfg.monitor.enabled) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+    }
+
+    const goLive = async (): Promise<void> => {
+      syncLoopIntent()
+      const mode = cfg.transcodeMode
+      if (mode === 'abr') {
+        const ladder = ABR_LADDERS[cfg.abrLadder] ?? ABR_LADDERS['live-standard']!
+        const presets = ladder.presets.length ? ladder.presets : cfg.customPresets
+        if (presets.length === 0) { show({ error: '请至少选择一个 ABR 预设' }); return }
+        currentMultiJobIds = []
+        note(`正在启动 ABR ${presets.length} 路编码任务…`, false)
+        const results = await Promise.all(presets.map((pid) => {
+          const preset = BUILTIN_PRESETS.find((p) => p.id === pid) ?? null
+          return startPublish(true, preset)
+        }))
+        const failed = results.filter((r) => r.error)
+        if (failed.length) {
+          note(`ABR 启动部分失败: ${failed.map((f) => String(f.error)).join('; ')}`, true)
+        } else {
+          note(`ABR ${results.length} 路任务已启动，正在接通画面…`, false)
+        }
+        if (statusTimer === null) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+        await watch()
+        void refreshPool()
+      } else {
+        const started = await startPublish()
+        if (started && !started.error) {
+          if (statusTimer === null) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+          await watch()
+        }
+      }
+    }
+
+    const stopAll = async (): Promise<void> => {
+      watchSeq += 1
+      $<HTMLInputElement>('loop').checked = false
+      syncLoopIntent()
+      stopViewer()
+      const jobsToStop = [currentJobId, ...currentMultiJobIds].filter((j): j is string => typeof j === 'string' && j !== '')
+      for (const jid of jobsToStop) {
+        try { await call('xmedia.publish.stop', { jobId: jid }) } catch { /* ignore */ }
+      }
+      currentJobId = null
+      currentMultiJobIds = []
+      void refreshPublish()
+      void refreshPool()
+    }
+
+    const copyWhep = async (): Promise<void> => {
+      if (!viewers?.whep) { note('观看地址尚未就绪', true); return }
+      try {
+        await navigator.clipboard.writeText(viewers.whep)
+        const btn = $('copy')
+        btn.textContent = '✓ 已复制'
+        setTimeout(() => { btn.textContent = '复制 WHEP 地址' }, 1500)
+      } catch {
+        note('复制失败：浏览器未授权剪贴板，请展开地址手动复制', true)
+      }
+    }
+
+    const poolPathOf = (row: PublishStatus): string => {
+      try { return new URL(row.output ?? '').pathname.replace(/^\//, '') || '—' }
+      catch { return '—' }
+    }
+
+    const renderPool = (rows: PublishStatus[] | { error?: unknown }): void => {
+      const body = $('pool-body')
+      if (!Array.isArray(rows)) { body.innerHTML = `<tr><td colspan="7">任务池读取失败：${JSON.stringify(rows?.error ?? rows)}</td></tr>`; return }
+      if (rows.length === 0) { body.innerHTML = '<tr><td colspan="7">暂无任务 —— 点「开播」推一路</td></tr>'; return }
+      body.innerHTML = rows.map((r) => {
+        const path = poolPathOf(r)
+        const state = r.running ? (r.paused ? '已暂停' : '直播中') : r.done ? (r.ok ? '已完成' : '失败') : '空闲'
+        const kind = r.running ? (r.paused ? 'pause' : 'done') : r.done ? (r.ok ? 'done' : 'fail') : 'cancel'
+        const job = String(r.jobId ?? '')
+        const short = job.length > 10 ? job.slice(0, 10) + '…' : job
+        const inputName = (r.input ?? '').split('/').pop() ?? ''
+        let modeLabel = '单路'
+        if (r._abrIndex !== undefined) modeLabel = `ABR-${r._abrIndex + 1}`
+        else if (r._isAbrChild) modeLabel = 'ABR子任务'
+        return `<tr>
+          <td class="path" title="${job}">${short}</td>
+          <td class="path">${path}</td>
+          <td><span class="badge pause">${modeLabel}</span></td>
+          <td><span class="badge ${kind}">${state}</span></td>
+          <td>${r.running ? `${r.progress ?? 0}%` : ''}${r.error ? ' · ' + String(r.error).slice(0, 24) : ''}</td>
+          <td>${r.videoBitrate ? fmtBitrate(r.videoBitrate) : '—'} / ${r.width && r.height ? `${r.width}×${r.height}` : '—'} ${r.fps ? `· ${r.fps}fps` : ''}</td>
+          <td>
+            <button class="btn" data-pool-watch="${path}" data-pool-job="${job}" title="把这一路接到上方画面">观看</button>
+            ${r.running ? `<button class="btn" data-pool-stop="${job}">停播</button>` : ''}
+          </td>
+        </tr>
+        <tr><td colspan="7" class="hint" style="padding-top:0">${inputName}${inputName ? ' · ' : ''}${job}</td></tr>`
+      }).join('')
+    }
+
+    const refreshPool = async (): Promise<void> => {
+      try {
+        const res = await call<PublishStatus[]>('xmedia.publish.jobs')
+        renderPool(res as unknown as PublishStatus[] | { error?: unknown })
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        renderPool({ error: msg })
+      }
+    }
+
+    $('pool-body').addEventListener('click', async (event) => {
+      const target = event.target as HTMLElement | null
+      const stopBtn = target?.closest<HTMLButtonElement>('button[data-pool-stop]')
+      if (stopBtn) {
+        const job = stopBtn.dataset.poolStop ?? ''
+        show(await call('xmedia.publish.stop', { jobId: job }))
+        if (currentJobId === job) { stopViewer(); currentJobId = null; void refreshPublish() }
+        currentMultiJobIds = currentMultiJobIds.filter((j) => j !== job)
+        void refreshPool()
+        return
+      }
+      const watchBtn = target?.closest<HTMLButtonElement>('button[data-pool-watch]')
+      if (watchBtn) {
+        currentJobId = watchBtn.dataset.poolJob || null
+        const watchPath = watchBtn.dataset.poolWatch ?? ''
+        const v = await call<ViewersInfo>('xmedia.publish.viewers', { path: watchPath })
+        if (v && !v.error) { viewers = v; renderUrls() }
+        void watch(watchPath)
+        void refreshPublish()
+      }
+    })
+
+    const syncCustomInputs = (): void => {
+      const c = cfg.custom
+      const map: Record<string, string | number> = {
+        vcodec: c.videoCodec, acodec: c.audioCodec, vbitrate: c.videoBitrate, abitrate: c.audioBitrate,
+        width: c.width, height: c.height, fps: c.fps, gop: c.gop, profile: c.profile,
+        'ffmpeg-preset': c.preset, 'ffmpeg-tune': c.tune,
+      }
+      for (const [id, val] of Object.entries(map)) {
+        const node = el.querySelector<HTMLInputElement | HTMLSelectElement>('#' + id)
+        if (node) node.value = String(val)
+      }
+    }
+
+    const syncCustomToConfig = (): void => {
+      cfg.custom = {
+        videoCodec: $<HTMLSelectElement>('vcodec').value,
+        audioCodec: $<HTMLSelectElement>('acodec').value,
+        videoBitrate: parseInt($<HTMLInputElement>('vbitrate').value, 10) || 0,
+        audioBitrate: parseInt($<HTMLInputElement>('abitrate').value, 10) || 0,
+        width: parseInt($<HTMLInputElement>('width').value, 10) || 0,
+        height: parseInt($<HTMLInputElement>('height').value, 10) || 0,
+        fps: parseInt($<HTMLInputElement>('fps').value, 10) || 0,
+        gop: parseInt($<HTMLInputElement>('gop').value, 10) || 0,
+        profile: $<HTMLSelectElement>('profile').value,
+        preset: $<HTMLSelectElement>('ffmpeg-preset').value,
+        tune: $<HTMLSelectElement>('ffmpeg-tune').value,
+      }
+      saveConfig(cfg)
+    }
+
+    const toggleWatermarkPanel = (): void => {
+      $('wm-panel').style.display = cfg.watermark.enabled ? '' : 'none'
+      if (cfg.watermark.enabled) {
+        $('wm-image-row').style.display = cfg.watermark.type === 'image' ? '' : 'none'
+        $('wm-text-row').style.display = cfg.watermark.type === 'text' ? '' : 'none'
+      }
+    }
+
+    $('pick-file').addEventListener('click', async () => {
+      const result = await call<{ path?: string }>('xmedia.files.pick')
+      if (result?.path) {
+        $<HTMLInputElement>('input').value = result.path
+        $('input').dispatchEvent(new Event('input'))
+      }
+    })
+    $('input').addEventListener('input', (e) => { cfg.input = (e.target as HTMLInputElement).value; saveConfig(cfg) })
+    $('path').addEventListener('input', (e) => { cfg.path = (e.target as HTMLInputElement).value; saveConfig(cfg) })
+    $('loop').addEventListener('change', (e) => {
+      const checked = (e.target as HTMLInputElement).checked
+      cfg.loop = checked
+      loopIntent = checked
+      saveConfig(cfg)
+    })
+
+    const CUSTOM_INPUT_IDS = ['vcodec', 'acodec', 'vbitrate', 'abitrate', 'width', 'height', 'fps', 'gop', 'profile', 'ffmpeg-preset', 'ffmpeg-tune']
+    el.addEventListener('change', (e) => {
+      const t = e.target as HTMLInputElement | HTMLSelectElement
+      const id = t.id
+      if (id === 'transcode-mode') {
+        cfg.transcodeMode = t.value as LiveConfig['transcodeMode']
+        saveConfig(cfg)
+        renderTranscodePanel(cfg)
+        toggleWatermarkPanel()
+        $('abr-detail').innerHTML = renderABRDetail(cfg)
+        syncCustomInputs()
+        $('preset-detail').innerHTML = renderPresetDetail(cfg)
+      } else if (id === 'preset-select') {
+        cfg.selectedPreset = t.value
+        cfg = applyPreset(cfg, t.value)
+        saveConfig(cfg)
+        $('preset-detail').innerHTML = renderPresetDetail(cfg)
+        syncCustomInputs()
+      } else if (id === 'abr-ladder') {
+        cfg.abrLadder = t.value
+        $('abr-custom-row').style.display = t.value === 'custom' ? '' : 'none'
+        saveConfig(cfg)
+        $('abr-detail').innerHTML = renderABRDetail(cfg)
+      } else if (CUSTOM_INPUT_IDS.includes(id)) {
+        syncCustomToConfig()
+      } else if (t.matches('.abr-preset-check')) {
+        const presetId = t.dataset.preset ?? ''
+        if ((t as HTMLInputElement).checked) {
+          if (!cfg.customPresets.includes(presetId)) cfg.customPresets.push(presetId)
+        } else {
+          cfg.customPresets = cfg.customPresets.filter((p) => p !== presetId)
+        }
+        saveConfig(cfg)
+        $('abr-detail').innerHTML = renderABRDetail(cfg)
+      }
+    })
+
+    $('wm-enabled').addEventListener('change', (e) => { cfg.watermark.enabled = (e.target as HTMLInputElement).checked; saveConfig(cfg); toggleWatermarkPanel() })
+    $('wm-type').addEventListener('change', (e) => { cfg.watermark.type = (e.target as HTMLSelectElement).value as 'image' | 'text'; saveConfig(cfg); toggleWatermarkPanel() })
+    $('wm-image').addEventListener('input', (e) => { cfg.watermark.imageUrl = (e.target as HTMLInputElement).value; saveConfig(cfg) })
+    $('wm-text').addEventListener('input', (e) => { cfg.watermark.text = (e.target as HTMLInputElement).value; saveConfig(cfg) })
+    $('wm-fontsize').addEventListener('input', (e) => { cfg.watermark.fontSize = parseInt((e.target as HTMLInputElement).value, 10) || 24; saveConfig(cfg) })
+    $('wm-color').addEventListener('input', (e) => { cfg.watermark.fontColor = (e.target as HTMLInputElement).value; saveConfig(cfg) })
+    $('wm-opacity').addEventListener('input', (e) => { cfg.watermark.opacity = parseFloat((e.target as HTMLInputElement).value) || 0.8; saveConfig(cfg) })
+    $('wm-position').addEventListener('change', (e) => { cfg.watermark.position = (e.target as HTMLSelectElement).value; saveConfig(cfg) })
+
+    $('auth-enabled').addEventListener('change', (e) => {
+      const checked = (e.target as HTMLInputElement).checked
+      cfg.auth.enabled = checked
+      saveConfig(cfg)
+      $('auth-panel').style.display = checked ? '' : 'none'
+    })
+    $('auth-token').addEventListener('input', (e) => { cfg.auth.token = (e.target as HTMLInputElement).value; saveConfig(cfg) })
+    $('auth-expire').addEventListener('input', (e) => { cfg.auth.tokenExpire = parseInt((e.target as HTMLInputElement).value, 10) || 3600; saveConfig(cfg) })
+    $('auth-referer').addEventListener('input', (e) => { cfg.auth.refererWhitelist = (e.target as HTMLInputElement).value; saveConfig(cfg) })
+    $('auth-ip-white').addEventListener('input', (e) => { cfg.auth.ipWhitelist = (e.target as HTMLInputElement).value; saveConfig(cfg) })
+    $('auth-ip-black').addEventListener('input', (e) => { cfg.auth.ipBlacklist = (e.target as HTMLInputElement).value; saveConfig(cfg) })
+
+    $('rec-enabled').addEventListener('change', (e) => { cfg.record.enabled = (e.target as HTMLInputElement).checked; saveConfig(cfg) })
+    $('rec-format').addEventListener('change', (e) => { cfg.record.format = (e.target as HTMLSelectElement).value; saveConfig(cfg) })
+    $('rec-seg').addEventListener('input', (e) => { cfg.record.segmentDuration = parseInt((e.target as HTMLInputElement).value, 10) || 10; saveConfig(cfg) })
+    $('rec-max').addEventListener('input', (e) => { cfg.record.maxDuration = parseInt((e.target as HTMLInputElement).value, 10) || 0; saveConfig(cfg) })
+
+    $('retry-enabled').addEventListener('change', (e) => { cfg.retry.enabled = (e.target as HTMLInputElement).checked; saveConfig(cfg) })
+    $('retry-max').addEventListener('input', (e) => { cfg.retry.maxRetries = parseInt((e.target as HTMLInputElement).value, 10) || 3; saveConfig(cfg) })
+    $('retry-interval').addEventListener('input', (e) => { cfg.retry.retryInterval = parseInt((e.target as HTMLInputElement).value, 10) || 5; saveConfig(cfg) })
+    $('retry-webhook').addEventListener('input', (e) => { cfg.retry.alertWebhook = (e.target as HTMLInputElement).value; saveConfig(cfg) })
+
+    $('mon-enabled').addEventListener('change', (e) => {
+      const checked = (e.target as HTMLInputElement).checked
+      cfg.monitor.enabled = checked
+      saveConfig(cfg)
+      $('charts').style.display = checked ? 'grid' : 'none'
+    })
+    $('mon-interval').addEventListener('input', (e) => {
+      cfg.monitor.interval = clamp(parseInt((e.target as HTMLInputElement).value, 10) || 2000, 500, 10000)
+      saveConfig(cfg)
+      restartStatusTimer()
+    })
+
+    $('go').addEventListener('click', () => { void goLive() })
+    $('stop').addEventListener('click', () => { void stopAll() })
+    $('hls').addEventListener('click', watchHls)
+    $('copy').addEventListener('click', () => { void copyWhep() })
+    $('mtx-check').addEventListener('click', async () => { show(await checkMtx()) })
+    $('mtx-start').addEventListener('click', async () => {
+      $('mtx-detail').textContent = '正在启动流服务…'
+      try {
+        const value = await call<{ status?: MtxStatus }>('mediamtx.start')
+        renderMtx(value?.status ?? null)
+        note('流服务已就绪，点「开播」即可推流', false)
+        await refreshViewers()
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        $('mtx-detail').textContent = msg.slice(0, 160)
+        note('流服务启动失败', true)
+      }
+    })
+
+    ctx.on<{ path?: string }>('xmedia:watch', ({ path }) => {
+      if (path) void watch(path)
+    })
+
+    toggleWatermarkPanel()
+    syncCustomInputs()
+    initCharts()
+
+    const initialize = async (): Promise<void> => {
+      await checkMtx()
+      await refreshViewers()
+      await refreshPool()
+      syncLoopIntent()
+      const status = await refreshPublish()
+      if (status && !status.error && status.running) {
+        if (statusTimer === null) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+        await watch()
+      }
+      setInterval(() => { void checkMtx() }, 5000)
+      setInterval(() => { void refreshPool() }, 2500)
+    }
+
+    void initialize()
+  },
+}
+
+export default plugin

@@ -1,0 +1,147 @@
+import { entryDurationMs } from './_lib.js'
+
+export const SYNC_MAX_SLOTS = 9
+export const SYNC_PAYLOAD_VERSION = 2
+
+export interface PlaybackEntry {
+  startIso: string
+  durationSeconds: number
+  url: string
+}
+
+export interface SyncSlot {
+  path: string
+  entries: PlaybackEntry[]
+  live?: boolean
+  jobId?: string
+}
+
+export interface SyncRange {
+  startMs: number
+  endMs: number
+}
+
+export interface SlotPosition {
+  entryIndex: number
+  rel: number | null
+}
+
+function entryWindow(entry: PlaybackEntry): SyncRange | null {
+  const startMs = Date.parse(entry.startIso)
+  if (Number.isNaN(startMs)) return null
+  return { startMs, endMs: startMs + entryDurationMs(entry) }
+}
+
+function chainWindows(slot: Pick<SyncSlot, 'entries'>): Array<SyncRange & { index: number }> {
+  const out: Array<SyncRange & { index: number }> = []
+  for (let i = 0; i < slot.entries.length; i++) {
+    const entry = slot.entries[i]
+    if (entry === undefined) continue
+    const w = entryWindow(entry)
+    if (w !== null) out.push({ ...w, index: i })
+  }
+  return out
+}
+
+export function slotWindow(slot: Pick<SyncSlot, 'entries'>): SyncRange | null {
+  const windows = chainWindows(slot)
+  if (windows.length === 0) return null
+  let startMs = Infinity
+  let endMs = -Infinity
+  for (const w of windows) {
+    if (w.startMs < startMs) startMs = w.startMs
+    if (w.endMs > endMs) endMs = w.endMs
+  }
+  return { startMs, endMs }
+}
+
+export function syncRange(slots: Array<SyncSlot | null | undefined>, layout: number): SyncRange | null {
+  let range: SyncRange | null = null
+  for (let i = 0; i < layout && i < slots.length; i++) {
+    const slot = slots[i]
+    if (slot === null || slot === undefined) continue
+    const w = slotWindow(slot)
+    if (w === null) continue
+    range = range === null
+      ? { startMs: w.startMs, endMs: w.endMs }
+      : { startMs: Math.min(range.startMs, w.startMs), endMs: Math.max(range.endMs, w.endMs) }
+  }
+  return range
+}
+
+export function locateInSlot(globalMs: number, slot: Pick<SyncSlot, 'entries'>): SlotPosition | null {
+  const windows = chainWindows(slot)
+  if (windows.length === 0) return null
+  const first = windows[0]
+  const last = windows[windows.length - 1]
+  if (!first || !last) return null
+  if (globalMs < first.startMs || globalMs > last.endMs) return null
+  for (let i = 0; i < windows.length; i++) {
+    const w = windows[i]
+    if (!w) continue
+    if (globalMs >= w.startMs && globalMs <= w.endMs) {
+      return { entryIndex: w.index, rel: (globalMs - w.startMs) / 1000 }
+    }
+    const next = windows[i + 1]
+    if (next !== undefined && globalMs > w.endMs && globalMs < next.startMs) {
+      return { entryIndex: w.index, rel: null }
+    }
+  }
+  return { entryIndex: last.index, rel: null }
+}
+
+export function locateInChain(slot: Pick<SyncSlot, 'entries'> | null | undefined, elapsedSec: number): SlotPosition | null {
+  const entries = slot?.entries
+  if (!Array.isArray(entries) || entries.length === 0) return null
+  if (!Number.isFinite(elapsedSec) || elapsedSec < 0) return null
+  let acc = 0
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]
+    if (e === null || typeof e !== 'object') continue
+    const dur = entryDurationMs(e) / 1000
+    if (!Number.isFinite(dur) || dur <= 0) continue
+    if (elapsedSec < acc + dur) return { entryIndex: i, rel: elapsedSec - acc }
+    acc += dur
+  }
+  return { entryIndex: entries.length - 1, rel: null }
+}
+
+export function chainSeconds(slot: Pick<SyncSlot, 'entries'>): number {
+  let total = 0
+  for (const entry of slot.entries) total += entryDurationMs(entry)
+  return total / 1000
+}
+
+function validSlotPayload(raw: unknown): raw is { v: number; path: string; entries: PlaybackEntry[] } {
+  if (raw === null || typeof raw !== 'object') return false
+  const r = raw as Record<string, unknown>
+  if (r.v !== SYNC_PAYLOAD_VERSION) return false
+  if (typeof r.path !== 'string' || r.path === '') return false
+  if (!Array.isArray(r.entries) || r.entries.length === 0) return false
+  return r.entries.every((e) => e !== null && typeof e === 'object'
+    && typeof (e as Record<string, unknown>).startIso === 'string'
+    && Number.isFinite((e as Record<string, unknown>).durationSeconds)
+    && typeof (e as Record<string, unknown>).url === 'string')
+}
+
+export function encodeSyncPayload(slot: Pick<SyncSlot, 'path' | 'entries'>): string {
+  return JSON.stringify({ v: SYNC_PAYLOAD_VERSION, path: slot.path, entries: slot.entries })
+}
+
+export function parseSyncPayload(json: string): SyncSlot | null {
+  let raw: unknown
+  try {
+    raw = JSON.parse(json)
+  } catch {
+    return null
+  }
+  if (!validSlotPayload(raw)) return null
+  return { path: raw.path, entries: raw.entries }
+}
+
+export function firstFreeSlot(slots: Array<SyncSlot | null | undefined>, layout: number): number {
+  for (let i = 0; i < layout && i < slots.length; i++) {
+    if (slots[i] === null || slots[i] === undefined) return i
+  }
+  return -1
+}

@@ -1,0 +1,21 @@
+{
+  "name": "@xmedia/web",
+  "version": "0.1.6",
+  "private": true,
+  "type": "module",
+  "description": "xmedia Vite + TypeScript web console: shell and media plugins",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "hls.js": "^1.5.18",
+    "mp4box": "^0.5.4"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  },
+  "license": "MIT"
+}

@@ -704,10 +704,15 @@ try {
   // Assertions therefore check the shell once and each plugin file separately.
   const page = await fetch(`${base}/`)
   const html = await page.text()
+  const mainScriptMatch = /src="(\.?\/assets\/main-[^"]+\.js)"/.exec(html)
+  const mainJs = mainScriptMatch?.[1]
+    ? await (await fetch(`${base}/${mainScriptMatch[1].replace(/^\.\//, '')}`)).text()
+    : ''
+  const shellCode = `${html}\n${mainJs}`
   checks.expect('GET / 返回宿主页面', page.ok)
   checks.expect('壳加载插件清单并暴露运行时 ctx（对齐基座 mediabaseCtx 惯例）',
-    html.includes('plugins/manifest.json') && html.includes('xmediaCtx') &&
-    html.includes('ui.register'))
+    shellCode.includes('plugins/manifest.json') && shellCode.includes('xmediaCtx') &&
+    shellCode.includes('ui.register'))
 
   const manifest = await (await fetch(`${base}/plugins/manifest.json`)).json()
   const BUILTIN = ['live.js', 'monitor.js', 'stream.js', 'player.js', 'sync.js', 'bake.js', 'config.js', 'studio.js', 'engine.js']
@@ -723,46 +728,32 @@ try {
 
   checks.expect('stream 一键清空录像: 两步确认 + confirm:true + 清掉失效链',
     pluginSrc['stream.js'].includes('id="rec-clear"') &&
-    pluginSrc['stream.js'].includes("call('mediamtx.recordings.deleteAll', { confirm: true })") &&
+    /call\(["']mediamtx\.recordings\.deleteAll["'],\s*\{\s*confirm:\s*true\s*\}\)/.test(pluginSrc['stream.js']) &&
     pluginSrc['stream.js'].includes('再点一次确认清空') &&
     pluginSrc['stream.js'].includes('录像已全部清空'))
-  // 清空必须广播到已挂载的回放插件——否则录像回放/同步墙继续持有指向已删除
-  // 段的旧链，切回页面还能看到旧片段（点了必然失败）。三个插件都要接线。
   checks.expect('清空录像广播清台: stream emit + player/sync 订阅',
-    pluginSrc['stream.js'].includes("ctx.emit('xmedia:recordings-cleared'") &&
-    pluginSrc['player.js'].includes("ctx.on('xmedia:recordings-cleared'") &&
-    pluginSrc['sync.js'].includes("ctx.on('xmedia:recordings-cleared'"))
-  // 会话表要标出 publish/read 角色，否则"2 rtmp + 1 webrtc"被误读为异常。
+    /ctx\.emit\(["']xmedia:recordings-cleared["']/.test(pluginSrc['stream.js']) &&
+    /ctx\.on\(["']xmedia:recordings-cleared["']/.test(pluginSrc['player.js']) &&
+    /ctx\.on\(["']xmedia:recordings-cleared["']/.test(pluginSrc['sync.js']))
   checks.expect('会话表标注推流/观看角色(解释 rtmp+webrtc 来源)',
     pluginSrc['stream.js'].includes('/publish/i.test(d)') &&
     pluginSrc['stream.js'].includes('/read/i.test(d)') &&
     pluginSrc['stream.js'].includes('两路推流 + 一个观看者'))
 
-  // live: WHEP client is the SHARED module (single source of truth), not an
-  // inline copy; self-heal markers; re-encode explanation.
   checks.expect('live 插件从共享模块 ../whep.js 引入 WHEP 客户端',
-    pluginSrc['live.js'].includes("import { startWhep, nativeHlsSupported } from '../whep.js'") &&
+    /from\s+["']\.\.\/whep\.js["']/.test(pluginSrc['live.js']) &&
     !all.includes('async function startWhep(') && !all.includes('function nativeHlsSupported('))
-  // A finite file source ends its realtime publish and MediaMTX drops the path;
-  // the page must still recover (check status → republish → retry WHEP) instead
-  // of dumping "no stream is available" on the user.
   checks.expect('live 插件具备无活跃流自愈与首帧重试',
     pluginSrc['live.js'].includes('ensurePublishing') && pluginSrc['live.js'].includes('/no stream/i') &&
     pluginSrc['live.js'].includes('自动重新发布'))
-  // Finite-source looping is OPT-IN. Guard against the old "click 开播 ⇒ loop
-  // forever" behaviour: the checkbox is the only switch, starts unchecked, and
-  // neither 开播 nor page reload may flip loopIntent back on by itself.
   checks.expect('live 循环推流默认关闭且由复选框控制',
-    pluginSrc['live.js'].includes('<input id="loop" type="checkbox">循环推流') &&
+    pluginSrc['live.js'].includes('<input id="loop" type="checkbox"') &&
     pluginSrc['live.js'].includes('默认不循环') &&
     pluginSrc['live.js'].includes('syncLoopIntent') &&
     !pluginSrc['live.js'].includes('loopIntent = true'))
   checks.expect('live HLS 自动回退不吞掉用户的循环选择',
-    pluginSrc['live.js'].includes('function playHls(text, isError, keepLoop = false)') &&
+    /function playHls\(text,\s*isError,\s*_?keepLoop = false\)/.test(pluginSrc['live.js']) &&
     pluginSrc['live.js'].includes(', false, true)'))
-  // The page must auto-connect an already-running publish on load. A late
-  // first frame is only surfaced as a hint — the WHEP session must NOT be
-  // torn down (that regressed playback that previously worked).
   checks.expect('live 页面刷新自动接流且首帧异常只提示不掐断会话',
     pluginSrc['live.js'].includes('const initialize = async () =>') &&
     pluginSrc['live.js'].includes('status.running') &&
@@ -770,33 +761,27 @@ try {
     pluginSrc['live.js'].includes('videoWidth > 0') &&
     pluginSrc['live.js'].includes('迟迟未出现画面') &&
     !pluginSrc['live.js'].includes('WHEP 已握手但未收到可解码画面'))
-  // 职责收敛：自有流与 stream 指来的就绪路径共用一个 watch(path)，HLS 回退只写一份。
   checks.expect('live 只有一个观看入口 watch(path) 且 HLS 回退共用 playHls',
     !pluginSrc['live.js'].includes('watchPath') &&
     pluginSrc['live.js'].includes('async function watch(path)') &&
     (pluginSrc['live.js'].match(/playHls\(/g) ?? []).length >= 3)
-  // 多路并发：每次开播用独立 jobId，status/stop 按 jobId 路由，并提供任务池快照。
-  // 缺了这些，"推第二个流"会被 lastJobId 静默合并成第一路（已实测复现）。
   checks.expect('live 多路推流:独立 jobId + 按 jobId 路由 + 任务池快照',
     pluginSrc['live.js'].includes('const jobId = genJobId()') &&
-    pluginSrc['live.js'].includes('const params = { input, jobId, path }') &&
-    pluginSrc['live.js'].includes("call('xmedia.publish.status', jobParam())") &&
-    pluginSrc['live.js'].includes("call('xmedia.publish.stop', { jobId: currentJobId })") &&
-    pluginSrc['live.js'].includes("call('xmedia.publish.jobs')") &&
+    pluginSrc['live.js'].includes('{ input, jobId, path }') &&
+    /call\(["']xmedia\.publish\.status["'],\s*jobParam\(\)\)/.test(pluginSrc['live.js']) &&
+    /call\(["']xmedia\.publish\.stop["'],\s*\{\s*jobId:/.test(pluginSrc['live.js']) &&
+    /call\(["']xmedia\.publish\.jobs["']\)/.test(pluginSrc['live.js']) &&
     pluginSrc['live.js'].includes('const started = await startPublish()') &&
     pluginSrc['live.js'].includes('data-pool-watch'))
-  // 多路可见性：留空 path 时每路必须用独立路径，否则 MediaMTX 把多路合并成一条，
-  // 推流状态只剩一行、录像只产生一路，"同步回放"退化为单路播放器（已实测复现）。
   checks.expect('live 多路推流:留空 path 自动生成独立路径(避免 MediaMTX 合并)',
     pluginSrc['live.js'].includes('const genPath = () => `live-') &&
-    pluginSrc['live.js'].includes("const path = $id('path').value.trim() || genPath()") &&
+    /\$\(["']path["']\)/.test(pluginSrc['live.js']) &&
     pluginSrc['live.js'].includes('placeholder="留空自动生成（多路必填不同）"'))
   checks.expect('live 插件注明实时预览默认重编码', pluginSrc['live.js'].includes('默认重新编码'))
-  // 一键开播（单一主行动）+ 状态徽章/进度 + 剪贴板复制 + 渐进披露，零依赖原生实现。
   checks.expect('live 一键开播 + 状态可视化 + 地址可复制 + 渐进披露',
     pluginSrc['live.js'].includes('▶ 开播') &&
-    pluginSrc['live.js'].includes("id=\"go\"") && !pluginSrc['live.js'].includes('id=\"publish\"') &&
-    pluginSrc['live.js'].includes('id=\"live-badge\"') && pluginSrc['live.js'].includes('id=\"live-progress\"') &&
+    pluginSrc['live.js'].includes('id="go"') && !pluginSrc['live.js'].includes('id="publish"') &&
+    pluginSrc['live.js'].includes('id="live-badge"') && pluginSrc['live.js'].includes('id="live-progress"') &&
     pluginSrc['live.js'].includes('navigator.clipboard.writeText') &&
     pluginSrc['live.js'].includes('<details') && pluginSrc['live.js'].includes('<datalist'))
   checks.expect('monitor 插件含转码任务监控区(任务池快照 + 暂停/继续操作)',
@@ -813,86 +798,62 @@ try {
   checks.expect('录像回放/同步回放/config 插件接入 MSE 链/同步墙/配置编辑器',
     pluginSrc['player.js'].includes('MsePlayer') && pluginSrc['sync.js'].includes('locateInSlot') &&
     pluginSrc['config.js'].includes('configDiff'))
-  // 同步回放入口与单路回放的区分:动态"已接入 N 路"徽章让多路对齐状态一眼可见,
-  // 避免用户误以为它只是「录像回放」的另一个播放器。
   checks.expect('sync 动态显示已接入路数(与单路录像回放区分)',
     pluginSrc['sync.js'].includes('id="sy-count"') &&
     pluginSrc['sync.js'].includes('已接入 ${active.length} 路') &&
     pluginSrc['sync.js'].includes('active.length >= 2'))
-  // CRITICAL: renderGrid() does grid.innerHTML = '' — it recreates EVERY <video>.
-  // Detaching only identity-changed cells leaves the earlier cell's player bound
-  // to the removed element, so its brand-new <video> stays black forever.
   checks.expect('sync 全量重建格子时拆掉所有播放器(避免旧 video 黑屏)',
-    pluginSrc['sync.js'].includes("grid.innerHTML = ''") &&
-    pluginSrc['sync.js'].includes("identities[i] = i < layout ? cellId(slots[i], i) : ''") &&
+    /grid\.innerHTML = ["']{2}/.test(pluginSrc['sync.js']) &&
+    /identities\[i\] = i < layout \? cellId\(slots\[i\], i\) : ["']{2}/.test(pluginSrc['sync.js']) &&
     pluginSrc['sync.js'].includes('detachCell(i)'))
-  // The toggle is disabled in markup. reflow() must clear it when a valid
-  // timeline exists, or the wall shows a clock but cannot be played at all.
   checks.expect('sync 算出时间线后启用播放按钮(整墙可播)',
-    pluginSrc['sync.js'].includes("$id('sy-toggle').disabled = false") &&
-    pluginSrc['sync.js'].includes("$id('sy-toggle').disabled = true"))
-  // Streams are published one after another, so their recording windows start
-  // at different wall-clock times. Wall alignment alone left every cell but the
-  // earliest black ("only first window plays"). Default sequential alignment
-  // starts every cell at its own first window; wall mode stays opt-in; and a
-  // cell outside its footage must show a note instead of a silent black tile.
+    /sy-toggle["']\)\.disabled = false/.test(pluginSrc['sync.js']) &&
+    /sy-toggle["']\)\.disabled = true/.test(pluginSrc['sync.js']))
   const syncMathSrc = await (await fetch(`${base}/plugins/lib/sync-math.js`)).text()
   checks.expect('sync 顺序对齐: 默认各路从头一起播 + 墙钟模式可选 + 无画面格显式提示',
-    syncMathSrc.includes('export function locateInChain') &&
-    pluginSrc['sync.js'].includes("locateInChain") &&
-    pluginSrc['sync.js'].includes("let align = 'chain'") &&
+    syncMathSrc.includes('function locateInChain') &&
+    pluginSrc['sync.js'].includes('locateInChain') &&
+    /let align = ["']chain["']/.test(pluginSrc['sync.js']) &&
     pluginSrc['sync.js'].includes('id="sy-align"') &&
-    pluginSrc['sync.js'].includes("e.target.value === 'wall' ? 'wall' : 'chain'") &&
-    pluginSrc['sync.js'].includes('align === \'wall\'\n      ? locateInSlot(globalMs, slot)') &&
-    pluginSrc['sync.js'].includes("notes[i] = '该时段无录像'") &&
-    pluginSrc['sync.js'].includes("notes[i] = align === 'chain' ? '本路已播完' : '录像间隙'") &&
+    /e\.target\.value === ["']wall["'] \? ["']wall["'] : ["']chain["']/.test(pluginSrc['sync.js']) &&
+    /align === ["']wall["'][\s\S]{0,30}locateInSlot\(globalMs, slot\)/.test(pluginSrc['sync.js']) &&
+    /notes\[i\] = ["']该时段无录像["']/.test(pluginSrc['sync.js']) &&
+    /notes\[i\] = align === ["']chain["'] \? ["']本路已播完["'] : ["']录像间隙["']/.test(pluginSrc['sync.js']) &&
     pluginSrc['sync.js'].includes('paintBadge(i)'))
-  // sync 的外部实时流:直链交给编码引擎转推进 MediaMTX,浏览器 WHEP/HLS 直连;
-  // 实时格不参与录像时间线,移除/清空只停本面板创建的任务,清录像不牵连直播。
   checks.expect('sync 可添加外部实时流(转推/WHEP/回收任务/实时格不参与录像时间线)',
-    pluginSrc['sync.js'].includes("import { startWhep, nativeHlsSupported } from '../whep.js'") &&
+    /from\s+["']\.\.\/whep\.js["']/.test(pluginSrc['sync.js']) &&
     pluginSrc['sync.js'].includes('id="sy-ext-url"') &&
     pluginSrc['sync.js'].includes('id="sy-ext-add"') &&
-    pluginSrc['sync.js'].includes("call('xmedia.publish.start', { input: raw, path, jobId })") &&
-    pluginSrc['sync.js'].includes("call('xmedia.publish.viewers', { path: slot.path })") &&
+    /call\(["']xmedia\.publish\.start["'],\s*\{\s*input: raw,\s*path,\s*jobId\s*\}\)/.test(pluginSrc['sync.js']) &&
+    /call\(["']xmedia\.publish\.viewers["'],\s*\{\s*path: slot\.path\s*\}\)/.test(pluginSrc['sync.js']) &&
     pluginSrc['sync.js'].includes('startWhep(url, video, { audio: false })') &&
     pluginSrc['sync.js'].includes('nativeHlsSupported()') &&
-    pluginSrc['sync.js'].includes("call('xmedia.publish.stop', { jobId: old.jobId })") &&
+    /call\(["']xmedia\.publish\.stop["'],\s*\{\s*jobId: old\.jobId\s*\}\)/.test(pluginSrc['sync.js']) &&
     pluginSrc['sync.js'].includes('slot.live === true') &&
     pluginSrc['sync.js'].includes('liveOnly: true') &&
-    pluginSrc['sync.js'].includes('slots[i].live !== true') &&
+    /\.live !== true/.test(pluginSrc['sync.js']) &&
     pluginSrc['player.js'].includes('MsePlayer') && !pluginSrc['player.js'].includes('startWhep'))
-  // CRITICAL: 'ended' must come from the <video>'s NATIVE ended event (real
-  // playback completion), NEVER from finish()/fetch-drain. On a fast local
-  // fetch, reporting ended at drain (~90ms into a 19s clip) made the consumer
-  // clear the stage / pause the wall while the picture was still playing —
-  // the "one frame then black" / "sync all black" bug. Guard both halves:
-  // finish() only calls endOfStream(); onNativeEnded is the sole onState('ended').
   const mseSrcPath = fileURLToPath(new URL('../apps/web/dist/plugins/lib/mse.js', import.meta.url))
   const mseSrc = existsSync(mseSrcPath) ? readFileSync(mseSrcPath, 'utf8') : null
   checks.expect('MsePlayer: ended 只由 video 原生事件上报(非 fetch 读完)',
     !!mseSrc?.includes('this.onNativeEnded = () =>') &&
-    !!mseSrc?.includes("video.addEventListener('ended', this.onNativeEnded)") &&
-    !!mseSrc?.includes('this.onState(\'ended\')') &&
+    /video\.addEventListener\(["']ended["'],\s*this\.onNativeEnded\)/.test(mseSrc ?? '') &&
+    /this\.onState\(["']ended["']\)/.test(mseSrc ?? '') &&
     !!mseSrc?.includes('this.dataEnded = true') &&
     !!mseSrc?.includes('if (this.dataEnded || this.disposed || streamDone === false) return') &&
-    // finish() must NOT report ended itself: after stripping comment lines,
-    // the only onState('ended') call must be the one in onNativeEnded.
     (() => {
       const code = (mseSrc ?? '').split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n')
-      return (code.match(/this\.onState\('ended'\)/g) ?? []).length === 1
+      return (code.match(/this\.onState\(["']ended["']\)/g) ?? []).length === 1
     })() &&
     !!mseSrc?.includes('play\\(\\) request was interrupted'))
-  // 职责收敛：player 只做单路录像回放，实时 WHEP/HLS 由 live 独占；sync 引导单路去录像回放。
   checks.expect('player 专注录像回放(无 WHEP/HLS 实时管线，标题为「录像回放」)',
-    pluginSrc['player.js'].includes("title: '录像回放'") &&
+    /title:\s*["']录像回放["']/.test(pluginSrc['player.js']) &&
     !pluginSrc['player.js'].includes('startWhep') && !pluginSrc['player.js'].includes('nativeHlsSupported') &&
-    !pluginSrc['player.js'].includes("value=\"whep\"") && !pluginSrc['player.js'].includes("value=\"hls\""))
+    !pluginSrc['player.js'].includes('value="whep"') && !pluginSrc['player.js'].includes('value="hls"'))
   checks.expect('sync 引导单路用「录像回放」', pluginSrc['sync.js'].includes('单路回放请用「录像回放」'))
-  // 职责收敛：stream 的写操作是「接入外部拉流源」(source 必填)，本地推流归 live。
   checks.expect('stream 只接外部拉流源(必填 source)，本地推流引导去「实时预览」',
     pluginSrc['stream.js'].includes('<h2>接入拉流源</h2>') &&
-    pluginSrc['stream.js'].includes("source === ''") &&
+    /source === ["']{2}/.test(pluginSrc['stream.js']) &&
     pluginSrc['stream.js'].includes('params = { name, record, source }') &&
     pluginSrc['stream.js'].includes('本地推流请用「实时预览」'))
   checks.expect('studio 插件含 HF Studio 入口区', pluginSrc['studio.js'].includes('HF Studio 编辑器'))

@@ -1,7 +1,7 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["es2024"],
+    "lib": ["es2024", "dom"],
     "types": ["node"],
     "resolveJsonModule": true,
     "esModuleInterop": true
@@ -9,6 +9,7 @@
   "include": [
     "tests/**/*.ts",
     "packages/host/**/src/**/*.ts",
-    "apps/cli/src/**/*.ts"
+    "apps/cli/src/**/*.ts",
+    "apps/web/src/mp4box.d.ts"
   ]
 }

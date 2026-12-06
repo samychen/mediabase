@@ -1,18 +1,14 @@
-// bake 插件 —— HTML 烘焙（离线出片 · HyperFrames 对齐）。
-// 页面经 CEF 离屏渲染 + GL 元素合成为 MP4；未构建 xmedia-bake 时调用会得到
-// 明确的拒绝说明（诚实降级，绝不静默 0）。成片经 /api/xmedia.bake.<jobId> 回放。
-export default {
-  id: 'bake',
-  title: 'HTML 烘焙',
-  area: 'sidebar',
-  group: '媒体面',
+const plugin = {
+  id: "bake",
+  title: "HTML 烘焙",
+  area: "sidebar",
+  group: "媒体面",
   order: 30,
   icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M8 5v5"/></svg>',
-
   mount(el, ctx) {
-    const { call, show } = ctx
-    const query = new URLSearchParams(location.search).has('token')
-      ? `?token=${encodeURIComponent(new URLSearchParams(location.search).get('token'))}` : ''
+    const { call, show } = ctx;
+    const rawToken = new URLSearchParams(location.search).get("token");
+    const query = rawToken !== null ? `?token=${encodeURIComponent(rawToken)}` : "";
     el.innerHTML = `
       <header class="view-head">
         <h1>HTML 烘焙</h1>
@@ -43,73 +39,91 @@ export default {
         </div>
         <video id="bake-video" controls style="display:none; margin-top:12px"></video>
         <pre id="bake-state" style="margin-top: 12px">尚未启动烘焙任务</pre>
-      </div>`
-
-    const $id = (id) => el.querySelector('#' + id)
-    let bakeJobId = null
-    let bakeTimer = null
-
+      </div>`;
+    const $id = (id) => el.querySelector("#" + id);
+    let bakeJobId = null;
+    let bakeTimer = null;
     const renderBakeState = (value) => {
-      const node = $id('bake-state')
+      const node = $id("bake-state");
       if (!value || value.error) {
-        node.textContent = value?.error ? `烘焙状态读取失败: ${JSON.stringify(value.error)}` : '尚未启动烘焙任务'
-        return
+        node.textContent = (value == null ? void 0 : value.error) ? `烘焙状态读取失败: ${JSON.stringify(value.error)}` : "尚未启动烘焙任务";
+        return;
       }
-      const phase = value.running ? `运行中(${value.stage})`
-        : (value.done ? (value.ok ? '已完成' : (value.cancelled ? '已取消' : '失败')) : '空闲')
-      node.textContent =
-        `${phase} · 进度 ${value.progress}% · 耗时 ${(value.elapsedMs / 1000).toFixed(1)}s\n` +
-        `页面  ${value.html || '—'}\n输出  ${value.output || '—'}\n` +
-        (value.error ? `错误  ${value.error}\n` : '') +
-        (value.ok && bakeJobId ? `回放  /api/xmedia.bake.${bakeJobId}` : '')
-    }
-
+      const phase = value.running ? `运行中(${value.stage ?? ""})` : value.done ? value.ok ? "已完成" : value.cancelled ? "已取消" : "失败" : "空闲";
+      const errText = typeof value.error === "string" ? value.error : "";
+      node.textContent = `${phase} · 进度 ${value.progress ?? 0}% · 耗时 ${((value.elapsedMs ?? 0) / 1e3).toFixed(1)}s
+页面  ${value.html || "—"}
+输出  ${value.output || "—"}
+` + (errText ? `错误  ${errText}
+` : "") + (value.ok && bakeJobId ? `回放  /api/xmedia.bake.${bakeJobId}` : "");
+    };
     const attachBakeVideo = (url) => {
-      const v = $id('bake-video')
-      v.src = `${url}${query}`
-      v.style.display = 'block'
-      v.play().catch(() => undefined)
-    }
-
+      const v = $id("bake-video");
+      v.src = `${url}${query}`;
+      v.style.display = "block";
+      v.play().catch(() => void 0);
+    };
     const refreshBake = async () => {
-      if (!bakeJobId) return
-      const value = await call('xmedia.bake.status', { jobId: bakeJobId })
-      renderBakeState(value)
+      if (!bakeJobId) return void 0;
+      const value = await call("xmedia.bake.status", { jobId: bakeJobId });
+      renderBakeState(value);
       if (value && !value.error && value.done && value.ok && value.url) {
-        attachBakeVideo(value.url)
-        if (bakeTimer !== null) { clearInterval(bakeTimer); bakeTimer = null }
+        attachBakeVideo(value.url);
+        if (bakeTimer !== null) {
+          clearInterval(bakeTimer);
+          bakeTimer = null;
+        }
       } else if (value && !value.error && value.done && bakeTimer !== null) {
-        clearInterval(bakeTimer); bakeTimer = null
+        clearInterval(bakeTimer);
+        bakeTimer = null;
       }
-      return value
-    }
-
-    $id('bake-start').addEventListener('click', async () => {
-      const htmlPath = $id('bake-html').value.trim()
-      const output = $id('bake-out').value.trim()
-      if (!htmlPath || !output) { show({ error: '烘焙需要页面路径与输出绝对路径' }); return }
-      const params = { htmlPath, output }
-      const num = (id) => { const v = parseFloat($id(id).value); return Number.isFinite(v) ? v : undefined }
-      if (num('bake-seconds') !== undefined) params.seconds = num('bake-seconds')
-      if (num('bake-fps') !== undefined) params.fps = num('bake-fps')
-      if (num('bake-width') !== undefined) params.width = num('bake-width')
-      if (num('bake-height') !== undefined) params.height = num('bake-height')
-      if (!$id('bake-audio').checked) params.audio = false
-      if ($id('bake-hf').checked) params.hfSeconds = true
-      const result = await call('xmedia.bake.start', params)
-      show(result)
+      return value;
+    };
+    $id("bake-start").addEventListener("click", async () => {
+      const htmlPath = $id("bake-html").value.trim();
+      const output = $id("bake-out").value.trim();
+      if (!htmlPath || !output) {
+        show({ error: "烘焙需要页面路径与输出绝对路径" });
+        return;
+      }
+      const params = { htmlPath, output };
+      const num = (id) => {
+        const v = parseFloat($id(id).value);
+        return Number.isFinite(v) ? v : void 0;
+      };
+      const sec = num("bake-seconds");
+      const fps = num("bake-fps");
+      const width = num("bake-width");
+      const height = num("bake-height");
+      if (sec !== void 0) params.seconds = sec;
+      if (fps !== void 0) params.fps = fps;
+      if (width !== void 0) params.width = width;
+      if (height !== void 0) params.height = height;
+      if (!$id("bake-audio").checked) params.audio = false;
+      if ($id("bake-hf").checked) params.hfSeconds = true;
+      const result = await call("xmedia.bake.start", params);
+      show(result);
       if (result && !result.error && result.jobId) {
-        bakeJobId = result.jobId
-        $id('bake-video').style.display = 'none'
-        renderBakeState({ ...result, url: '' })
-        if (bakeTimer === null) bakeTimer = setInterval(() => { void refreshBake() }, 1000)
+        bakeJobId = result.jobId;
+        $id("bake-video").style.display = "none";
+        renderBakeState({ ...result });
+        if (bakeTimer === null) bakeTimer = setInterval(() => {
+          void refreshBake();
+        }, 1e3);
       }
-    })
-    $id('bake-cancel').addEventListener('click', async () => {
-      if (!bakeJobId) { show({ error: '没有进行中的烘焙任务' }); return }
-      const result = await call('xmedia.bake.cancel', { jobId: bakeJobId })
-      show(result)
-      void refreshBake()
-    })
-  },
-}
+    });
+    $id("bake-cancel").addEventListener("click", async () => {
+      if (!bakeJobId) {
+        show({ error: "没有进行中的烘焙任务" });
+        return;
+      }
+      const result = await call("xmedia.bake.cancel", { jobId: bakeJobId });
+      show(result);
+      void refreshBake();
+    });
+  }
+};
+export {
+  plugin as default
+};
+//# sourceMappingURL=bake.js.map
