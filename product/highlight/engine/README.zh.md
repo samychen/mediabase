@@ -1,39 +1,18 @@
 # engine/ — 引擎侧车（Python）
 
-本目录是产品的 Python 侧：**一个桥接脚本**（产品自有代码）加上**一份算法副本**（从引擎上游同步）。
-两者边界必须分清，否则下一次升级会踩到一起。
+本目录是产品的 Python 侧：**一个桥接脚本**（产品控制面适配）加上**算法核心**（`highlight_core/`，现已并入本仓直接维护）。
 
 ```
 engine/
 ├─ vhl_bridge.py          ← 产品代码：stdin/stdout 行协议、任务池、EDL、报告
 ├─ contract.py            ← 产品代码：读 protocol/contract.json（缺失时退回生成模块）
 ├─ protocol_generated.py  ← 生成物：scripts/gen-protocol.mjs 产出，不要手改
-├─ highlight_core/        ← 同步副本：来自引擎上游，不要手改
-└─ SYNC.json              ← 副本来源：上游路径、提交、同步时间、文件表
+└─ highlight_core/        ← 算法核心：直接在仓内维护（原外部 video_highlight_engine 仓库已下线）
 ```
 
-## 为什么是副本，而不是依赖
+## 仓内自托管说明
 
-产品树要能独立分发和运行：`pnpm run host:highlight` 不该要求旁边还有一个引擎仓。
-所以算法包整体复制进 `highlight_core/`，唯一的改写是把包名 `highlighter` → `highlight_core`
-（相对导入原样保留）。因为只改包名，与上游的 diff 永远是可读的。
-
-**上游仍是唯一真源。** 改算法 = 改上游 → 重新同步 → 提交副本 diff。
-
-```sh
-# 默认从 ../../video_highlight_engine/highlighter 同步
-pnpm run sync:highlight-engine
-# 指向任意检出位置
-VHL_UPSTREAM_ENGINE=/path/to/video_highlight_engine/highlighter \
-  node product/highlight/scripts/sync-engine.mjs
-# CI：副本与上游不一致就红
-node product/highlight/scripts/sync-engine.mjs --check
-```
-
-同步脚本做三件事：删除旧副本后整份重写、写 `SYNC.json`（含上游 `git rev-parse HEAD`）、
-**扫描残留的上游包名**（`from highlighter …` 会导入一个这里不存在的模块，要在同步时报错，
-而不是在第一个任务跑到一半时才 `ModuleNotFoundError`）。上游没有 git 提交时
-`upstreamCommit` 记为 `null`，同步照常进行。
+原外部仓库 `video_highlight_engine` 已不再存在，`highlight_core/` 现为本产品内自包含的唯一算法真源，可直接就地修改并随本仓提交。包内导入统一使用 `highlight_core`（相对导入原样保留），避免出现残留的旧包名 `highlighter`。
 
 ## 桥接脚本
 

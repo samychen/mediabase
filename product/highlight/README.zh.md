@@ -1,8 +1,6 @@
 # VHL × mediabase：视频高光引擎产品层（中文）
 
-> 把 [samychen/video_highlight_engine](https://github.com/samychen/video_highlight_engine)
-> （Python / Apache-2.0）作为 mediabase 的**第四个产品层**接进来：TS 侧只做控制面与数据面
-> 路由，分析、评分、渲染全在受监督的 Python 子进程里完成。
+> mediabase 仓内自包含的视频高光引擎产品层（Python / Apache-2.0，算法核心直接维护于 `engine/highlight_core/`）：TS 侧只做控制面与数据面路由，分析、评分、渲染全在受监督的 Python 子进程里完成。
 >
 > 本文记录分层、线协议、企业级约束、运行/验证方式与边界。所有数字都来自本机实测
 > （macOS / x86_64 / Python 3.13 / FFmpeg 7.x，2026-11-08）。
@@ -276,8 +274,7 @@ mtime+sha256 前 16 位（**缺失也写明**，缺席比缺键更能解释一�
 stderr**（写 stdout 会毁掉 FIFO 匹配）。`--doctor` 打印解释器/FFmpeg/模型/`environment`
 （与报告里 `provenance` 同一块）后退出，便于现场排查——两台机器要对比，不必先各跑一遍分析。
 
-- 分析核心是 `highlight_core/`（从独立引擎仓同步的副本，`engine/SYNC.json` 记录来源与文件表）。
-  **不要在副本里改代码**：改上游，跑 `pnpm run sync:highlight-engine`。
+- 分析核心是 `highlight_core/`（现已并入本仓直接维护，原外部 `video_highlight_engine` 上游仓库已不再存在；算法侧改动可直接在 `engine/highlight_core/` 进行）。
 - 选项表来自 `contract.json`（`contract.py` 读取），不是本文件里的一份字面量：宿主校验的键，
   引擎一定实现；引擎实现的键，宿主一定认。未知选项**报错而不是静默忽略**（拼错的参数被忽略，
   用户会以为生效了）；越界/枚举外同样拒绝；`clipPrompt` 不带 `enableClipGuidance` 也拒绝

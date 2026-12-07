@@ -7,8 +7,7 @@
 
 ## 硬规则（先读这个）
 
-1. **禁止修改** `product/highlight/engine/highlight_core/` —— 同步副本，改上游仓再
-   `pnpm run sync:highlight-engine`。本目录的脚本都是**产品侧工具**，不在副本里。
+1. **`product/highlight/engine/highlight_core/` 现已改为仓内直接维护**（原外部上游仓库已下线）；本目录脚本属于产品侧微调工具，如需调整算法逻辑可直接修改 `highlight_core/` 并跑回归测试。
 2. **禁止在本机尝试训练**：本机是 macOS Intel x86_64 **无 GPU**（torch 2.2.2 CPU 上限），
    YOLOX/CLIP/Whisper 的训练步骤在 GPU 训练机跑（命令见 `docs/FINETUNE.zh.md`）。
 3. **禁止重做 status=done 的步骤**；脚本幂等，只有 status=running（中断残留）或

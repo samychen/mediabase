@@ -9,16 +9,8 @@
 
 ## 0. 读前必知：三条边界
 
-**1. `highlight_core/` 是同步副本，禁止就地改。**
-算法代码的唯一真源是上游仓 `video_highlight_engine/highlighter`。任何算法侧修改（类别表、
-prompt 表、评分逻辑）都在上游做，然后：
-
-```sh
-pnpm run sync:highlight-engine          # 上游 → highlight_core（默认 ../../video_highlight_engine）
-VHL_UPSTREAM_ENGINE=/path/to/video_highlight_engine/highlighter \
-  node product/highlight/scripts/sync-engine.mjs   # 指向任意检出位置
-pnpm run check:highlight-drift          # 漂移闸门：副本/协议/名册单向改动会红
-```
+**1. `highlight_core/` 现已改为仓内直接维护。**
+原外部上游仓库 `video_highlight_engine` 已下线，算法代码的唯一真源现为本仓的 `product/highlight/engine/highlight_core/`。任何算法侧修改（类别表、prompt 表、评分逻辑）可直接在此目录内进行，修改后运行产品测试回归即可（`pnpm run test:highlight:py`、`pnpm run test:highlight`）。
 
 **2. 任务参数只有一张契约表。**
 宿主与引擎都从 `protocol/contract.json` 的 `options` 读旋钮（camelCase → `HighlightConfig` 字段），

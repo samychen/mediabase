@@ -65,9 +65,7 @@ pnpm run verify:xmedia         # 端到端冒烟（fake engine）
 
 ## 仓库内产品层：Highlight（VHL）
 
-`product/highlight/` 是第三个仓内产品：把
-[video_highlight_engine](https://github.com/samychen/video_highlight_engine)（Python /
-Apache-2.0）作为受监督侧车接进来，做场景切分、音频能量、视觉显著性、人脸、零样本语义引导、
+`product/highlight/` 是仓内自包含的视频高光引擎产品层：将仓内自维护的 Python / Apache-2.0 高光分析引擎（`engine/highlight_core/`）作为受监督侧车接进来，做场景切分、音频能量、视觉显著性、人脸、零样本语义引导、
 Whisper 字幕、多模态加权融合与 FFmpeg 渲染。身份 `VHL_` / `~/.vhl` / 端口 3093，基座零改动。
 
 宿主**不碰像素**：只监督一个进程、转发命令、把成片挂到一条按 `jobId` 命名的字节路由上
@@ -100,7 +98,7 @@ pnpm run package         # Electron（无引擎资源）
 pnpm run host:xmedia         # 转码服务宿主 + 页面（:3092）
 pnpm run verify:xmedia       # 端到端冒烟（fake engine）
 
-# 第三个产品（product/highlight，Python 引擎侧车）
+# 产品层（product/highlight，Python 高光引擎侧车）
 pnpm run dev:highlight       # 高光引擎宿主 + 面板（:3093）
 pnpm run verify:highlight:all  # 端到端冒烟（替身 + 真引擎）
 ```
