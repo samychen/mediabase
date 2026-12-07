@@ -20,6 +20,7 @@ export interface CliRunOptions {
   cli: DetectedCli
   prompt: string
   model?: string
+  mcpUrl?: string
   signal?: AbortSignal
   timeoutMs?: number
   onDelta?: (text: string) => void
@@ -107,10 +108,39 @@ export function parseCliScheme(baseUrl: string): CliBackendId | 'auto' | null {
   return m[1]!.toLowerCase() as CliBackendId | 'auto'
 }
 
-/** Build CLI argv for a given backend and optional model. */
-export function buildCliArgs(id: CliBackendId, prompt: string, model?: string): string[] {
+/** Build OpenCode inline `OPENCODE_CONFIG_CONTENT` JSON mounting the local xmedia MCP endpoint. */
+export function buildOpenCodeMcpConfig(mcpUrl: string): string {
+  return JSON.stringify({
+    $schema: 'https://opencode.ai/config.json',
+    mcp: {
+      xmedia: {
+        type: 'remote',
+        url: mcpUrl,
+        enabled: true,
+        oauth: false,
+        timeout: 60_000,
+      },
+    },
+  })
+}
+
+/** Build `--mcp-config` JSON for Claude Code / CodeBuddy CLI mounting the local xmedia HTTP MCP endpoint. */
+export function buildClaudeMcpConfig(mcpUrl: string): string {
+  return JSON.stringify({
+    mcpServers: {
+      xmedia: {
+        type: 'http',
+        url: mcpUrl,
+      },
+    },
+  })
+}
+
+/** Build CLI argv for a given backend, optional model, and optional local MCP endpoint. */
+export function buildCliArgs(id: CliBackendId, prompt: string, model?: string, mcpUrl?: string): string[] {
   const cleanModel = model?.trim() ?? ''
   const useModel = cleanModel !== '' && cleanModel.toLowerCase() !== 'auto'
+  const cleanMcp = mcpUrl?.trim() ?? ''
   if (id === 'opencode') {
     const ocModel = useModel
       ? (cleanModel.includes('/') ? cleanModel : `opencode/${cleanModel}`)
@@ -130,6 +160,7 @@ export function buildCliArgs(id: CliBackendId, prompt: string, model?: string): 
       '-p',
       '--output-format', 'stream-json',
       '--permission-mode', 'acceptEdits',
+      ...(cleanMcp ? ['--mcp-config', buildClaudeMcpConfig(cleanMcp)] : []),
       ...(useModel ? ['--model', cleanModel] : []),
       prompt,
     ]
@@ -139,6 +170,7 @@ export function buildCliArgs(id: CliBackendId, prompt: string, model?: string): 
       '-p',
       '--output-format', 'stream-json',
       '--verbose',
+      ...(cleanMcp ? ['--mcp-config', buildClaudeMcpConfig(cleanMcp), '--allowedTools', 'mcp__xmedia__*'] : []),
       ...(useModel && /^claude/i.test(cleanModel) ? ['--model', cleanModel] : []),
       prompt,
     ]
@@ -200,11 +232,16 @@ export function parseStreamJsonLine(line: string): {
 
 /** Spawn the detected CLI backend, stream assistant deltas, and respect AbortSignal / timeout. */
 export async function runCliBackend(opts: CliRunOptions): Promise<CliRunResult> {
-  const { cli, prompt, model, signal, onDelta, onTool } = opts
+  const { cli, prompt, model, mcpUrl, signal, onDelta, onTool } = opts
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS
-  const args = buildCliArgs(cli.id, prompt, model)
+  const args = buildCliArgs(cli.id, prompt, model, mcpUrl)
   const searchPaths = await buildSearchPaths()
-  const env = { ...process.env, PATH: searchPaths.join(':') }
+  const cleanMcp = mcpUrl?.trim() ?? ''
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: searchPaths.join(':'),
+    ...(cli.id === 'opencode' && cleanMcp ? { OPENCODE_CONFIG_CONTENT: buildOpenCodeMcpConfig(cleanMcp) } : {}),
+  }
 
   return new Promise<CliRunResult>((resolve, reject) => {
     const proc = spawn(cli.path, args, {

@@ -53,13 +53,14 @@ const plugin = {
       const badge = JOB_BADGES[phase] ?? "未知";
       const action = phase === "pause" ? "继续" : "暂停";
       const stopBtn = phase === "run" || phase === "pause" ? `<button class="btn" data-act="stop" data-id="${job.jobId}">停止</button>` : "";
+      const diagBtn = phase === "fail" ? `<button class="btn cp-diag-btn" data-act="diag" data-id="${job.jobId}" data-in="${(job.input || "").replace(/"/g, "&quot;")}" data-out="${(job.output || "").replace(/"/g, "&quot;")}" data-err="${String(job.error || "转码失败").replace(/"/g, "&quot;")}">✨ 诊断</button>` : "";
       return `<tr>
         <td title="${job.jobId}">${job.jobId.slice(0, 8)}</td>
         <td class="path">${shortPath(job.input || "—")} → ${shortPath(job.output || "—")}</td>
         <td><div class="bar ${phase === "pause" ? "paused" : ""}"><i style="width:${job.progress}%"></i></div> ${job.progress}%</td>
         <td><span class="badge ${phase}">${badge}</span></td>
         <td>${(job.elapsedMs / 1e3).toFixed(1)}s</td>
-        <td>${stopBtn}${phase === "run" || phase === "pause" ? `<button class="btn" data-act="pause" data-id="${job.jobId}">${action}</button>` : ""}</td>
+        <td>${stopBtn}${phase === "run" || phase === "pause" ? `<button class="btn" data-act="pause" data-id="${job.jobId}">${action}</button>` : ""}${diagBtn}</td>
       </tr>`;
     };
     const renderJobs = (jobs) => {
@@ -79,11 +80,20 @@ const plugin = {
       renderJobs(res);
     };
     $id("jobs-table").addEventListener("click", async (event) => {
+      var _a;
       const target = event.target;
       const btn = target == null ? void 0 : target.closest("button[data-act]");
       if (!btn) return;
       const jobId = btn.dataset.id;
       const act = btn.dataset.act;
+      if (act === "diag") {
+        (_a = ctx.askCopilot) == null ? void 0 : _a.call(ctx, `离线转码任务失败，请帮我排查原因：
+- 任务 ID：${jobId ?? "—"}
+- 输入：${btn.dataset.in || "—"}
+- 输出：${btn.dataset.out || "—"}
+- 错误信息：${btn.dataset.err || "未知错误"}`, true);
+        return;
+      }
       const verb = act === "stop" ? "xmedia.publish.stop" : btn.textContent === "继续" ? "xmedia.publish.resume" : "xmedia.publish.pause";
       show(await call(verb, { jobId }));
       void refreshJobs();

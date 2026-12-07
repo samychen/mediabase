@@ -285,6 +285,7 @@ const STORAGE_ACTIVE = 'xmedia:copilot:active:v1'
 const STORAGE_OPEN = 'xmedia:copilot:open:v1'
 const STORAGE_WIDTH = 'xmedia:copilot:width:v1'
 const STORAGE_STEPS = 'xmedia:copilot:maxSteps:v1'
+const STORAGE_APPROVE = 'xmedia:copilot:approve:v1'
 
 function isLocalUrl(url: string): boolean {
   if (/^cli:\/\//i.test(url.trim())) return true
@@ -397,11 +398,13 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
   let drawerWidth = Math.max(340, Math.min(680, Number(localStorage.getItem(STORAGE_WIDTH) || '420') || 420))
   let maxSteps = Math.max(1, Math.min(12, Number(localStorage.getItem(STORAGE_STEPS) || '8') || 8))
   let attachContext = true
+  let requireApproval = localStorage.getItem(STORAGE_APPROVE) !== '0'
   let running = false
   let streamingMsgId: string | null = null
   let runStartAt = 0
   let timerHandle: ReturnType<typeof setInterval> | null = null
-  let liveSteps: Array<{ name: string; status: 'running' | 'done' | 'error'; error?: string }> = []
+  let liveSteps: Array<{ name: string; status: 'running' | 'wait' | 'done' | 'error'; error?: string }> = []
+  let pendingApproval: { approvalId: string; name: string; description?: string; args?: Record<string, unknown>; busy?: boolean } | null = null
   let tools: ToolView[] = []
   let llmSettings = { base: '', model: '', key: '' }
   let scannedCatalog: ModelScanCatalog = { workbuddy: [...WORKBUDDY_DEFAULT_MODELS], opencode: [...OPENCODE_DEFAULT_MODELS], endpoint: [], sources: [], scannedAt: 0 }
@@ -524,10 +527,16 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
         <div id="cp-model-pop" class="cp-model-pop" style="display:none"></div>
         <div id="cp-slash-pop" class="cp-slash-pop" style="display:none"></div>
         <div class="cp-ctx-bar">
-          <label class="cp-ctx-chip" title="发送时自动附带当前面板、流路径、报错与实时任务快照">
-            <input id="cp-ctx-toggle" type="checkbox" checked>
-            <span id="cp-ctx-label">📍 读取上下文…</span>
-          </label>
+          <div class="cp-ctx-left">
+            <label class="cp-ctx-chip" title="发送时自动附带当前面板、流路径、报错与实时任务快照">
+              <input id="cp-ctx-toggle" type="checkbox" checked>
+              <span id="cp-ctx-label">📍 读取上下文…</span>
+            </label>
+            <label class="cp-ctx-chip" title="AI 调用写操作工具（如启动/停止流、删除录像、改配置）前弹出确认卡">
+              <input id="cp-approve-toggle" type="checkbox" ${requireApproval ? 'checked' : ''}>
+              <span>🛡 写操作审批</span>
+            </label>
+          </div>
           <span id="cp-elapsed" class="cp-elapsed"></span>
         </div>
         <div class="cp-input-box">
@@ -877,9 +886,27 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
       ? liveSteps
       : [{ name: '读取实时上下文并规划步骤', status: 'running' as const }]
     return `<div class="cp-live-steps">${items.map((s) => {
-      const cls = s.status === 'running' ? 'run' : s.status === 'done' ? 'ok' : 'err'
-      return `<div class="cp-live-row"><span class="cp-dot ${cls}"></span><span>${escHtml(s.name)}</span></div>`
+      const cls = s.status === 'running' ? 'run' : s.status === 'wait' ? 'wait' : s.status === 'done' ? 'ok' : 'err'
+      const suffix = s.status === 'wait' ? '（等待确认）' : ''
+      return `<div class="cp-live-row"><span class="cp-dot ${cls}"></span><span>${escHtml(s.name + suffix)}</span></div>`
     }).join('')}</div>`
+  }
+
+  const renderApprovalCard = (): string => {
+    if (!pendingApproval) return ''
+    const argsJson = pendingApproval.args && Object.keys(pendingApproval.args).length > 0
+      ? JSON.stringify(pendingApproval.args, null, 2)
+      : '{}'
+    const disabled = pendingApproval.busy ? ' disabled' : ''
+    return `<div class="cp-approval-card">
+      <div class="cp-approval-head"><span>🛡 需要确认写操作</span><code>${escHtml(pendingApproval.name)}</code></div>
+      ${pendingApproval.description ? `<div class="cp-approval-desc">${escHtml(pendingApproval.description)}</div>` : ''}
+      <pre class="cp-approval-args">${escHtml(argsJson.slice(0, 1200))}</pre>
+      <div class="cp-approval-actions">
+        <button type="button" class="btn primary" data-approve-act="allow"${disabled}>✓ 允许执行</button>
+        <button type="button" class="btn" data-approve-act="deny"${disabled}>✕ 拒绝</button>
+      </div>
+    </div>`
   }
 
   const renderActionButtons = (actions: ActionChip[] | undefined, msgId: string): string => {
@@ -939,13 +966,30 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
         : ''
       const inner = `
         ${isStreaming ? renderLiveTimeline() : renderStepTrace(m.steps ?? [])}
-        ${m.content ? `<div class="cp-md">${renderMarkdown(m.content)}</div>` : (isStreaming ? '<div class="cp-thinking">正在处理…</div>' : '')}
+        ${isStreaming ? renderApprovalCard() : ''}
+        ${m.content ? `<div class="cp-md">${renderMarkdown(m.content)}</div>` : (isStreaming ? (pendingApproval ? '' : '<div class="cp-thinking">正在处理…</div>') : '')}
         ${!isStreaming ? renderActionButtons(m.actions, m.id) : ''}
         ${!isStreaming ? renderSuggestions(m.suggestions) : ''}
         ${meta}
       `
       return `<div class="cp-msg assistant"><div class="cp-bubble assistant${m.error ? ' err' : ''}">${inner}</div></div>`
     }).join('')
+
+    box.querySelectorAll<HTMLButtonElement>('[data-approve-act]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!pendingApproval || pendingApproval.busy) return
+        const approved = btn.dataset.approveAct === 'allow'
+        const approvalId = pendingApproval.approvalId
+        pendingApproval.busy = true
+        renderMessages()
+        try {
+          await call('agent.approve', { approvalId, approved })
+        } finally {
+          if (pendingApproval?.approvalId === approvalId) pendingApproval = null
+          renderMessages()
+        }
+      })
+    })
 
     box.querySelectorAll<HTMLButtonElement>('[data-act-msg]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1261,6 +1305,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
     th.messages.push(userMsg, assistantMsg)
     streamingMsgId = assistantMsg.id
     liveSteps = []
+    pendingApproval = null
     setRunningUi(true)
     renderMessages()
 
@@ -1306,6 +1351,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
         prompt: promptWithCtx,
         maxSteps,
         history,
+        approveMutations: requireApproval,
       })
       show(res)
       assistantMsg.mode = 'llm'
@@ -1332,6 +1378,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
       setRunningUi(false)
       streamingMsgId = null
       liveSteps = []
+      pendingApproval = null
       th.updatedAt = Date.now()
       persistThread(th)
       renderMessages()
@@ -1659,14 +1706,34 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
     renderMessages()
   })
 
-  ctx.on<{ run?: number; phase?: string; name?: string; error?: string }>('agent.progress', (p) => {
+  ctx.on<{ run?: number; phase?: string; name?: string; description?: string; args?: Record<string, unknown>; approvalId?: string; error?: string }>('agent.progress', (p) => {
     if (!running || !streamingMsgId) return
-    if (p?.phase === 'tool-start' && p.name) {
-      liveSteps.push({ name: p.name, status: 'running' })
+    if (p?.phase === 'approval-required' && p.approvalId && p.name) {
+      pendingApproval = {
+        approvalId: p.approvalId,
+        name: p.name,
+        ...(p.description ? { description: p.description } : {}),
+        ...(p.args ? { args: p.args } : {}),
+      }
+      liveSteps.push({ name: p.name, status: 'wait' })
+      renderMessages()
+    } else if (p?.phase === 'tool-start' && p.name) {
+      if (pendingApproval?.name === p.name) pendingApproval = null
+      let upgraded = false
+      for (let i = liveSteps.length - 1; i >= 0; i--) {
+        if (liveSteps[i]?.name === p.name && liveSteps[i]?.status === 'wait') {
+          liveSteps[i] = { name: p.name, status: 'running' }
+          upgraded = true
+          break
+        }
+      }
+      if (!upgraded) liveSteps.push({ name: p.name, status: 'running' })
       renderMessages()
     } else if (p?.phase === 'tool-done' && p.name) {
+      if (pendingApproval?.name === p.name) pendingApproval = null
       for (let i = liveSteps.length - 1; i >= 0; i--) {
-        if (liveSteps[i]?.name === p.name && liveSteps[i]?.status === 'running') {
+        const st = liveSteps[i]
+        if (st?.name === p.name && (st.status === 'running' || st.status === 'wait')) {
           liveSteps[i] = { name: p.name, status: p.error ? 'error' : 'done', ...(p.error ? { error: p.error } : {}) }
           break
         }
@@ -1834,8 +1901,13 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
   $('cp-ctx-toggle').addEventListener('change', (e) => {
     attachContext = (e.target as HTMLInputElement).checked
   })
+  $('cp-approve-toggle').addEventListener('change', (e) => {
+    requireApproval = (e.target as HTMLInputElement).checked
+    localStorage.setItem(STORAGE_APPROVE, requireApproval ? '1' : '0')
+  })
   $('cp-send').addEventListener('click', () => { void handleSend() })
   $('cp-stop').addEventListener('click', () => {
+    pendingApproval = null
     void call('agent.cancel', {})
   })
 

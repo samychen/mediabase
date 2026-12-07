@@ -104,7 +104,7 @@ export interface AgentThreadRecord {
 
 /** The `agent` service published by the host agent plugin. */
 export interface AgentService {
-  run(o: { prompt: string; maxSteps?: number; history?: AgentTurn[]; systemPrompt?: string }): Promise<AgentResult>
+  run(o: { prompt: string; maxSteps?: number; history?: AgentTurn[]; systemPrompt?: string; approveMutations?: boolean }): Promise<AgentResult>
 }
 
 // ---- tool registry (route-B: capabilities register, cores only consume) ----

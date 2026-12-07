@@ -1,3 +1,4 @@
+var _a;
 (function polyfill() {
   const relList = document.createElement("link").relList;
   if (relList && relList.supports && relList.supports("modulepreload")) {
@@ -271,6 +272,7 @@ const STORAGE_ACTIVE = "xmedia:copilot:active:v1";
 const STORAGE_OPEN = "xmedia:copilot:open:v1";
 const STORAGE_WIDTH = "xmedia:copilot:width:v1";
 const STORAGE_STEPS = "xmedia:copilot:maxSteps:v1";
+const STORAGE_APPROVE = "xmedia:copilot:approve:v1";
 function isLocalUrl(url) {
   if (/^cli:\/\//i.test(url.trim())) return true;
   try {
@@ -314,8 +316,8 @@ function saveLocalThreads(threads, activeId2) {
   }
 }
 function readPageContext(ctx) {
-  var _a, _b, _c, _d, _e, _f;
-  const viewId = ((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) ?? "live";
+  var _a2, _b, _c, _d, _e, _f;
+  const viewId = ((_a2 = ctx.activeView) == null ? void 0 : _a2.call(ctx)) ?? "live";
   const viewTitle = VIEW_TITLES[viewId] ?? viewId;
   const pathInput = document.querySelector("#view-live #path");
   const fileInput = document.querySelector("#view-live #input");
@@ -353,11 +355,13 @@ function mountCopilot(ctx) {
   let drawerWidth = Math.max(340, Math.min(680, Number(localStorage.getItem(STORAGE_WIDTH) || "420") || 420));
   let maxSteps = Math.max(1, Math.min(12, Number(localStorage.getItem(STORAGE_STEPS) || "8") || 8));
   let attachContext = true;
+  let requireApproval = localStorage.getItem(STORAGE_APPROVE) !== "0";
   let running = false;
   let streamingMsgId = null;
   let runStartAt = 0;
   let timerHandle = null;
   let liveSteps = [];
+  let pendingApproval = null;
   let tools = [];
   let llmSettings = { base: "", model: "", key: "" };
   let scannedCatalog = { workbuddy: [...WORKBUDDY_DEFAULT_MODELS], opencode: [...OPENCODE_DEFAULT_MODELS], endpoint: [], sources: [], scannedAt: 0 };
@@ -474,10 +478,16 @@ function mountCopilot(ctx) {
         <div id="cp-model-pop" class="cp-model-pop" style="display:none"></div>
         <div id="cp-slash-pop" class="cp-slash-pop" style="display:none"></div>
         <div class="cp-ctx-bar">
-          <label class="cp-ctx-chip" title="发送时自动附带当前面板、流路径、报错与实时任务快照">
-            <input id="cp-ctx-toggle" type="checkbox" checked>
-            <span id="cp-ctx-label">📍 读取上下文…</span>
-          </label>
+          <div class="cp-ctx-left">
+            <label class="cp-ctx-chip" title="发送时自动附带当前面板、流路径、报错与实时任务快照">
+              <input id="cp-ctx-toggle" type="checkbox" checked>
+              <span id="cp-ctx-label">📍 读取上下文…</span>
+            </label>
+            <label class="cp-ctx-chip" title="AI 调用写操作工具（如启动/停止流、删除录像、改配置）前弹出确认卡">
+              <input id="cp-approve-toggle" type="checkbox" ${requireApproval ? "checked" : ""}>
+              <span>🛡 写操作审批</span>
+            </label>
+          </div>
           <span id="cp-elapsed" class="cp-elapsed"></span>
         </div>
         <div class="cp-input-box">
@@ -610,7 +620,7 @@ function mountCopilot(ctx) {
     $2("cp-model-pick-name").textContent = displayName || "内置引擎 · 选模型";
   };
   const renderModelPicker = () => {
-    var _a, _b;
+    var _a2, _b;
     const pop = $2("cp-model-pop");
     if (!modelPickerOpen) {
       pop.style.display = "none";
@@ -686,7 +696,7 @@ function mountCopilot(ctx) {
         }
       });
     });
-    (_a = pop.querySelector("#cp-mp-scan")) == null ? void 0 : _a.addEventListener("click", (e) => {
+    (_a2 = pop.querySelector("#cp-mp-scan")) == null ? void 0 : _a2.addEventListener("click", (e) => {
       e.stopPropagation();
       void scanModels(true);
     });
@@ -807,9 +817,24 @@ function mountCopilot(ctx) {
   const renderLiveTimeline = () => {
     const items = liveSteps.length > 0 ? liveSteps : [{ name: "读取实时上下文并规划步骤", status: "running" }];
     return `<div class="cp-live-steps">${items.map((s) => {
-      const cls = s.status === "running" ? "run" : s.status === "done" ? "ok" : "err";
-      return `<div class="cp-live-row"><span class="cp-dot ${cls}"></span><span>${escHtml(s.name)}</span></div>`;
+      const cls = s.status === "running" ? "run" : s.status === "wait" ? "wait" : s.status === "done" ? "ok" : "err";
+      const suffix = s.status === "wait" ? "（等待确认）" : "";
+      return `<div class="cp-live-row"><span class="cp-dot ${cls}"></span><span>${escHtml(s.name + suffix)}</span></div>`;
     }).join("")}</div>`;
+  };
+  const renderApprovalCard = () => {
+    if (!pendingApproval) return "";
+    const argsJson = pendingApproval.args && Object.keys(pendingApproval.args).length > 0 ? JSON.stringify(pendingApproval.args, null, 2) : "{}";
+    const disabled = pendingApproval.busy ? " disabled" : "";
+    return `<div class="cp-approval-card">
+      <div class="cp-approval-head"><span>🛡 需要确认写操作</span><code>${escHtml(pendingApproval.name)}</code></div>
+      ${pendingApproval.description ? `<div class="cp-approval-desc">${escHtml(pendingApproval.description)}</div>` : ""}
+      <pre class="cp-approval-args">${escHtml(argsJson.slice(0, 1200))}</pre>
+      <div class="cp-approval-actions">
+        <button type="button" class="btn primary" data-approve-act="allow"${disabled}>✓ 允许执行</button>
+        <button type="button" class="btn" data-approve-act="deny"${disabled}>✕ 拒绝</button>
+      </div>
+    </div>`;
   };
   const renderActionButtons = (actions, msgId) => {
     if (!actions || actions.length === 0) return "";
@@ -863,18 +888,34 @@ function mountCopilot(ctx) {
           </div>` : "";
       const inner = `
         ${isStreaming ? renderLiveTimeline() : renderStepTrace(m.steps ?? [])}
-        ${m.content ? `<div class="cp-md">${renderMarkdown(m.content)}</div>` : isStreaming ? '<div class="cp-thinking">正在处理…</div>' : ""}
+        ${isStreaming ? renderApprovalCard() : ""}
+        ${m.content ? `<div class="cp-md">${renderMarkdown(m.content)}</div>` : isStreaming ? pendingApproval ? "" : '<div class="cp-thinking">正在处理…</div>' : ""}
         ${!isStreaming ? renderActionButtons(m.actions, m.id) : ""}
         ${!isStreaming ? renderSuggestions(m.suggestions) : ""}
         ${meta}
       `;
       return `<div class="cp-msg assistant"><div class="cp-bubble assistant${m.error ? " err" : ""}">${inner}</div></div>`;
     }).join("");
+    box.querySelectorAll("[data-approve-act]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!pendingApproval || pendingApproval.busy) return;
+        const approved = btn.dataset.approveAct === "allow";
+        const approvalId = pendingApproval.approvalId;
+        pendingApproval.busy = true;
+        renderMessages();
+        try {
+          await call2("agent.approve", { approvalId, approved });
+        } finally {
+          if ((pendingApproval == null ? void 0 : pendingApproval.approvalId) === approvalId) pendingApproval = null;
+          renderMessages();
+        }
+      });
+    });
     box.querySelectorAll("[data-act-msg]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        var _a;
+        var _a2;
         const msg = currentThread().messages.find((x) => x.id === btn.dataset.actMsg);
-        const act = (_a = msg == null ? void 0 : msg.actions) == null ? void 0 : _a[Number(btn.dataset.actIdx)];
+        const act = (_a2 = msg == null ? void 0 : msg.actions) == null ? void 0 : _a2[Number(btn.dataset.actIdx)];
         if (!act) return;
         void runActionChip(act);
       });
@@ -901,12 +942,12 @@ function mountCopilot(ctx) {
     });
     box.querySelectorAll("[data-retry-msg]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        var _a, _b;
+        var _a2, _b;
         if (running) return;
         const thCur = currentThread();
         const lastUser = [...thCur.messages].reverse().find((x) => x.role === "user");
         if (!lastUser) return;
-        if (((_a = thCur.messages[thCur.messages.length - 1]) == null ? void 0 : _a.role) === "assistant") thCur.messages.pop();
+        if (((_a2 = thCur.messages[thCur.messages.length - 1]) == null ? void 0 : _a2.role) === "assistant") thCur.messages.pop();
         if (((_b = thCur.messages[thCur.messages.length - 1]) == null ? void 0 : _b.id) === lastUser.id) thCur.messages.pop();
         void handleSend(lastUser.content);
       });
@@ -1157,7 +1198,7 @@ ${lines.join("\n")}`;
     }
   };
   const handleSend = async (overrideText) => {
-    var _a;
+    var _a2;
     const input = $2("cp-input");
     const raw = (overrideText ?? input.value).trim();
     if (!raw || running) return;
@@ -1177,6 +1218,7 @@ ${lines.join("\n")}`;
     th.messages.push(userMsg, assistantMsg);
     streamingMsgId = assistantMsg.id;
     liveSteps = [];
+    pendingApproval = null;
     setRunningUi(true);
     renderMessages();
     try {
@@ -1187,7 +1229,7 @@ ${lines.join("\n")}`;
       }
       if (!isLlmConfigured()) {
         assistantMsg.mode = "rule";
-        const picked = llmSettings.model ? ((_a = findScannedModel(llmSettings.model)) == null ? void 0 : _a.name) || llmSettings.model : "";
+        const picked = llmSettings.model ? ((_a2 = findScannedModel(llmSettings.model)) == null ? void 0 : _a2.name) || llmSettings.model : "";
         assistantMsg.content = picked ? [
           `已选择模型 **${picked}**，但尚未配置对应的接口地址（Base URL）或访问密钥（API Key）。`,
           "- 点击下方「⚙ 配置模型」补全该模型的接口地址与密钥后即可直接对话",
@@ -1212,7 +1254,8 @@ ${raw}` : raw;
       const res = await call2("agent.run", {
         prompt: promptWithCtx,
         maxSteps,
-        history: history2
+        history: history2,
+        approveMutations: requireApproval
       });
       show2(res);
       assistantMsg.mode = "llm";
@@ -1238,6 +1281,7 @@ ${raw}` : raw;
       setRunningUi(false);
       streamingMsgId = null;
       liveSteps = [];
+      pendingApproval = null;
       th.updatedAt = Date.now();
       persistThread(th);
       renderMessages();
@@ -1383,7 +1427,7 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     }
   };
   const scanModels = async (manual = true) => {
-    var _a;
+    var _a2;
     if (scanningModels) return;
     scanningModels = true;
     const btn = $2("cp-scan-btn");
@@ -1438,7 +1482,7 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
         const srcHint = scannedCatalog.sources.length > 0 ? `（来源：${scannedCatalog.sources.join(" · ")}）` : "";
         statusEl.textContent = `✓ 已扫描：${parts.join(" · ")}${srcHint}`;
       } else {
-        const errMsg = ((_a = res == null ? void 0 : res.error) == null ? void 0 : _a.message) ?? "请重启 xmedia 服务以加载最新扫描接口";
+        const errMsg = ((_a2 = res == null ? void 0 : res.error) == null ? void 0 : _a2.message) ?? "请重启 xmedia 服务以加载最新扫描接口";
         statusEl.textContent = /method not found/i.test(errMsg) ? "⚠ 宿主尚未重启（缺少 agent.models.scan），当前已展示内置 WorkBuddy + OpenCode 免费列表" : `⚠ 扫描失败：${errMsg}`;
       }
     } catch (e) {
@@ -1556,14 +1600,34 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     renderMessages();
   });
   ctx.on("agent.progress", (p) => {
-    var _a, _b;
+    var _a2, _b;
     if (!running || !streamingMsgId) return;
-    if ((p == null ? void 0 : p.phase) === "tool-start" && p.name) {
-      liveSteps.push({ name: p.name, status: "running" });
+    if ((p == null ? void 0 : p.phase) === "approval-required" && p.approvalId && p.name) {
+      pendingApproval = {
+        approvalId: p.approvalId,
+        name: p.name,
+        ...p.description ? { description: p.description } : {},
+        ...p.args ? { args: p.args } : {}
+      };
+      liveSteps.push({ name: p.name, status: "wait" });
+      renderMessages();
+    } else if ((p == null ? void 0 : p.phase) === "tool-start" && p.name) {
+      if ((pendingApproval == null ? void 0 : pendingApproval.name) === p.name) pendingApproval = null;
+      let upgraded = false;
+      for (let i = liveSteps.length - 1; i >= 0; i--) {
+        if (((_a2 = liveSteps[i]) == null ? void 0 : _a2.name) === p.name && ((_b = liveSteps[i]) == null ? void 0 : _b.status) === "wait") {
+          liveSteps[i] = { name: p.name, status: "running" };
+          upgraded = true;
+          break;
+        }
+      }
+      if (!upgraded) liveSteps.push({ name: p.name, status: "running" });
       renderMessages();
     } else if ((p == null ? void 0 : p.phase) === "tool-done" && p.name) {
+      if ((pendingApproval == null ? void 0 : pendingApproval.name) === p.name) pendingApproval = null;
       for (let i = liveSteps.length - 1; i >= 0; i--) {
-        if (((_a = liveSteps[i]) == null ? void 0 : _a.name) === p.name && ((_b = liveSteps[i]) == null ? void 0 : _b.status) === "running") {
+        const st = liveSteps[i];
+        if ((st == null ? void 0 : st.name) === p.name && (st.status === "running" || st.status === "wait")) {
           liveSteps[i] = { name: p.name, status: p.error ? "error" : "done", ...p.error ? { error: p.error } : {} };
           break;
         }
@@ -1659,10 +1723,10 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     void scanModels(true);
   });
   $2("cp-provider").addEventListener("change", (e) => {
-    var _a, _b, _c, _d, _e;
+    var _a2, _b, _c, _d, _e;
     const pid = e.target.value;
     const preset = PROVIDER_PRESETS.find((p) => p.id === pid);
-    const defaultModel = pid === "workbuddy" ? ((_a = scannedCatalog.workbuddy[0]) == null ? void 0 : _a.id) ?? ((_b = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _b.id) ?? "" : pid === "opencode" ? ((_c = scannedCatalog.opencode[0]) == null ? void 0 : _c.id) ?? "" : ((_d = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _d.id) ?? "";
+    const defaultModel = pid === "workbuddy" ? ((_a2 = scannedCatalog.workbuddy[0]) == null ? void 0 : _a2.id) ?? ((_b = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _b.id) ?? "" : pid === "opencode" ? ((_c = scannedCatalog.opencode[0]) == null ? void 0 : _c.id) ?? "" : ((_d = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _d.id) ?? "";
     renderModelSelect(pid, defaultModel);
     const sel = $2("cp-model-sel");
     const optUrl = ((_e = sel.selectedOptions[0]) == null ? void 0 : _e.dataset.baseUrl) ?? "";
@@ -1746,10 +1810,15 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
   $2("cp-ctx-toggle").addEventListener("change", (e) => {
     attachContext = e.target.checked;
   });
+  $2("cp-approve-toggle").addEventListener("change", (e) => {
+    requireApproval = e.target.checked;
+    localStorage.setItem(STORAGE_APPROVE, requireApproval ? "1" : "0");
+  });
   $2("cp-send").addEventListener("click", () => {
     void handleSend();
   });
   $2("cp-stop").addEventListener("click", () => {
+    pendingApproval = null;
     void call2("agent.cancel", {});
   });
   const textarea = $2("cp-input");
@@ -1846,22 +1915,37 @@ const call = (method, params = {}) => new Promise((resolve) => {
   if (ws.readyState === WebSocket.OPEN) send();
   else queued.push({ id, method, params });
 });
+let lastConsoleError = "";
 const show = (value) => {
   $("out").textContent = JSON.stringify(value, null, 2);
   const detail = document.getElementById("out-detail");
   if (detail) detail.textContent = JSON.stringify(value, null, 2);
   const chip = $("console-chip");
+  const diagBtn = document.getElementById("console-ai-btn");
   if (value !== null && typeof value === "object" && "error" in value && value.error) {
     const errObj = value.error;
-    chip.textContent = "✗ " + (errObj.message ?? JSON.stringify(errObj)).slice(0, 80);
+    const msg = errObj.message ?? JSON.stringify(errObj);
+    lastConsoleError = msg.slice(0, 400);
+    chip.textContent = "✗ " + msg.slice(0, 80);
     chip.style.color = "var(--xm-danger)";
+    if (diagBtn) diagBtn.style.display = "";
   } else {
+    lastConsoleError = "";
     chip.textContent = "✓ " + JSON.stringify(value).slice(0, 80);
     chip.style.color = "var(--xm-faint)";
+    if (diagBtn) diagBtn.style.display = "none";
   }
 };
 $("console-toggle").addEventListener("click", () => {
   $("console").classList.toggle("open");
+});
+(_a = document.getElementById("console-ai-btn")) == null ? void 0 : _a.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (!lastConsoleError) return;
+  copilot == null ? void 0 : copilot.ask(`请帮我排查这个调用报错并给出解决步骤：
+\`\`\`
+${lastConsoleError}
+\`\`\``, true);
 });
 const panels = [];
 const listeners = /* @__PURE__ */ new Set();
@@ -1886,10 +1970,10 @@ const ui = {
     return () => ui.unregister(def.id);
   },
   unregister(id) {
-    var _a;
+    var _a2;
     const i = panels.findIndex((p) => p.def.id === id);
     if (i < 0) return false;
-    (_a = panels[i]) == null ? void 0 : _a.el.remove();
+    (_a2 = panels[i]) == null ? void 0 : _a2.el.remove();
     panels.splice(i, 1);
     if (activeId === id) activeId = null;
     notify();
@@ -1987,7 +2071,7 @@ async function loadPlugins() {
   }
   const files = Array.isArray(manifest == null ? void 0 : manifest.plugins) ? manifest.plugins : [];
   await Promise.allSettled(files.map(async (file, i) => {
-    var _a;
+    var _a2;
     const id = file.replace(/\.js$/, "");
     const seq = seqBase * (i + 1);
     try {
@@ -1996,7 +2080,7 @@ async function loadPlugins() {
         /* @vite-ignore */
         pluginUrl
       );
-      ui.register({ seq, group: ((_a = mod.default) == null ? void 0 : _a.group) ?? "面板", ...mod.default });
+      ui.register({ seq, group: ((_a2 = mod.default) == null ? void 0 : _a2.group) ?? "面板", ...mod.default });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       ui.register({
@@ -2027,8 +2111,8 @@ const shellCtx = {
     const wrapped = fn;
     set.add(wrapped);
     return () => {
-      var _a;
-      (_a = busListeners.get(event)) == null ? void 0 : _a.delete(wrapped);
+      var _a2;
+      (_a2 = busListeners.get(event)) == null ? void 0 : _a2.delete(wrapped);
     };
   },
   emit(event, payload) {
@@ -2051,9 +2135,9 @@ setInterval(() => {
   void refreshSideHealth();
 }, 1e4);
 const boot = () => {
-  var _a;
+  var _a2;
   const wanted = location.hash.slice(1);
-  const target = panels.some((p) => p.def.id === wanted) ? wanted : (_a = sortedPanels()[0]) == null ? void 0 : _a.def.id;
+  const target = panels.some((p) => p.def.id === wanted) ? wanted : (_a2 = sortedPanels()[0]) == null ? void 0 : _a2.def.id;
   if (target) activate(target);
 };
 void loadPlugins();
@@ -2061,4 +2145,4 @@ window.addEventListener("hashchange", () => {
   const wanted = location.hash.slice(1);
   if (panels.some((p) => p.def.id === wanted)) activate(wanted);
 });
-//# sourceMappingURL=main-DWdUwUoB.js.map
+//# sourceMappingURL=main-GU-4IAiF.js.map

@@ -579,7 +579,10 @@ const plugin: UiPanelDef = {
           <span id="live-metric" class="label"></span>
           <span id="live-codec" class="badge pause" style="display:none"></span>
         </div>
-        <div id="player-state" class="hint">点「开播」后将自动等待首帧并接通画面</div>
+        <div class="row" style="margin-top:8px;align-items:center;justify-content:space-between;gap:8px">
+          <div id="player-state" class="hint" style="margin:0;flex:1 1 240px">点「开播」后将自动等待首帧并接通画面</div>
+          <button id="live-ai-diag" class="cp-diag-btn" type="button" style="display:none" title="让 AI Copilot 自动检查流服务与推流日志">✨ 问 AI 诊断</button>
+        </div>
       </div>
 
       <details class="panel" open>
@@ -655,7 +658,18 @@ const plugin: UiPanelDef = {
       playbackError = isError ? text : ''
       const elState = el.querySelector<HTMLElement>('#player-state')
       if (elState) { elState.textContent = text; elState.style.color = isError ? 'var(--xm-danger)' : '' }
+      const diagBtn = el.querySelector<HTMLElement>('#live-ai-diag')
+      if (diagBtn) diagBtn.style.display = isError ? '' : 'none'
     }
+    el.querySelector<HTMLButtonElement>('#live-ai-diag')?.addEventListener('click', () => {
+      if (!playbackError) return
+      const curPath = el.querySelector<HTMLInputElement>('#path')?.value?.trim() || viewers?.path || '未指定'
+      const curInput = el.querySelector<HTMLInputElement>('#input')?.value?.trim() || '未指定'
+      ctx.askCopilot?.(`实时推流/播放出现异常，请帮我排查原因并给出修复方案：
+- 报错信息：${playbackError}
+- 流路径：${curPath}
+- 输入源：${curInput}`, true)
+    })
 
     const freshVideo = (): HTMLVideoElement => {
       const old = el.querySelector('#video')!
@@ -1209,6 +1223,7 @@ const plugin: UiPanelDef = {
           <td>
             <button class="btn" data-pool-watch="${path}" data-pool-job="${job}" title="把这一路接到上方画面">观看</button>
             ${r.running ? `<button class="btn" data-pool-stop="${job}">停播</button>` : ''}
+            ${(!r.running && ((r.done && !r.ok) || r.error)) ? `<button class="btn cp-diag-btn" data-pool-diag="${job}" data-pool-path="${path}" data-pool-err="${String(r.error ?? '任务失败').replace(/"/g, '&quot;')}">✨ 诊断</button>` : ''}
           </td>
         </tr>
         <tr><td colspan="7" class="hint" style="padding-top:0">${inputName}${inputName ? ' · ' : ''}${job}</td></tr>`
@@ -1234,6 +1249,17 @@ const plugin: UiPanelDef = {
         if (currentJobId === job) { stopViewer(); currentJobId = null; void refreshPublish() }
         currentMultiJobIds = currentMultiJobIds.filter((j) => j !== job)
         void refreshPool()
+        return
+      }
+      const diagBtn = target?.closest<HTMLButtonElement>('button[data-pool-diag]')
+      if (diagBtn) {
+        const jid = diagBtn.dataset.poolDiag ?? ''
+        const p = diagBtn.dataset.poolPath ?? '—'
+        const err = diagBtn.dataset.poolErr ?? '推流任务失败'
+        ctx.askCopilot?.(`推流任务失败，请帮我排查：
+- 任务 ID：${jid}
+- 流路径：${p}
+- 错误信息：${err}`, true)
         return
       }
       const watchBtn = target?.closest<HTMLButtonElement>('button[data-pool-watch]')

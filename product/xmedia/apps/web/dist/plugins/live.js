@@ -207,6 +207,7 @@ const plugin = {
   order: 10,
   icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>',
   mount(el, ctx) {
+    var _a;
     const { call, show } = ctx;
     let cfg = loadConfig();
     let viewers = null;
@@ -245,8 +246,8 @@ const plugin = {
         return p ? `<tr><td>${p.name}</td><td>${fmtBitrate(p.videoBitrate)}</td><td>${fmtResolution(p.width, p.height)}</td><td>${p.fps}fps</td><td>${p.gop}</td><td>${p.profile}</td></tr>` : "";
       }).join("");
       const totalKbps = presets.reduce((sum, pid) => {
-        var _a;
-        return sum + (((_a = BUILTIN_PRESETS.find((p) => p.id === pid)) == null ? void 0 : _a.videoBitrate) ?? 0);
+        var _a2;
+        return sum + (((_a2 = BUILTIN_PRESETS.find((p) => p.id === pid)) == null ? void 0 : _a2.videoBitrate) ?? 0);
       }, 0);
       return `
         <strong>${ladder.name}</strong> · 共 ${presets.length} 档 · ${ladder.desc}
@@ -453,7 +454,10 @@ const plugin = {
           <span id="live-metric" class="label"></span>
           <span id="live-codec" class="badge pause" style="display:none"></span>
         </div>
-        <div id="player-state" class="hint">点「开播」后将自动等待首帧并接通画面</div>
+        <div class="row" style="margin-top:8px;align-items:center;justify-content:space-between;gap:8px">
+          <div id="player-state" class="hint" style="margin:0;flex:1 1 240px">点「开播」后将自动等待首帧并接通画面</div>
+          <button id="live-ai-diag" class="cp-diag-btn" type="button" style="display:none" title="让 AI Copilot 自动检查流服务与推流日志">✨ 问 AI 诊断</button>
+        </div>
       </div>
 
       <details class="panel" open>
@@ -530,7 +534,19 @@ const plugin = {
         elState.textContent = text;
         elState.style.color = isError ? "var(--xm-danger)" : "";
       }
+      const diagBtn = el.querySelector("#live-ai-diag");
+      if (diagBtn) diagBtn.style.display = isError ? "" : "none";
     };
+    (_a = el.querySelector("#live-ai-diag")) == null ? void 0 : _a.addEventListener("click", () => {
+      var _a2, _b, _c, _d, _e;
+      if (!playbackError) return;
+      const curPath = ((_b = (_a2 = el.querySelector("#path")) == null ? void 0 : _a2.value) == null ? void 0 : _b.trim()) || (viewers == null ? void 0 : viewers.path) || "未指定";
+      const curInput = ((_d = (_c = el.querySelector("#input")) == null ? void 0 : _c.value) == null ? void 0 : _d.trim()) || "未指定";
+      (_e = ctx.askCopilot) == null ? void 0 : _e.call(ctx, `实时推流/播放出现异常，请帮我排查原因并给出修复方案：
+- 报错信息：${playbackError}
+- 流路径：${curPath}
+- 输入源：${curInput}`, true);
+    });
     const freshVideo = () => {
       const old = el.querySelector("#video");
       const video = document.createElement("video");
@@ -580,8 +596,8 @@ HLS   ${viewers.hls ?? ""}`;
     };
     const jobParam = () => currentJobId ? { jobId: currentJobId } : {};
     const syncLoopIntent = () => {
-      var _a;
-      loopIntent = ((_a = el.querySelector("#loop")) == null ? void 0 : _a.checked) ?? false;
+      var _a2;
+      loopIntent = ((_a2 = el.querySelector("#loop")) == null ? void 0 : _a2.checked) ?? false;
     };
     const checkEngineStale = async () => {
       try {
@@ -650,19 +666,19 @@ HLS   ${viewers.hls ?? ""}`;
       if (video.dataset.fpsMeter === "1" || !video.requestVideoFrameCallback) return;
       video.dataset.fpsMeter = "1";
       const tick = () => {
-        var _a;
+        var _a2;
         fpsFrames++;
-        (_a = video.requestVideoFrameCallback) == null ? void 0 : _a.call(video, tick);
+        (_a2 = video.requestVideoFrameCallback) == null ? void 0 : _a2.call(video, tick);
       };
       video.requestVideoFrameCallback(tick);
     };
     const updateCharts = (status) => {
-      var _a;
+      var _a2;
       if (!cfg.monitor.enabled || !status) return;
-      const path = (_a = status.viewers) == null ? void 0 : _a.path;
+      const path = (_a2 = status.viewers) == null ? void 0 : _a2.path;
       if (!path) return;
       void (async () => {
-        var _a2, _b, _c, _d, _e;
+        var _a3, _b, _c, _d, _e;
         try {
           const stats = await call("xmedia.media.stats", { path });
           const val = (id, text) => {
@@ -683,7 +699,7 @@ HLS   ${viewers.hls ?? ""}`;
           if (monLast && dt > 0.2) {
             const kbpsIn = Math.max(0, Math.round((inBytes - monLast.in) * 8 / dt / 1e3));
             const kbpsOut = Math.max(0, Math.round((outBytes - monLast.out) * 8 / dt / 1e3));
-            (_a2 = charts.vbitrate) == null ? void 0 : _a2.push(kbpsIn);
+            (_a3 = charts.vbitrate) == null ? void 0 : _a3.push(kbpsIn);
             val("chart-vbitrate-val", fmtBitrate(kbpsIn) + "/s（视频+音频）");
             (_b = charts.abitrate) == null ? void 0 : _b.push(kbpsOut);
             val("chart-abitrate-val", fmtBitrate(kbpsOut) + "/s");
@@ -787,7 +803,7 @@ HLS   ${viewers.hls ?? ""}`;
     };
     const cPresets = () => cfg.customPresets;
     async function startPublish(isAbrChild = false, abrPreset = null) {
-      var _a;
+      var _a2;
       await checkEngineStale();
       if (engineStale) {
         const error = "引擎程序已重建但宿主仍在运行旧 bridge，请重启宿主服务后再开播";
@@ -804,7 +820,7 @@ HLS   ${viewers.hls ?? ""}`;
       const basePath = $("path").value.trim() || genPath();
       const path = isAbrChild && abrPreset ? `${basePath}_${abrPreset.id}` : basePath;
       const params = buildPublishParams({ input, jobId, path });
-      if (((_a = cfg.watermark) == null ? void 0 : _a.enabled) && cfg.watermark.type === "text" && cfg.watermark.text) {
+      if (((_a2 = cfg.watermark) == null ? void 0 : _a2.enabled) && cfg.watermark.type === "text" && cfg.watermark.text) {
         note("文字水印当前引擎不可用（缺少 drawtext 滤镜），本次开播已跳过水印。", true);
       }
       if (isAbrChild && abrPreset) {
@@ -1153,6 +1169,7 @@ HLS   ${viewers.hls ?? ""}`;
           <td>
             <button class="btn" data-pool-watch="${path}" data-pool-job="${job}" title="把这一路接到上方画面">观看</button>
             ${r.running ? `<button class="btn" data-pool-stop="${job}">停播</button>` : ""}
+            ${!r.running && (r.done && !r.ok || r.error) ? `<button class="btn cp-diag-btn" data-pool-diag="${job}" data-pool-path="${path}" data-pool-err="${String(r.error ?? "任务失败").replace(/"/g, "&quot;")}">✨ 诊断</button>` : ""}
           </td>
         </tr>
         <tr><td colspan="7" class="hint" style="padding-top:0">${inputName}${inputName ? " · " : ""}${job}</td></tr>`;
@@ -1168,6 +1185,7 @@ HLS   ${viewers.hls ?? ""}`;
       }
     };
     $("pool-body").addEventListener("click", async (event) => {
+      var _a2;
       const target = event.target;
       const stopBtn = target == null ? void 0 : target.closest("button[data-pool-stop]");
       if (stopBtn) {
@@ -1180,6 +1198,17 @@ HLS   ${viewers.hls ?? ""}`;
         }
         currentMultiJobIds = currentMultiJobIds.filter((j) => j !== job);
         void refreshPool();
+        return;
+      }
+      const diagBtn = target == null ? void 0 : target.closest("button[data-pool-diag]");
+      if (diagBtn) {
+        const jid = diagBtn.dataset.poolDiag ?? "";
+        const p = diagBtn.dataset.poolPath ?? "—";
+        const err = diagBtn.dataset.poolErr ?? "推流任务失败";
+        (_a2 = ctx.askCopilot) == null ? void 0 : _a2.call(ctx, `推流任务失败，请帮我排查：
+- 任务 ID：${jid}
+- 流路径：${p}
+- 错误信息：${err}`, true);
         return;
       }
       const watchBtn = target == null ? void 0 : target.closest("button[data-pool-watch]");

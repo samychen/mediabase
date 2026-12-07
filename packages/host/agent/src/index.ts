@@ -29,9 +29,11 @@ import type {
 import { AgentStore } from './store.js'
 import { scanAllModels, scanOpenCodeFreeModels, scanWorkBuddyModels } from './scanner.js'
 import { detectLocalClis, parseCliScheme, runCliBackend, type DetectedCli } from './cli-backend.js'
+import { ApprovalGate, shouldRequireApproval } from './approval.js'
 import { parse, z, type Schema } from '@mediabase/schema'
 export * from './scanner.js'
 export * from './cli-backend.js'
+export * from './approval.js'
 import { RpcCode, RpcError, describeRpcError } from '@mediabase/rpc'
 import { wireNames } from '@mediabase/tools'
 import type {} from '@mediabase/tools'
@@ -392,15 +394,29 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
     return { cli: picked, explicit: Boolean(scheme) }
   }
 
+  async function resolveLocalMcpUrl(): Promise<string> {
+    const mcpInfo = ctx.get('mcp') as { path?: string } | undefined
+    const mcpPath = mcpInfo?.path || '/mcp'
+    try {
+      const info = await ctx.api.call('server.info', {}) as { host?: string; port?: number } | undefined
+      if (info?.port) {
+        const host = !info.host || info.host === '0.0.0.0' || info.host === '::' ? '127.0.0.1' : info.host
+        return `http://${host}:${info.port}${mcpPath}`
+      }
+    } catch { /* server not mounted */ }
+    return ''
+  }
+
   let runSeq = 0
   const activeRuns = new Map<number, AbortController>()
+  const approvals = new ApprovalGate()
 
   const agent: AgentService = {
     async run(o): Promise<AgentResult> {
       const llm = await resolveLLM()
       const cliTarget = await resolveCliTarget(llm.baseUrl, llm.model, llm.apiKey)
       if (cliTarget.explicit && !cliTarget.cli) {
-        throw RpcError.unavailable('本机未检测到已安装的 codebuddy / claude CLI；请执行 npm install -g @tencent-ai/codebuddy-code && codebuddy 登录，或切换到 OpenCode 免费模型（免密钥直连）。')
+        throw RpcError.unavailable('本机未检测到已安装的 opencode / codebuddy / claude CLI；请先安装登录，或配置其他兼容模型接口。')
       }
       if (cliTarget.cli) {
         const cli = cliTarget.cli
@@ -410,26 +426,30 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         const history = (o.history ?? [])
           .filter((t) => (t.role === 'user' || t.role === 'assistant') && typeof t.content === 'string')
           .slice(-HISTORY_TURNS)
+        const mcpUrl = await resolveLocalMcpUrl()
         const baseSystem = (typeof o.systemPrompt === 'string' && o.systemPrompt.trim() !== '')
           ? o.systemPrompt.trim()
-          : '你是 xmedia 音视频控制台的 AI 助手，请结合上下文直接、简洁地回答或协助排查问题。'
+          : (mcpUrl
+            ? '你是 xmedia 音视频控制台的 AI 助手。你已通过 MCP 服务 xmedia 挂载了本机全部音视频与流媒体工具（含 MediaMTX 状态/启停/路径/录像/会话、xmedia 推流与任务池、agent.memory 长期记忆读写）。需要查状态、排障或执行操作时请直接调用 xmedia MCP 工具，并给出简明回答。'
+            : '你是 xmedia 音视频控制台的 AI 助手，请结合上下文直接、简洁地回答或协助排查问题。')
         const memoryBlock = await store.formatMemoryBlock(30)
         const histText = history.length > 0
           ? `\n\n[最近对话]\n${history.slice(-8).map((t) => `${t.role === 'user' ? '用户' : '助手'}: ${t.content.slice(0, 600)}`).join('\n')}`
           : ''
         const fullPrompt = `${baseSystem}${memoryBlock}${histText}\n\n[当前请求]\n${o.prompt}`
         ctx.events.emit('agent.progress', { run, phase: 'start' })
-        ctx.events.emit('agent.progress', { run, phase: 'tool-start', name: `${cli.id} CLI` })
+        ctx.events.emit('agent.progress', { run, phase: 'tool-start', name: mcpUrl ? `${cli.id} CLI + xmedia MCP` : `${cli.id} CLI` })
         try {
           const res = await runCliBackend({
             cli,
             prompt: fullPrompt,
             model: llm.model === 'claude-code-cli' ? '' : llm.model,
+            ...(mcpUrl ? { mcpUrl } : {}),
             signal: ac.signal,
             onDelta: (text) => ctx.events.emit('agent.delta', { run, text }),
             onTool: (toolName) => ctx.events.emit('agent.progress', { run, phase: 'tool-start', name: `${cli.id}:${toolName}` }),
           })
-          ctx.events.emit('agent.progress', { run, phase: 'tool-done', name: `${cli.id} CLI`, ...(res.ok ? {} : { error: res.answer.slice(0, 120) }) })
+          ctx.events.emit('agent.progress', { run, phase: 'tool-done', name: mcpUrl ? `${cli.id} CLI + xmedia MCP` : `${cli.id} CLI`, ...(res.ok ? {} : { error: res.answer.slice(0, 120) }) })
           const thread: AgentTurn[] = [...history, { role: 'user', content: o.prompt }, { role: 'assistant', content: res.answer }]
           ctx.events.emit('agent.progress', { run, phase: 'done', ok: res.ok, answer: res.answer, cancelled: ac.signal.aborted })
           return { ok: res.ok, answer: res.answer, steps: res.steps, thread }
@@ -523,6 +543,38 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
               parsed = {}
             }
             const step: AgentStep = { name: call.function.name, args: parsed }
+            if (shouldRequireApproval(view, o.approveMutations)) {
+              const req = approvals.request({ run, signal: ac.signal })
+              ctx.events.emit('agent.progress', {
+                run,
+                phase: 'approval-required',
+                approvalId: req.id,
+                name: view.name,
+                description: view.description,
+                args: parsed,
+              })
+              const decision = await req.promise
+              if (!decision.approved) {
+                step.error = decision.reason === 'timeout'
+                  ? '写操作审批超时，已自动拒绝'
+                  : decision.reason === 'cancelled'
+                    ? '已取消本轮执行，写操作未执行'
+                    : '用户已拒绝执行该写操作'
+                ctx.events.emit('agent.progress', {
+                  run,
+                  phase: 'tool-done',
+                  name: view.name,
+                  error: step.error,
+                })
+                steps.push(step)
+                messages.push({
+                  role: 'tool',
+                  tool_call_id: call.id,
+                  content: JSON.stringify({ error: step.error, rejected: true }),
+                })
+                continue
+              }
+            }
             ctx.events.emit('agent.progress', { run, phase: 'tool-start', name: view.name })
             try {
               step.result = await ctx.api.call('tools.run', { name: view.name, args: parsed })
@@ -571,6 +623,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         prompt: z.string().required().description('任务描述'),
         maxSteps: z.number().description('最大步数(默认 6)'),
         systemPrompt: z.string().description('可选系统提示词(领域角色与操作规范)'),
+        approveMutations: z.boolean().description('对写操作工具(mutates:true)在执行前暂停并请求用户确认'),
         history: z.array(z.object({
           role: z.string().description('user 或 assistant'),
           content: z.string(),
@@ -580,8 +633,19 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         prompt: p.prompt,
         ...(p.maxSteps !== undefined ? { maxSteps: p.maxSteps } : {}),
         ...(p.systemPrompt !== undefined ? { systemPrompt: p.systemPrompt } : {}),
+        ...(p.approveMutations !== undefined ? { approveMutations: p.approveMutations } : {}),
         ...(p.history !== undefined && p.history.length > 0 ? { history: p.history as AgentTurn[] } : {}),
       }),
+    }),
+    ctx.api.register({
+      name: 'agent.approve',
+      description: '批准或拒绝正在等待确认的写操作工具调用',
+      mutates: true,
+      params: z.object({
+        approvalId: z.string().required().description('待审批的工具调用 ID'),
+        approved: z.boolean().required().description('true 允许执行，false 拒绝执行'),
+      }),
+      handler: (p) => ({ resolved: approvals.resolve(p.approvalId, p.approved) }),
     }),
     ctx.api.register({
       name: 'agent.cancel',
@@ -598,6 +662,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         } else {
           for (const ac of activeRuns.values()) { ac.abort(); cancelled += 1 }
         }
+        approvals.cancelRun(p.run)
         return { cancelled }
       },
     }),
@@ -785,7 +850,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
     description: 'LLM function-calling 循环 + 宿主级长期记忆与会话历史持久化',
     services: ['agent'],
     api: [
-      'agent.run', 'agent.cancel', 'agent.test', 'agent.models.scan',
+      'agent.run', 'agent.approve', 'agent.cancel', 'agent.test', 'agent.models.scan',
       'agent.memory.list', 'agent.memory.add', 'agent.memory.delete',
       'agent.threads.list', 'agent.threads.save', 'agent.threads.delete',
     ],

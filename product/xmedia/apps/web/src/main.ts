@@ -55,23 +55,37 @@ const call = <T = Record<string, unknown>>(
   else queued.push({ id, method, params })
 })
 
+let lastConsoleError = ''
+
 const show = (value: unknown): void => {
   $('out').textContent = JSON.stringify(value, null, 2)
   const detail = document.getElementById('out-detail')
   if (detail) detail.textContent = JSON.stringify(value, null, 2)
   const chip = $('console-chip')
+  const diagBtn = document.getElementById('console-ai-btn')
   if (value !== null && typeof value === 'object' && 'error' in value && value.error) {
     const errObj = value.error as { message?: string }
-    chip.textContent = '✗ ' + (errObj.message ?? JSON.stringify(errObj)).slice(0, 80)
+    const msg = errObj.message ?? JSON.stringify(errObj)
+    lastConsoleError = msg.slice(0, 400)
+    chip.textContent = '✗ ' + msg.slice(0, 80)
     chip.style.color = 'var(--xm-danger)'
+    if (diagBtn) diagBtn.style.display = ''
   } else {
+    lastConsoleError = ''
     chip.textContent = '✓ ' + JSON.stringify(value).slice(0, 80)
     chip.style.color = 'var(--xm-faint)'
+    if (diagBtn) diagBtn.style.display = 'none'
   }
 }
 
 $('console-toggle').addEventListener('click', () => {
   $('console').classList.toggle('open')
+})
+
+document.getElementById('console-ai-btn')?.addEventListener('click', (e) => {
+  e.stopPropagation()
+  if (!lastConsoleError) return
+  copilot?.ask(`请帮我排查这个调用报错并给出解决步骤：\n\`\`\`\n${lastConsoleError}\n\`\`\``, true)
 })
 
 // ---- 响应式面板 registry（对齐基座 ctx.ui：注册即可渲染，subscribe 可订阅）----

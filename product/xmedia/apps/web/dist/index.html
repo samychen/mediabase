@@ -166,7 +166,15 @@
   .console-bar:hover { background: var(--xm-panel-soft); }
   .console-bar .chev { transition: transform 150ms ease; }
   .console.open .chev { transform: rotate(180deg); }
-  .console-chip { margin-left: auto; font-family: var(--xm-mono); font-size: 11px; color: var(--xm-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+  .console-chip { margin-left: auto; font-family: var(--xm-mono); font-size: 11px; color: var(--xm-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
+  .cp-diag-btn {
+    display: inline-flex; align-items: center; gap: 4px; flex: none;
+    padding: 2px 9px; border: 1px solid #c7d7fe; border-radius: 99px;
+    background: var(--xm-accent-soft); color: var(--xm-accent-strong);
+    font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  .cp-diag-btn:hover { background: #dce8fe; border-color: var(--xm-accent); }
   #out {
     max-height: 0; overflow: auto; padding: 0 18px; transition: max-height 180ms ease, padding 180ms ease;
     border-top: 1px solid transparent;
@@ -293,8 +301,29 @@
   .cp-live-row { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--xm-muted); font-family: var(--xm-mono); }
   .cp-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--xm-faint); }
   .cp-dot.run { background: var(--xm-accent); box-shadow: 0 0 0 3px var(--xm-accent-soft); }
+  .cp-dot.wait { background: #d4a72c; box-shadow: 0 0 0 3px var(--xm-warn-soft); }
   .cp-dot.ok { background: var(--xm-ok); }
   .cp-dot.err { background: var(--xm-danger); }
+
+  .cp-approval-card {
+    margin: 8px 0; padding: 10px 11px; border-radius: 10px;
+    background: var(--xm-warn-soft); border: 1px solid #e6c66d;
+  }
+  .cp-approval-head {
+    display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--xm-warn);
+  }
+  .cp-approval-head code {
+    font-family: var(--xm-mono); font-size: 11.5px; padding: 1px 6px; border-radius: 5px;
+    background: rgba(255, 255, 255, 0.78); color: var(--xm-text);
+  }
+  .cp-approval-desc { font-size: 11.5px; color: var(--xm-text); margin: 5px 0 6px; line-height: 1.5; }
+  .cp-approval-args {
+    margin: 0 0 8px; padding: 6px 8px; border-radius: 6px; max-height: 110px; overflow: auto;
+    background: rgba(255, 255, 255, 0.85); border: 1px solid rgba(154, 103, 0, 0.16);
+    font: 11px/1.5 var(--xm-mono); color: var(--xm-text);
+  }
+  .cp-approval-actions { display: flex; gap: 6px; }
+  .cp-approval-actions .btn { padding: 4px 11px; font-size: 12px; border-radius: 7px; }
 
   .cp-step-card { border: 1px solid var(--xm-border); border-radius: 7px; padding: 4px 8px; background: var(--xm-panel-soft); font-size: 11.5px; }
   .cp-step-card summary { cursor: pointer; display: flex; align-items: center; gap: 6px; font-family: var(--xm-mono); list-style: none; }
@@ -328,8 +357,9 @@
   .cp-slash-item code { font-family: var(--xm-mono); color: var(--xm-accent-strong); font-weight: 600; min-width: 82px; }
   .cp-slash-item span { color: var(--xm-muted); font-size: 11px; margin-left: auto; }
 
-  .cp-ctx-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-  .cp-ctx-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--xm-muted); cursor: pointer; }
+  .cp-ctx-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+  .cp-ctx-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+  .cp-ctx-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--xm-muted); cursor: pointer; }
   .cp-elapsed { font: 11px var(--xm-mono); color: var(--xm-accent-strong); }
 
   .cp-input-box { border: 1px solid var(--xm-border); border-radius: 10px; background: #fff; overflow: hidden; }
@@ -432,7 +462,7 @@
   }
   .cp-mp-cfg:hover { background: #20242d; color: #eef0f4; }
 </style>
-  <script type="module" crossorigin src="./assets/main-DWdUwUoB.js"></script>
+  <script type="module" crossorigin src="./assets/main-GU-4IAiF.js"></script>
 </head>
 <body>
 
@@ -453,6 +483,7 @@
     <svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>
     <span>最近调用</span>
     <span class="console-chip" id="console-chip">—</span>
+    <button id="console-ai-btn" class="cp-diag-btn" type="button" style="display:none" title="把这条报错发给 AI Copilot 自动排查">✨ 问 AI 诊断</button>
   </div>
   <pre id="out">—</pre>
 </div>

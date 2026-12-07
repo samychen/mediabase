@@ -11,7 +11,9 @@ import {
   scanWorkBuddyModels,
 } from '../../../packages/host/agent/src/scanner.js'
 import {
+  buildClaudeMcpConfig,
   buildCliArgs,
+  buildOpenCodeMcpConfig,
   parseCliScheme,
   parseStreamJsonLine,
 } from '../../../packages/host/agent/src/cli-backend.js'
@@ -123,12 +125,17 @@ describe('agent model scanner (WorkBuddy + OpenCode free)', () => {
     expect(parseCliScheme('cli://claude')).toBe('claude')
     expect(parseCliScheme('https://opencode.ai/inference/v1')).toBeNull()
 
-    expect(buildCliArgs('codebuddy', 'hi', 'hy4-flash')).toEqual([
-      '-p', '--output-format', 'stream-json', '--permission-mode', 'acceptEdits', '--model', 'hy4-flash', 'hi',
+    const mcpUrl = 'http://example.invalid/mcp'
+    expect(buildCliArgs('codebuddy', 'hi', 'hy4-flash', mcpUrl)).toEqual([
+      '-p', '--output-format', 'stream-json', '--permission-mode', 'acceptEdits', '--mcp-config', buildClaudeMcpConfig(mcpUrl), '--model', 'hy4-flash', 'hi',
     ])
-    expect(buildCliArgs('codebuddy', 'hi', 'auto')).toEqual([
-      '-p', '--output-format', 'stream-json', '--permission-mode', 'acceptEdits', 'hi',
+    expect(buildCliArgs('claude', 'hi', 'claude-sonnet-4-5', mcpUrl)).toContain('--allowedTools')
+    expect(buildCliArgs('opencode', 'hi', 'hy4-flash-free', mcpUrl)).toEqual([
+      '--standalone', 'run', '--format', 'json', '--archived', '--auto', '--model', 'opencode/hy4-flash-free', 'hi',
     ])
+    expect(JSON.parse(buildOpenCodeMcpConfig(mcpUrl))).toMatchObject({
+      mcp: { xmedia: { type: 'remote', url: mcpUrl, enabled: true, oauth: false } },
+    })
 
     const assistantEv = parseStreamJsonLine(JSON.stringify({
       type: 'assistant',
