@@ -1,0 +1,351 @@
+// dsh-client.ts — Browser compatibility adapter for DSH `dsh.client` plugins
+// (mounts `shell.overlay` and `conversation.input.right` slots into xmedia's web shell).
+
+import ReactShim, { isValidElement, jsx, jsxDEV, jsxs, renderToContainer, type Child } from './dsh-react-shim.ts'
+import type { XMediaContext } from './types.ts'
+
+interface ClientPluginInfo {
+  id: string
+  packageName: string
+  version: string
+  description: string
+  url: string
+}
+
+interface SlotDef {
+  id?: string
+  order?: number
+  locale?: string
+  component?: unknown
+  render?: unknown
+  element?: unknown
+}
+
+interface MountedSlotEntry {
+  pluginId: string
+  slotName: string
+  container: HTMLElement
+  dispose: () => void
+}
+
+const activePluginCleanups: Array<() => void> = []
+const mountedSlots: MountedSlotEntry[] = []
+
+function getOverlayRoot(): HTMLElement {
+  let root = document.getElementById('xm-shell-overlay')
+  if (!root) {
+    root = document.createElement('div')
+    root.id = 'xm-shell-overlay'
+    document.body.appendChild(root)
+  }
+  return root
+}
+
+function getSlotTarget(slotName: string): HTMLElement | null {
+  if (slotName === 'shell.overlay') return getOverlayRoot()
+  if (slotName === 'conversation.input.right') return document.getElementById('cp-slot-input-right')
+  return null
+}
+
+function mountSlotContent(pluginId: string, slotName: string, def: unknown): () => void {
+  const target = getSlotTarget(slotName)
+  if (!target) return () => {}
+
+  const container = document.createElement('div')
+  container.className = 'xm-dsh-slot'
+  container.dataset.plugin = pluginId
+  container.dataset.slot = slotName
+  if (slotName === 'shell.overlay') {
+    container.style.pointerEvents = 'none'
+  }
+  target.appendChild(container)
+
+  let innerDispose: (() => void) | null = null
+  const spec = (def && typeof def === 'object' && !isValidElement(def) && !(def instanceof Node))
+    ? (def as SlotDef)
+    : null
+
+  const candidate = spec
+    ? (spec.component ?? spec.render ?? spec.element ?? def)
+    : def
+
+  try {
+    if (isValidElement(candidate)) {
+      innerDispose = renderToContainer(candidate as Child, container)
+    } else if (typeof candidate === 'function') {
+      // DSH slot entries are React function/class components (may invoke custom hooks like useRuntime()).
+      innerDispose = renderToContainer(ReactShim.createElement(candidate as never, {}), container)
+    } else if (candidate instanceof Node) {
+      container.appendChild(candidate)
+    } else if (typeof candidate === 'string') {
+      container.innerHTML = candidate
+    }
+  } catch (err) {
+    console.warn(`[xmedia dsh-client] 挂载插槽 ${slotName} (${pluginId}) 失败:`, err)
+  }
+
+  const dispose = () => {
+    try { innerDispose?.() } catch { /* ignore */ }
+    container.remove()
+  }
+  mountedSlots.push({ pluginId, slotName, container, dispose })
+  return dispose
+}
+
+type ModuleFactory = (req: unknown, exp?: Record<string, unknown>, mod?: { exports: Record<string, unknown> }) => unknown
+
+const registeredFactories = new Map<string, ModuleFactory>()
+const materializedModules = new Map<string, Record<string, unknown>>()
+let activeCaptureList: Array<{ id: string; factory: ModuleFactory }> | null = null
+
+function ensureModuleLoaderGlobal(): void {
+  const w = window as unknown as {
+    __ModuleLoader__?: {
+      load: (entry: { id?: string; filename?: string; factory?: ModuleFactory } | string, maybeFactory?: ModuleFactory) => void
+      get?: (id: string) => ModuleFactory | undefined
+    }
+  }
+  if (w.__ModuleLoader__) return
+  w.__ModuleLoader__ = {
+    load(entry, maybeFactory) {
+      const id = typeof entry === 'string' ? entry : String(entry?.id ?? entry?.filename ?? '')
+      const factory = typeof entry === 'string' ? maybeFactory : entry?.factory
+      if (typeof factory !== 'function') return
+      if (id) registeredFactories.set(id, factory)
+      if (activeCaptureList) activeCaptureList.push({ id, factory })
+    },
+    get(id: string) {
+      return registeredFactories.get(id)
+    },
+  }
+}
+
+function createRequireShim(pkgName: string) {
+  const reqFn = ((specifier: string): unknown => {
+    if (specifier === 'react') return ReactShim
+    if (specifier === 'react/jsx-runtime' || specifier === 'react/jsx-dev-runtime') {
+      return { Fragment: ReactShim.Fragment, jsx, jsxs, jsxDEV }
+    }
+    if (specifier === 'react-dom') {
+      return {
+        render: (el: Child, container: HTMLElement) => renderToContainer(el, container),
+        createPortal: (children: Child) => children,
+      }
+    }
+    if (specifier === 'react-dom/client') {
+      return {
+        createRoot: (container: HTMLElement) => {
+          let dispose: (() => void) | null = null
+          return {
+            render: (el: Child) => {
+              dispose?.()
+              dispose = renderToContainer(el, container)
+            },
+            unmount: () => {
+              dispose?.()
+              dispose = null
+            },
+          }
+        },
+      }
+    }
+    if (materializedModules.has(specifier)) return materializedModules.get(specifier)
+    const factory = registeredFactories.get(specifier)
+    if (factory) {
+      const mod = { exports: {} as Record<string, unknown> }
+      const ret = factory(reqFn, mod.exports, mod)
+      const resolved = (ret && typeof ret === 'object') ? (ret as Record<string, unknown>) : mod.exports
+      materializedModules.set(specifier, resolved)
+      return resolved
+    }
+    return {}
+  }) as ((specifier: string) => unknown) & { asset?: (p: string) => string }
+  reqFn.asset = (relPath: string) => `/plugins/${encodeURIComponent(pkgName)}/assets/${relPath.replace(/^\/+/, '')}`
+  return reqFn
+}
+
+async function loadAndExecuteClientBundle(info: ClientPluginInfo, shellCtx: XMediaContext, query: string): Promise<() => void> {
+  const url = `${info.url}${query}${query ? '&' : '?'}t=${Date.now()}`
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const code = await res.text()
+
+  const disposers: Array<() => void> = []
+  const slotsApi = {
+    register(slotNameOrSpec: string | Record<string, unknown>, maybeComponent?: unknown) {
+      const slotName = typeof slotNameOrSpec === 'string'
+        ? slotNameOrSpec
+        : String(slotNameOrSpec?.name ?? slotNameOrSpec?.slot ?? slotNameOrSpec?.target ?? 'shell.overlay')
+      const def = maybeComponent !== undefined ? maybeComponent : slotNameOrSpec
+      const d = mountSlotContent(info.id, slotName, def)
+      disposers.push(d)
+      console.info(`[xmedia dsh-client] 已挂载插槽 ${slotName} (${info.packageName})`)
+      return d
+    },
+    inject(slotNameOrSpec: string | Record<string, unknown>, maybeComponent?: unknown) {
+      return slotsApi.register(slotNameOrSpec, maybeComponent)
+    },
+    has(slotName: string) {
+      return slotName === 'shell.overlay' || slotName === 'conversation.input.right'
+    },
+  }
+
+  const clientCtx: Record<string, unknown> = {
+    slots: slotsApi,
+    locale: navigator.language || 'zh-CN',
+    i18n: {
+      locale: navigator.language || 'zh-CN',
+      t: (k: string, fallback?: string) => fallback ?? k,
+      define: () => {},
+    },
+    events: {
+      on: shellCtx.on,
+      once: (ev: string, fn: (p: unknown) => void) => {
+        const off = shellCtx.on(ev, (p) => { off(); fn(p) })
+        return off
+      },
+      off: () => {},
+      emit: shellCtx.emit,
+    },
+    on: shellCtx.on,
+    emit: shellCtx.emit,
+    effect(cb: () => void | (() => void)) {
+      try {
+        const cleanup = cb()
+        if (typeof cleanup === 'function') disposers.push(cleanup)
+      } catch { /* ignore */ }
+      return () => {}
+    },
+    inject(_deps: unknown, cb: (c: unknown) => unknown) {
+      if (typeof cb === 'function') {
+        try { cb(clientCtx) } catch { /* ignore */ }
+      }
+      return () => {}
+    },
+    get(name: string) {
+      if (name === 'slots') return slotsApi
+      if (name === 'connection') return { call: shellCtx.call, on: shellCtx.on }
+      if (name === 'layout' || name === '@deepseek-ai/dsh-client-ui-layout') {
+        return { slots: slotsApi, registerSlot: slotsApi.register, register: slotsApi.register, overlay: getOverlayRoot() }
+      }
+      if (name === 'conversation' || name === '@deepseek-ai/dsh-client-ui-conversation') {
+        return { slots: slotsApi, registerSlot: slotsApi.register, register: slotsApi.register }
+      }
+      return undefined
+    },
+    log: {
+      info: (...a: unknown[]) => console.info(`[dsh:${info.packageName}]`, ...a),
+      warn: (...a: unknown[]) => console.warn(`[dsh:${info.packageName}]`, ...a),
+      error: (...a: unknown[]) => console.error(`[dsh:${info.packageName}]`, ...a),
+      debug: (...a: unknown[]) => console.debug(`[dsh:${info.packageName}]`, ...a),
+      child: () => clientCtx.log,
+    },
+    config: {},
+  }
+  clientCtx.logger = clientCtx.log
+
+  ensureModuleLoaderGlobal()
+  const requireFn = createRequireShim(info.packageName)
+  const captured: Array<{ id: string; factory: ModuleFactory }> = []
+
+  // 1. Classic / CJS / DSH __ModuleLoader__.load({ id, factory }) evaluation
+  let modObj: Record<string, unknown> | null = null
+  const isPureEsm = /^\s*(?:import|export)\s/m.test(code) && !/\bmodule\.exports\b|\bexports\.|__ModuleLoader__/.test(code)
+  if (!isPureEsm) {
+    activeCaptureList = captured
+    try {
+      const module = { exports: {} as Record<string, unknown> }
+      const fn = new Function('require', 'module', 'exports', 'React', code) as (
+        req: (s: string) => unknown,
+        mod: { exports: Record<string, unknown> },
+        exp: Record<string, unknown>,
+        react: typeof ReactShim,
+      ) => unknown
+      const ret = fn(requireFn, module, module.exports, ReactShim)
+      if (captured.length > 0) {
+        const mainEntry = captured.find((c) => c.id === info.packageName) ?? captured[captured.length - 1]!
+        const fMod = { exports: {} as Record<string, unknown> }
+        const fRet = mainEntry.factory(requireFn, fMod.exports, fMod)
+        if (typeof fRet === 'function') modObj = { apply: fRet }
+        else if (fRet && typeof fRet === 'object') modObj = fRet as Record<string, unknown>
+        else if (typeof fMod.exports === 'function') modObj = { apply: fMod.exports }
+        else if (fMod.exports && typeof fMod.exports === 'object') modObj = fMod.exports
+      } else if (typeof module.exports === 'function') {
+        modObj = { apply: module.exports }
+      } else if (module.exports && typeof module.exports === 'object' && Object.keys(module.exports).length > 0) {
+        modObj = module.exports
+      } else if (typeof ret === 'function') {
+        modObj = { apply: ret }
+      } else if (ret && typeof ret === 'object') {
+        modObj = ret as Record<string, unknown>
+      }
+    } catch (cjsErr) {
+      console.warn(`[xmedia dsh-client] 脚本执行 ${info.packageName} 失败，尝试 ESM:`, cjsErr)
+    } finally {
+      activeCaptureList = null
+    }
+  }
+
+  // 2. Fallback to ESM Blob import
+  if (!modObj) {
+    const blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
+    try {
+      modObj = (await import(/* @vite-ignore */ blobUrl)) as Record<string, unknown>
+    } finally {
+      URL.revokeObjectURL(blobUrl)
+    }
+  }
+
+  const def = (modObj?.default && typeof modObj.default === 'object') ? (modObj.default as Record<string, unknown>) : null
+  const applyFn = typeof modObj?.apply === 'function'
+    ? (modObj.apply as (ctx: unknown, cfg?: unknown) => unknown)
+    : (typeof modObj?.default === 'function'
+        ? (modObj.default as (ctx: unknown, cfg?: unknown) => unknown)
+        : (typeof def?.apply === 'function' ? (def.apply as (ctx: unknown, cfg?: unknown) => unknown) : null))
+
+  if (applyFn) {
+    const ret = await applyFn(clientCtx, {})
+    if (typeof ret === 'function') disposers.push(ret as () => void)
+  }
+
+  return () => {
+    while (disposers.length > 0) {
+      const d = disposers.pop()
+      try { d?.() } catch { /* ignore */ }
+    }
+  }
+}
+
+export async function reloadDshClients(shellCtx: XMediaContext): Promise<void> {
+  while (activePluginCleanups.length > 0) {
+    const d = activePluginCleanups.pop()
+    try { d?.() } catch { /* ignore */ }
+  }
+  while (mountedSlots.length > 0) {
+    const s = mountedSlots.pop()
+    try { s?.dispose() } catch { /* ignore */ }
+  }
+
+  const token = new URLSearchParams(location.search).get('token')
+  const query = token ? `?token=${encodeURIComponent(token)}` : ''
+  const res = await shellCtx.call<{ clients?: ClientPluginInfo[] }>('plugins.market.clients').catch(() => null)
+  const clients = Array.isArray(res?.clients) ? res.clients : []
+  if (clients.length === 0) return
+
+  getOverlayRoot()
+  await Promise.allSettled(clients.map(async (info) => {
+    try {
+      const cleanup = await loadAndExecuteClientBundle(info, shellCtx, query)
+      activePluginCleanups.push(cleanup)
+    } catch (e) {
+      console.warn(`[xmedia dsh-client] 加载 ${info.packageName} 前端失败:`, e)
+    }
+  }))
+}
+
+export function mountDshClients(shellCtx: XMediaContext): () => Promise<void> {
+  const reload = () => reloadDshClients(shellCtx)
+  ;(window as unknown as { xmediaReloadDshClients?: () => Promise<void> }).xmediaReloadDshClients = reload
+  void reload()
+  return reload
+}

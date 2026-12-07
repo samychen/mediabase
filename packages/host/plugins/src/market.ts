@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { resolvePluginEntry } from './dsh-adapter.js'
+import { resolvePluginClientEntry, resolvePluginEntry } from './dsh-adapter.js'
 
 export type PluginCompatibility = 'xmedia-native' | 'dsh-tool' | 'dsh-only'
 
@@ -24,6 +24,8 @@ export interface MarketPluginItem {
   license?: string
   author?: string
   stars?: number
+  category?: string
+  updatedAt?: string
   tags?: string[]
   homepage?: string
   repository?: string
@@ -34,6 +36,25 @@ export interface MarketPluginItem {
   enabled?: boolean
 }
 
+export interface MarketPluginDetail {
+  id: string
+  name: string
+  version: string
+  description: string
+  license?: string
+  author?: string
+  homepage?: string
+  repository?: string
+  keywords?: string[]
+  dependencies?: string[]
+  engines?: Record<string, string>
+  unpackedSize?: number
+  modifiedAt?: string
+  readme?: string
+  hasDshBundle?: boolean
+  hasDshClient?: boolean
+}
+
 export interface InstalledPluginRecord {
   id: string
   packageName: string
@@ -42,6 +63,7 @@ export interface InstalledPluginRecord {
   description: string
   installDir: string
   entryModule?: string
+  clientModule?: string
   compatibility: PluginCompatibility
   hasDshBundle: boolean
   hasDshClient: boolean
@@ -101,7 +123,7 @@ export function classifyCompatibility(meta: {
   if (meta.hasCordisEntry || /\b(xmedia-plugin|mediabase-plugin|@xmedia\/|@mediabase\/)\b/.test(hay)) {
     return 'xmedia-native'
   }
-  if (meta.hasDshBundle && !meta.hasDshClient) return 'dsh-tool'
+  if (meta.hasDshBundle) return 'dsh-tool'
   if (meta.hasDshClient && !meta.hasDshBundle) return 'dsh-only'
   if (/\b(theme|skin|desktop|sidebar|canvas|overlay|ui)\b/.test(hay) && !/\b(mcp|tool|search|memory|skill)\b/.test(hay)) {
     return 'dsh-only'
@@ -114,6 +136,15 @@ export function classifyCompatibility(meta: {
 
 function asStr(v: unknown): string {
   return typeof v === 'string' ? v.trim() : ''
+}
+
+function pickLocalizedText(v: unknown): string {
+  if (typeof v === 'string') return v.trim()
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    const rec = v as Record<string, unknown>
+    return asStr(rec['zh-CN'] ?? rec.zh ?? rec.zh_CN ?? rec.en ?? rec['en-US']) || ''
+  }
+  return ''
 }
 
 function asNum(v: unknown): number | undefined {
@@ -149,14 +180,19 @@ export function parseDshCatalog(raw: unknown, source: MarketSource): MarketPlugi
     const pkg = asStr(rec.package ?? rec.npm ?? rec.pkg ?? rec.id ?? rec.name)
     if (!pkg) continue
     const displayName = asStr(rec.title ?? rec.displayName ?? rec.name) || pkg
-    const description = asStr(rec.description_zh ?? rec.descriptionZh ?? rec.description ?? rec.summary)
+    const description = pickLocalizedText(rec.description_zh ?? rec.descriptionZh ?? rec.desc_zh ?? rec.summary_zh)
+      || pickLocalizedText(rec.description ?? rec.desc ?? rec.summary ?? rec.tagline ?? rec.intro ?? rec.bio)
     const tags = asStrArr(rec.tags ?? rec.keywords ?? rec.categories)
+    const category = asStr(rec.category) || tags[0] || ''
     const author = typeof rec.author === 'string'
       ? rec.author
-      : (rec.author && typeof rec.author === 'object' ? asStr((rec.author as Record<string, unknown>).name) : '')
-    const stars = asNum(rec.stars ?? rec.stargazers_count)
+      : (rec.author && typeof rec.author === 'object'
+        ? asStr((rec.author as Record<string, unknown>).name)
+        : asStr(rec.owner ?? rec.publisher))
+    const stars = asNum(rec.stars ?? rec.stargazers_count ?? rec.stargazers ?? rec.githubStars)
     const version = asStr(rec.version)
-    const license = asStr(rec.license)
+    const license = asStr(rec.license ?? rec.spdx)
+    const updatedAt = asStr(rec.updatedAt ?? rec.pushedAt ?? rec.lastPush ?? rec.updated_at)
     const repository = normalizeRepoUrl(rec.repository ?? rec.repo ?? rec.github)
     const homepage = asStr(rec.homepage ?? rec.url) || repository
     out.push({
@@ -167,6 +203,8 @@ export function parseDshCatalog(raw: unknown, source: MarketSource): MarketPlugi
       ...(license ? { license } : {}),
       ...(author ? { author } : {}),
       ...(stars !== undefined ? { stars } : {}),
+      ...(category ? { category } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
       ...(tags.length > 0 ? { tags: tags.slice(0, 8) } : {}),
       ...(homepage ? { homepage } : {}),
       ...(repository ? { repository } : {}),
@@ -191,6 +229,7 @@ export function parseNpmSearch(raw: unknown, source: MarketSource): MarketPlugin
     const description = asStr(pkg.description)
     const version = asStr(pkg.version)
     const license = asStr(pkg.license)
+    const updatedAt = asStr(pkg.date)
     const tags = asStrArr(pkg.keywords)
     const links = (pkg.links ?? {}) as Record<string, unknown>
     const repository = normalizeRepoUrl(links.repository)
@@ -204,6 +243,7 @@ export function parseNpmSearch(raw: unknown, source: MarketSource): MarketPlugin
       ...(version ? { version } : {}),
       ...(license ? { license } : {}),
       ...(author ? { author } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
       ...(tags.length > 0 ? { tags: tags.slice(0, 8) } : {}),
       ...(homepage ? { homepage } : {}),
       ...(repository ? { repository } : {}),
@@ -276,7 +316,8 @@ export function inspectInstalledPackage(
   const keywords = asStrArr(pkgJson.keywords)
   const dshField = (pkgJson.dsh ?? {}) as Record<string, unknown>
   const hasDshBundle = Boolean(dshField.bundle)
-  const hasDshClient = Boolean(dshField.client)
+  const clientModule = resolvePluginClientEntry(pkgDir)
+  const hasDshClient = Boolean(dshField.client) || Boolean(clientModule)
   const mediabaseField = (pkgJson.mediabase ?? pkgJson.xmedia ?? {}) as Record<string, unknown>
 
   // Resolve potential Cordis / DSH entry module (supports exports, dsh.entry, module, main)
@@ -308,6 +349,7 @@ export function inspectInstalledPackage(
     ...(license ? { license } : {}),
     description,
     ...(entryModule ? { entryModule } : {}),
+    ...(clientModule ? { clientModule } : {}),
     compatibility,
     hasDshBundle,
     hasDshClient,
@@ -341,6 +383,7 @@ export class PluginMarketStore {
   readonly installedFile: string
   readonly sourcesFile: string
   private catalogCache = new Map<string, { items: MarketPluginItem[]; fetchedAt: number }>()
+  private npmMetaCache = new Map<string, { detail: MarketPluginDetail; fetchedAt: number }>()
 
   constructor(homeDir: string) {
     this.homeDir = homeDir
@@ -405,8 +448,105 @@ export class PluginMarketStore {
     writeFileSync(this.installedFile, JSON.stringify(records, null, 2), 'utf8')
   }
 
-  async search(opts: { query?: string; compat?: string; refresh?: boolean } = {}): Promise<{
+  async fetchPackageDetail(packageName: string): Promise<MarketPluginDetail | null> {
+    const check = validatePackageSpec(packageName)
+    if (!check.ok) return null
+    const cached = this.npmMetaCache.get(check.packageName)
+    if (cached && Date.now() - cached.fetchedAt < 10 * 60_000) return cached.detail
+    try {
+      const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(check.packageName)}`, {
+        headers: { accept: 'application/vnd.npm.install-v1+json, application/json' },
+        signal: AbortSignal.timeout(8_000),
+      })
+      if (!res.ok) return null
+      const raw = (await res.json()) as Record<string, unknown>
+      const distTags = (raw['dist-tags'] ?? {}) as Record<string, unknown>
+      const latestTag = asStr(distTags.latest)
+      const versions = (raw.versions ?? {}) as Record<string, Record<string, unknown>>
+      const latestPkg = (latestTag && versions[latestTag]) ? versions[latestTag]! : {} as Record<string, unknown>
+      const dshField = (latestPkg.dsh ?? {}) as Record<string, unknown>
+      const dist = (latestPkg.dist ?? {}) as Record<string, unknown>
+      const timeMap = (raw.time ?? {}) as Record<string, unknown>
+      const authorRaw = latestPkg.author ?? raw.author
+      const author = typeof authorRaw === 'string'
+        ? authorRaw
+        : (authorRaw && typeof authorRaw === 'object' ? asStr((authorRaw as Record<string, unknown>).name) : '')
+      const licenseRaw = latestPkg.license ?? raw.license
+      const license = typeof licenseRaw === 'string'
+        ? licenseRaw.trim()
+        : (licenseRaw && typeof licenseRaw === 'object' ? asStr((licenseRaw as Record<string, unknown>).type) : '')
+      const deps = latestPkg.dependencies && typeof latestPkg.dependencies === 'object'
+        ? Object.keys(latestPkg.dependencies as Record<string, unknown>).slice(0, 20)
+        : []
+      const engines = latestPkg.engines && typeof latestPkg.engines === 'object'
+        ? Object.fromEntries(Object.entries(latestPkg.engines as Record<string, unknown>).filter(([, v]) => typeof v === 'string')) as Record<string, string>
+        : undefined
+      const readme = typeof raw.readme === 'string' ? raw.readme.slice(0, 6000) : ''
+      const unpackedSize = asNum(dist.unpackedSize)
+      const detail: MarketPluginDetail = {
+        id: check.packageName,
+        name: asStr(raw.name) || check.packageName,
+        version: latestTag || asStr(latestPkg.version) || '0.0.0',
+        description: asStr(latestPkg.description) || asStr(raw.description),
+        ...(license ? { license } : {}),
+        ...(author ? { author } : {}),
+        ...(asStr(latestPkg.homepage ?? raw.homepage) ? { homepage: asStr(latestPkg.homepage ?? raw.homepage) } : {}),
+        ...(normalizeRepoUrl(latestPkg.repository ?? raw.repository) ? { repository: normalizeRepoUrl(latestPkg.repository ?? raw.repository) } : {}),
+        ...(asStrArr(latestPkg.keywords ?? raw.keywords).length > 0 ? { keywords: asStrArr(latestPkg.keywords ?? raw.keywords).slice(0, 12) } : {}),
+        ...(deps.length > 0 ? { dependencies: deps } : {}),
+        ...(engines && Object.keys(engines).length > 0 ? { engines } : {}),
+        ...(unpackedSize !== undefined ? { unpackedSize } : {}),
+        ...(asStr(timeMap.modified) ? { modifiedAt: asStr(timeMap.modified) } : {}),
+        ...(readme ? { readme } : {}),
+        hasDshBundle: Boolean(dshField.bundle),
+        hasDshClient: Boolean(dshField.client),
+      }
+      this.npmMetaCache.set(check.packageName, { detail, fetchedAt: Date.now() })
+      return detail
+    } catch {
+      return null
+    }
+  }
+
+  private async enrichMissingDetails(items: MarketPluginItem[]): Promise<MarketPluginItem[]> {
+    const targets = items.filter((it) => !it.description || !it.version || !it.license).slice(0, 18)
+    if (targets.length === 0) return items
+    const resolved = new Map<string, MarketPluginDetail>()
+    await Promise.all(targets.map(async (it) => {
+      if (!validatePackageSpec(it.id).ok) return
+      const d = await this.fetchPackageDetail(it.id)
+      if (d) resolved.set(it.id.toLowerCase(), d)
+    }))
+    return items.map((it) => {
+      const d = resolved.get(it.id.toLowerCase())
+      if (!d) return it
+      const nextDesc = it.description || d.description
+      const nextTags = (it.tags && it.tags.length > 0) ? it.tags : (d.keywords ?? [])
+      return {
+        ...it,
+        description: nextDesc,
+        ...(it.version || d.version ? { version: it.version || d.version } : {}),
+        ...(it.license || d.license ? { license: it.license || d.license } : {}),
+        ...(it.author || d.author ? { author: it.author || d.author } : {}),
+        ...(it.updatedAt || d.modifiedAt ? { updatedAt: it.updatedAt || d.modifiedAt } : {}),
+        ...(it.homepage || d.homepage ? { homepage: it.homepage || d.homepage } : {}),
+        ...(it.repository || d.repository ? { repository: it.repository || d.repository } : {}),
+        ...(nextTags.length > 0 ? { tags: nextTags.slice(0, 8) } : {}),
+        compatibility: classifyCompatibility({
+          name: it.id,
+          keywords: nextTags,
+          description: nextDesc,
+          ...(d.hasDshBundle !== undefined ? { hasDshBundle: d.hasDshBundle } : {}),
+          ...(d.hasDshClient !== undefined ? { hasDshClient: d.hasDshClient } : {}),
+        }),
+      }
+    })
+  }
+
+  async search(opts: { query?: string; compat?: string; category?: string; sort?: string; limit?: number; refresh?: boolean } = {}): Promise<{
     items: MarketPluginItem[]
+    total: number
+    categories: string[]
     sources: Array<{ id: string; name: string; ok: boolean; count: number; error?: string }>
   }> {
     const q = (opts.query ?? '').trim().toLowerCase()
@@ -420,7 +560,7 @@ export class PluginMarketStore {
         let items: MarketPluginItem[] = []
         if (src.kind === 'npm-search') {
           const text = q ? `${q} dsh` : 'dsh-plugin'
-          const u = `${src.url}?text=${encodeURIComponent(text)}&size=30`
+          const u = `${src.url}?text=${encodeURIComponent(text)}&size=40`
           const res = await fetch(u, { signal: AbortSignal.timeout(12_000) })
           if (!res.ok) throw new Error(`HTTP ${res.status}`)
           items = parseNpmSearch(await res.json(), src)
@@ -438,7 +578,8 @@ export class PluginMarketStore {
         sourceStatus.push({ id: src.id, name: src.name, ok: true, count: items.length })
         for (const it of items) {
           const key = it.id.toLowerCase()
-          if (!merged.has(key)) merged.set(key, it)
+          const prev = merged.get(key)
+          if (!prev || (!prev.description && it.description)) merged.set(key, it)
         }
       } catch (e) {
         sourceStatus.push({
@@ -456,25 +597,40 @@ export class PluginMarketStore {
       return inst ? { ...item, installed: true, enabled: inst.enabled } : item
     })
 
+    const categories = [...new Set(list.map((it) => it.category).filter((c): c is string => Boolean(c)))].sort()
+
     if (q) {
       list = list.filter((it) =>
         it.id.toLowerCase().includes(q)
         || it.name.toLowerCase().includes(q)
         || it.description.toLowerCase().includes(q)
+        || (it.category ?? '').toLowerCase().includes(q)
         || (it.tags ?? []).some((t) => t.toLowerCase().includes(q)),
       )
     }
     if (opts.compat && opts.compat !== 'all') {
       list = list.filter((it) => it.compatibility === opts.compat)
     }
+    if (opts.category && opts.category !== 'all') {
+      list = list.filter((it) => it.category === opts.category)
+    }
 
+    const sortMode = opts.sort || 'compat'
     list.sort((a, b) => {
+      if (sortMode === 'stars') return (b.stars ?? -1) - (a.stars ?? -1)
+      if (sortMode === 'name') return a.id.localeCompare(b.id)
       const rank = (c: PluginCompatibility): number => (c === 'xmedia-native' ? 0 : c === 'dsh-tool' ? 1 : 2)
       if (rank(a.compatibility) !== rank(b.compatibility)) return rank(a.compatibility) - rank(b.compatibility)
+      const richA = (a.description ? 2 : 0) + (a.stars ? 1 : 0)
+      const richB = (b.description ? 2 : 0) + (b.stars ? 1 : 0)
+      if (richA !== richB) return richB - richA
       return (b.stars ?? 0) - (a.stars ?? 0)
     })
 
-    return { items: list.slice(0, 80), sources: sourceStatus }
+    const total = list.length
+    const limit = Math.max(12, Math.min(120, opts.limit ?? 24))
+    const sliced = await this.enrichMissingDetails(list.slice(0, limit))
+    return { items: sliced, total, categories, sources: sourceStatus }
   }
 
   async install(packageSpec: string, source?: string): Promise<InstalledPluginRecord> {
@@ -495,7 +651,7 @@ export class PluginMarketStore {
       ...meta,
       installDir,
       installedAt: Date.now(),
-      enabled: meta.compatibility === 'xmedia-native' || meta.compatibility === 'dsh-tool',
+      enabled: meta.compatibility === 'xmedia-native' || meta.compatibility === 'dsh-tool' || meta.hasDshClient || meta.hasDshBundle,
       ...(source ? { source } : {}),
     }
     const all = this.listInstalled().filter((r) => r.id !== slug)

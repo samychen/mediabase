@@ -11,7 +11,7 @@
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import { dirname, join, sep } from 'node:path'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { planConfinement, type Confinement, type ConfineRequest } from '@mediabase/confine'
 import type {
@@ -23,10 +23,10 @@ import type {
 } from '@mediabase/protocol'
 import { SandboxedPlugin, type SandboxOptions } from './sandbox-host.ts'
 import { PluginMarketStore, type InstalledPluginRecord } from './market.js'
-import { DshToolAdapter } from './dsh-adapter.js'
+import { DshToolAdapter, resolvePluginClientEntry } from './dsh-adapter.js'
 import { parse, z, type Schema } from '@mediabase/schema'
 import { RpcCode, RpcError } from '@mediabase/rpc'
-import type {} from '@mediabase/api'
+import type { ApiHttpResponse } from '@mediabase/api'
 export * from './market.js'
 export * from './dsh-adapter.js'
 
@@ -450,12 +450,17 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
   const appHome = (ctx.get('appPaths') as { home?: string } | undefined)?.home ?? join(homedir(), '.mediabase')
   const market = new PluginMarketStore(appHome)
   const toolRegistry = ctx.get('tools') as RegistryService | undefined
-  const dshAdapter = toolRegistry ? new DshToolAdapter(toolRegistry, log) : null
+  const dshAdapter = toolRegistry ? new DshToolAdapter(toolRegistry, log, ctx.api) : null
   const loaded = new Map<string, LoadedPlugin>()
   const state = new Map<string, 'loaded' | 'unloaded' | 'error'>()
 
   function pkgDirOf(rec: InstalledPluginRecord): string {
     return join(rec.installDir, 'node_modules', ...rec.packageName.split('/'))
+  }
+
+  function clientModuleOf(rec: InstalledPluginRecord): string | undefined {
+    if (rec.clientModule && existsSync(rec.clientModule)) return rec.clientModule
+    return resolvePluginClientEntry(pkgDirOf(rec))
   }
 
   function registerMarketEntry(rec: InstalledPluginRecord): boolean {
@@ -478,15 +483,15 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
     return handle.tools
   }
 
-  // Register previously installed native & DSH tool plugins on boot
+  // Register previously installed native & DSH tool/webServer plugins on boot
   for (const rec of market.listInstalled()) {
     if (registerMarketEntry(rec) && rec.enabled) {
       void Promise.resolve().then(() => load(entryOf(rec.id))).catch((e) => {
         log.warn(`自启动已安装插件失败: ${rec.id}`, { error: e instanceof Error ? e.message : String(e) })
       })
-    } else if (rec.enabled && rec.compatibility === 'dsh-tool') {
+    } else if (rec.enabled && (rec.compatibility === 'dsh-tool' || rec.hasDshBundle)) {
       void Promise.resolve().then(() => mountDshIfApplicable(rec)).catch((e) => {
-        log.warn(`自启动 DSH 工具插件失败: ${rec.id}`, { error: e instanceof Error ? e.message : String(e) })
+        log.warn(`自启动 DSH 插件失败: ${rec.id}`, { error: e instanceof Error ? e.message : String(e) })
       })
     }
   }
@@ -857,17 +862,34 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
     }),
     ctx.api.register({
       name: 'plugins.market.search',
-      description: '搜索 DSH 社区插件目录、npm 及自定义插件市场索引',
+      description: '搜索社区插件目录、npm 及自定义插件市场索引（支持分类、排序、分页并自动补全包元数据）',
       params: z.object({
         query: z.string().description('搜索关键词'),
         compat: z.string().description('兼容级别过滤：all / xmedia-native / dsh-tool / dsh-only'),
+        category: z.string().description('分类过滤'),
+        sort: z.string().description('排序方式：compat / stars / name'),
+        limit: z.number().description('返回条数（默认 24）'),
         refresh: z.boolean().description('是否强制刷新索引缓存'),
       }),
       handler: (p) => market.search({
         ...(p.query !== undefined ? { query: p.query } : {}),
         ...(p.compat !== undefined ? { compat: p.compat } : {}),
+        ...(p.category !== undefined ? { category: p.category } : {}),
+        ...(p.sort !== undefined ? { sort: p.sort } : {}),
+        ...(p.limit !== undefined ? { limit: p.limit } : {}),
         ...(p.refresh !== undefined ? { refresh: p.refresh } : {}),
       }),
+    }),
+    ctx.api.register({
+      name: 'plugins.market.detail',
+      description: '拉取单个插件包的完整 npm 元数据（含 README、依赖、引擎范围与体积）',
+      params: z.object({
+        packageName: z.string().required().description('npm 包名'),
+      }),
+      handler: async (p) => {
+        const detail = await market.fetchPackageDetail(p.packageName)
+        if (!detail) throw RpcError.notFound(`未在 npm 找到包详情: ${p.packageName}`)
+        return { detail } }
     }),
     ctx.api.register({
       name: 'plugins.market.sources',
@@ -897,6 +919,44 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
         return { sources: market.listSources() }
       },
     }),
+    ctx.api.httpRoute({
+      prefix: '/api/plugins.client',
+      description: '提供已启用插件的 dsh.client 前端脚本',
+      handler: (req): ApiHttpResponse => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          return { status: 405, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'method not allowed' }) }
+        }
+        const id = decodeURIComponent(req.path.slice('/api/plugins.client/'.length)).replace(/\/+$/, '')
+        const rec = market.listInstalled().find((r) => r.id === id && r.enabled)
+        const clientPath = rec ? clientModuleOf(rec) : undefined
+        if (!clientPath || !existsSync(clientPath)) {
+          return { status: 404, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'client bundle not found' }) }
+        }
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' },
+          body: readFileSync(clientPath),
+        }
+      },
+    }),
+    ctx.api.register({
+      name: 'plugins.market.clients',
+      description: '列出当前已启用且包含 dsh.client 前端入口的插件',
+      params: z.object({}),
+      handler: () => ({
+        clients: market.listInstalled()
+          .filter((rec) => rec.enabled)
+          .map((rec) => ({ rec, clientPath: clientModuleOf(rec) }))
+          .filter((x): x is { rec: InstalledPluginRecord; clientPath: string } => Boolean(x.clientPath))
+          .map(({ rec }) => ({
+            id: rec.id,
+            packageName: rec.packageName,
+            version: rec.version,
+            description: rec.description,
+            url: `/api/plugins.client/${encodeURIComponent(rec.id)}`,
+          })),
+      }),
+    }),
     ctx.api.register({
       name: 'plugins.market.installed',
       description: '列出通过插件市场下载安装的插件及其权限扫描、桥接工具与运行状态',
@@ -905,16 +965,18 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
         pluginsDir: market.pluginsDir,
         items: market.listInstalled().map((rec) => {
           const adaptedTools = dshAdapter?.toolsOf(rec.id) ?? []
+          const adaptedRoutes = dshAdapter?.routesOf(rec.id) ?? []
+          const hasClientBundle = Boolean(clientModuleOf(rec))
           const runtimeState = config.catalog.some((e) => e.id === rec.id)
             ? reportedState(rec.id)
-            : (dshAdapter?.isMounted(rec.id) ? 'adapted' : 'not-loaded')
-          return { ...rec, adaptedTools, runtimeState }
+            : (dshAdapter?.isMounted(rec.id) || (rec.enabled && hasClientBundle) ? 'adapted' : 'not-loaded')
+          return { ...rec, hasDshClient: rec.hasDshClient || hasClientBundle, adaptedTools, adaptedRoutes, runtimeState }
         }),
       }),
     }),
     ctx.api.register({
       name: 'plugins.market.install',
-      description: '按 npm 包名安全下载安装插件（禁用安装脚本，自动扫描权限与兼容性；原生插件与 DSH 工具插件即时热加载）',
+      description: '按 npm 包名安全下载安装插件（禁用安装脚本，自动扫描权限与兼容性；原生插件与 DSH 工具/浮层插件即时热加载）',
       mutates: true,
       params: z.object({
         packageName: z.string().required().description('npm 包名，如 dshmarket 或 @scope/pkg'),
@@ -937,10 +999,10 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
           } catch (e) {
             loadError = e instanceof Error ? e.message : String(e)
           }
-        } else if (rec.enabled && rec.compatibility === 'dsh-tool') {
+        } else if (rec.enabled && (rec.compatibility === 'dsh-tool' || rec.hasDshBundle)) {
           try {
             adaptedTools = await mountDshIfApplicable(rec)
-            hotLoaded = adaptedTools.length > 0
+            hotLoaded = adaptedTools.length > 0 || (dshAdapter?.routesOf(rec.id).length ?? 0) > 0
           } catch (e) {
             loadError = e instanceof Error ? e.message : String(e)
           }
@@ -965,7 +1027,7 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
     }),
     ctx.api.register({
       name: 'plugins.market.toggle',
-      description: '启用或停用已安装的插件（原生插件与 DSH 工具插件即时热加载/卸载）',
+      description: '启用或停用已安装的插件（原生插件与 DSH 工具/浮层插件即时热加载/卸载）',
       mutates: true,
       params: z.object({
         id: z.string().required().description('插件 id'),
@@ -1001,7 +1063,7 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
     services: ['plugins'],
     api: [
       'plugins.list', 'plugins.load', 'plugins.unload', 'plugins.reload', 'plugins.probe', 'plugins.call', 'plugins.sandboxStatus',
-      'plugins.market.search', 'plugins.market.sources', 'plugins.market.installed', 'plugins.market.install', 'plugins.market.uninstall', 'plugins.market.toggle',
+      'plugins.market.search', 'plugins.market.detail', 'plugins.market.sources', 'plugins.market.clients', 'plugins.market.installed', 'plugins.market.install', 'plugins.market.uninstall', 'plugins.market.toggle',
     ],
   })
 

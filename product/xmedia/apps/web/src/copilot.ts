@@ -548,6 +548,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
               <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
             </button>
             <div class="row" style="gap:6px">
+              <span id="cp-slot-input-right" class="row" style="gap:4px"></span>
               <button id="cp-stop" class="btn cp-stop-btn" style="display:none">■ 停止</button>
               <button id="cp-send" class="btn primary cp-send-btn">发送</button>
             </div>

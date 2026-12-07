@@ -30,8 +30,20 @@
     --xm-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
       "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     --xm-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --dsw-alias-surface: var(--xm-panel);
+    --dsw-alias-surface-soft: var(--xm-panel-soft);
+    --dsw-alias-border: var(--xm-border);
+    --dsw-alias-text: var(--xm-text);
+    --dsw-alias-muted: var(--xm-muted);
+    --dsw-alias-accent: var(--xm-accent);
+    --dsw-alias-accent-soft: var(--xm-accent-soft);
     color-scheme: light;
   }
+
+  #xm-shell-overlay {
+    position: fixed; inset: 0; pointer-events: none; z-index: 35; overflow: hidden;
+  }
+  #xm-shell-overlay > * { pointer-events: auto; }
 
   * { box-sizing: border-box; }
   body {
@@ -462,7 +474,7 @@
   }
   .cp-mp-cfg:hover { background: #20242d; color: #eef0f4; }
 </style>
-  <script type="module" crossorigin src="./assets/main-DzDA3Czj.js"></script>
+  <script type="module" crossorigin src="./assets/main-DSPYXe3f.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/agent-md-C3TdGbiK.js">
 </head>
 <body>

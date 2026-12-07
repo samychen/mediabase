@@ -160,4 +160,77 @@ describe('DshToolAdapter', () => {
       rmSync(home, { recursive: true, force: true })
     }
   })
+
+  it('detects dsh.client bundle and bridges webServer HTTP routes cleanly', async () => {
+    const { DshToolAdapter, resolvePluginClientEntry } = await import('../../../packages/host/plugins/src/dsh-adapter.ts')
+    const home = mkdtempSync(join(import.meta.dirname, '.tmp-dsh-client-'))
+    const registeredRoutes = new Map<string, { prefix: string; exact?: boolean; handler: (req: any) => any }>()
+    const fakeApi = {
+      httpRoute(r: { prefix: string; exact?: boolean; handler: (req: any) => any }) {
+        registeredRoutes.set(r.prefix, r)
+        return () => { registeredRoutes.delete(r.prefix) }
+      },
+    }
+    const fakeRegistry = {
+      register: () => () => {},
+      list: () => [],
+      run: async () => undefined,
+      has: () => false,
+    }
+    const noopLog = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} }
+    const adapter = new DshToolAdapter(fakeRegistry, noopLog, fakeApi as never)
+
+    try {
+      const pkgDir = join(home, 'dsh-pet-demo')
+      mkdirSync(pkgDir, { recursive: true })
+      writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
+        name: 'dsh-pet-demo',
+        version: '1.0.0',
+        type: 'module',
+        main: 'bundle.mjs',
+        exports: {
+          '.': './bundle.mjs',
+          './client': './client.js',
+        },
+        dsh: {
+          bundle: './bundle.mjs',
+          client: { inject: ['@deepseek-ai/dsh-client-ui-layout'] },
+        },
+      }))
+      writeFileSync(join(pkgDir, 'client.js'), 'module.exports = function apply() {}')
+      writeFileSync(join(pkgDir, 'bundle.mjs'), `
+        export function apply(ctx) {
+          ctx.inject(['webServer'], (webCtx) => {
+            webCtx.webServer.register({
+              path: '/dsh-pet/ping',
+              kind: 'exact',
+              resource: () => new Response(JSON.stringify({ ok: true, mood: 'happy' }), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              }),
+            });
+          });
+        }
+      `)
+
+      const clientPath = resolvePluginClientEntry(pkgDir)
+      expect(clientPath).toBe(join(pkgDir, 'client.js'))
+      const meta = inspectInstalledPackage(pkgDir, 'dsh-pet-demo')
+      expect(meta.hasDshClient).toBe(true)
+      expect(meta.clientModule).toBe(join(pkgDir, 'client.js'))
+
+      const handle = await adapter.mount({ id: 'dsh-pet-demo', pkgDir })
+      expect(handle.routes).toEqual(['/dsh-pet/ping'])
+      const route = registeredRoutes.get('/dsh-pet/ping')
+      expect(route).toBeDefined()
+      const resp = await route!.handler({ method: 'GET', path: '/dsh-pet/ping', query: new URLSearchParams(), headers: {}, body: new Uint8Array(0) })
+      expect(resp.status).toBe(200)
+      expect(JSON.parse(Buffer.from(resp.body).toString('utf8'))).toEqual({ ok: true, mood: 'happy' })
+
+      expect(adapter.unmount('dsh-pet-demo')).toBe(true)
+      expect(registeredRoutes.has('/dsh-pet/ping')).toBe(false)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
 })

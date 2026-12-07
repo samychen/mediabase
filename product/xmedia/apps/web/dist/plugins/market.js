@@ -1,8 +1,21 @@
-import { e as escHtml } from "../assets/agent-md-C3TdGbiK.js";
+import { e as escHtml, r as renderMarkdown } from "../assets/agent-md-C3TdGbiK.js";
 function compatBadge(c) {
   if (c === "xmedia-native") return '<span class="badge done">xmedia 原生</span>';
   if (c === "dsh-tool") return '<span class="badge run">DSH 工具</span>';
   return '<span class="badge pause">仅限 DSH 宿主</span>';
+}
+function fmtDateShort(iso) {
+  if (!iso) return "";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function fmtBytes(n) {
+  if (!n || n <= 0) return "";
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
 }
 const PERM_LABELS = {
   fs: "文件读写",
@@ -21,6 +34,11 @@ const plugin = {
     const { call, show } = ctx;
     let query = "";
     let compatFilter = "all";
+    let categoryFilter = "all";
+    let sortMode = "compat";
+    let limit = 24;
+    let totalCount = 0;
+    let categories = [];
     let searching = false;
     let installingPkg = "";
     let items = [];
@@ -61,12 +79,23 @@ const plugin = {
               <option value="dsh-tool">仅看 DSH 工具类</option>
               <option value="dsh-only">仅看 DSH 宿主专属</option>
             </select>
+            <select id="mk-category" class="btn" style="padding:7px 10px;max-width:160px">
+              <option value="all">全部分类</option>
+            </select>
+            <select id="mk-sort" class="btn" style="padding:7px 10px">
+              <option value="compat">推荐排序</option>
+              <option value="stars">按 Star 数</option>
+              <option value="name">按名称 A-Z</option>
+            </select>
             <button id="mk-search-btn" class="btn primary">搜索</button>
             <button id="mk-refresh-btn" class="btn">🔄 刷新目录</button>
           </div>
           <div id="mk-src-status" class="hint" style="margin-top:8px">点击「搜索」或「刷新目录」拉取社区插件目录…</div>
         </div>
         <div id="mk-results" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px"></div>
+        <div id="mk-more-wrap" style="text-align:center;margin-top:14px;display:none">
+          <button id="mk-load-more" class="btn">加载更多插件…</button>
+        </div>
       </div>
 
       <div id="mk-view-installed" style="display:none">
@@ -98,6 +127,16 @@ const plugin = {
           <div id="mk-sources-list"></div>
         </div>
       </div>
+
+      <div id="mk-detail-modal" class="cp-modal" style="display:none">
+        <div class="cp-modal-card" style="max-width:640px;max-height:85vh;display:flex;flex-direction:column">
+          <div class="cp-modal-head">
+            <strong id="mk-d-title">插件详情</strong>
+            <button id="mk-d-close" class="cp-icon-btn">✕</button>
+          </div>
+          <div id="mk-d-body" style="padding:16px 18px;overflow:auto;flex:1"></div>
+        </div>
+      </div>
     `;
     const $ = (id) => el.querySelector("#" + id);
     const showBanner = (text, isErr = false) => {
@@ -116,43 +155,119 @@ const plugin = {
       if (tab === "installed") void loadInstalled();
       if (tab === "sources") void loadSources();
     };
+    const openDetailModal = async (item) => {
+      var _a;
+      const modal = $("mk-detail-modal");
+      const body = $("mk-d-body");
+      $("mk-d-title").textContent = `${item.name} · 插件详情`;
+      modal.style.display = "flex";
+      body.innerHTML = `<div class="hint" style="margin:0">正在从 npm 拉取 <code>${escHtml(item.id)}</code> 的完整元数据与 README…</div>`;
+      const res = await call("plugins.market.detail", { packageName: item.id }).catch(() => null);
+      const d = res == null ? void 0 : res.detail;
+      const desc = (d == null ? void 0 : d.description) || item.description || "暂无详细简介";
+      const ver = (d == null ? void 0 : d.version) || item.version || "—";
+      const lic = (d == null ? void 0 : d.license) || item.license || "未声明";
+      const author = (d == null ? void 0 : d.author) || item.author || "未知";
+      const sizeStr = fmtBytes(d == null ? void 0 : d.unpackedSize);
+      const modStr = fmtDateShort((d == null ? void 0 : d.modifiedAt) || item.updatedAt);
+      const deps = (d == null ? void 0 : d.dependencies) ?? [];
+      const engines = (d == null ? void 0 : d.engines) ? Object.entries(d.engines).map(([k, v]) => `${k}: ${v}`).join(" · ") : "";
+      const tags = ((d == null ? void 0 : d.keywords) && d.keywords.length > 0 ? d.keywords : item.tags) ?? [];
+      const repoUrl = (d == null ? void 0 : d.repository) || item.repository || (d == null ? void 0 : d.homepage) || item.homepage || "";
+      body.innerHTML = `
+        <div class="row" style="gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+          <code style="font-size:13px;font-weight:700">${escHtml(item.id)}</code>
+          <span class="badge cancel" style="font-size:11px">v${escHtml(ver)}</span>
+          <span class="badge done" style="font-size:11px">${escHtml(lic)}</span>
+          ${compatBadge(item.compatibility)}
+          ${item.stars !== void 0 ? `<span class="badge pause" style="font-size:11px">★ ${item.stars}</span>` : ""}
+        </div>
+        <p style="margin:0 0 10px;font-size:13px;line-height:1.6">${escHtml(desc)}</p>
+        <div style="padding:10px;background:var(--xm-panel-soft);border:1px solid var(--xm-border);border-radius:8px;font-size:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:6px 12px;margin-bottom:10px">
+          <div><span class="label">作者：</span>${escHtml(author)}</div>
+          ${item.category ? `<div><span class="label">分类：</span>${escHtml(item.category)}</div>` : ""}
+          ${modStr ? `<div><span class="label">更新：</span>${escHtml(modStr)}</div>` : ""}
+          ${sizeStr ? `<div><span class="label">解压体积：</span>${escHtml(sizeStr)}</div>` : ""}
+          ${engines ? `<div style="grid-column:1/-1"><span class="label">运行环境：</span><code>${escHtml(engines)}</code></div>` : ""}
+          ${deps.length > 0 ? `<div style="grid-column:1/-1"><span class="label">依赖 (${deps.length})：</span><code>${escHtml(deps.join(", "))}</code></div>` : ""}
+        </div>
+        ${tags.length > 0 ? `<div class="row" style="gap:4px;margin-bottom:10px">${tags.map((t) => `<span style="font-size:11px;padding:1px 7px;border-radius:5px;background:var(--xm-bg);color:var(--xm-muted)">${escHtml(t)}</span>`).join("")}</div>` : ""}
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+          <code style="font-size:11.5px;padding:4px 8px;background:var(--xm-panel-soft);border-radius:6px">npm i ${escHtml(item.id)}</code>
+          <div class="row" style="gap:6px">
+            ${repoUrl ? `<a class="btn" href="${escHtml(repoUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit">仓库 / 主页 ↗</a>` : ""}
+            ${item.installed ? '<button class="btn" disabled>✓ 已下载</button>' : `<button id="mk-d-install" class="btn primary">⬇ 下载安装</button>`}
+          </div>
+        </div>
+        ${(d == null ? void 0 : d.readme) ? `<details open style="border-top:1px solid var(--xm-border);padding-top:10px"><summary class="label" style="cursor:pointer;font-weight:600;margin-bottom:8px">README 预览</summary><div class="cp-md" style="font-size:12.5px;line-height:1.6">${renderMarkdown(d.readme)}</div></details>` : ""}
+      `;
+      (_a = body.querySelector("#mk-d-install")) == null ? void 0 : _a.addEventListener("click", () => {
+        modal.style.display = "none";
+        void doInstall(item.id, item.sourceId);
+      });
+    };
+    const renderCategorySelect = () => {
+      const sel = $("mk-category");
+      const cur = categoryFilter;
+      sel.innerHTML = `<option value="all">全部分类 (${categories.length})</option>${categories.map((c) => `<option value="${escHtml(c)}">${escHtml(c)}</option>`).join("")}`;
+      sel.value = categories.includes(cur) ? cur : "all";
+      categoryFilter = sel.value;
+    };
     const renderResults = () => {
       const box = $("mk-results");
+      const moreWrap = $("mk-more-wrap");
       if (searching) {
-        box.innerHTML = '<div class="panel" style="grid-column:1/-1;text-align:center;color:var(--xm-muted)">正在从 DSH 目录与 npm 检索插件…</div>';
+        box.innerHTML = '<div class="panel" style="grid-column:1/-1;text-align:center;color:var(--xm-muted)">正在从社区目录与 npm 检索插件并补全元数据…</div>';
+        moreWrap.style.display = "none";
         return;
       }
       if (items.length === 0) {
         box.innerHTML = '<div class="panel" style="grid-column:1/-1;text-align:center;color:var(--xm-muted)">未找到匹配的插件。可尝试更换关键词，或在右上角直接输入 npm 包名安装。</div>';
+        moreWrap.style.display = "none";
         return;
       }
-      box.innerHTML = items.map((it) => {
+      box.innerHTML = items.map((it, idx) => {
         const busy = installingPkg === it.id;
-        const starStr = it.stars !== void 0 ? `<span>★ ${it.stars}</span>` : "";
-        const verStr = it.version ? `<code>v${escHtml(it.version)}</code>` : "";
-        const licStr = it.license ? `<span style="font-size:10.5px;padding:0 5px;border-radius:4px;border:1px solid var(--xm-border);color:var(--xm-muted)">${escHtml(it.license)}</span>` : "";
-        const tagsHtml = (it.tags ?? []).slice(0, 4).map((t) => `<span style="font-size:10.5px;padding:1px 6px;border-radius:5px;background:var(--xm-bg);color:var(--xm-muted)">${escHtml(t)}</span>`).join("");
-        const installBtn = it.installed ? `<button class="btn" disabled>✓ 已下载</button>` : `<button class="btn primary" data-mk-install="${escHtml(it.id)}" data-mk-src="${escHtml(it.sourceId)}" ${busy ? "disabled" : ""}>${busy ? "下载中…" : "⬇ 下载安装"}</button>`;
-        const linkBtn = it.homepage ? `<a class="btn" href="${escHtml(it.homepage)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit">源码 / 主页 ↗</a>` : "";
-        return `<div class="panel" style="margin:0;display:flex;flex-direction:column;gap:8px">
-          <div class="row" style="justify-content:space-between;align-items:flex-start;gap:6px">
-            <div style="min-width:0">
-              <div style="font-weight:700;font-size:14px;word-break:break-word">${escHtml(it.name)}</div>
-              <div class="label" style="font-family:var(--xm-mono);font-size:11px">${escHtml(it.id)} ${verStr} ${licStr} ${starStr}</div>
+        const metaChips = [];
+        if (it.version) metaChips.push(`<code>v${escHtml(it.version)}</code>`);
+        if (it.license) metaChips.push(`<span style="padding:0 5px;border-radius:4px;border:1px solid var(--xm-border)">${escHtml(it.license)}</span>`);
+        if (it.author) metaChips.push(`<span>@${escHtml(it.author)}</span>`);
+        if (it.stars !== void 0) metaChips.push(`<span>★ ${it.stars}</span>`);
+        const dt = fmtDateShort(it.updatedAt);
+        if (dt) metaChips.push(`<span>${escHtml(dt)}</span>`);
+        const tags = [...it.category ? [it.category] : [], ...(it.tags ?? []).filter((t) => t !== it.category)].slice(0, 4);
+        const tagsHtml = tags.map((t) => `<span style="font-size:10.5px;padding:1px 6px;border-radius:5px;background:var(--xm-bg);color:var(--xm-muted)">${escHtml(t)}</span>`).join("");
+        const installBtn = it.installed ? `<button class="btn" disabled>✓ 已下载</button>` : `<button class="btn primary" data-mk-install="${escHtml(it.id)}" data-mk-src="${escHtml(it.sourceId)}" ${busy ? "disabled" : ""}>${busy ? "下载中…" : "⬇ 安装"}</button>`;
+        const linkBtn = it.homepage ? `<a class="btn" href="${escHtml(it.homepage)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit;padding:5px 9px;font-size:12px">源码 ↗</a>` : "";
+        return `<div class="panel" style="margin:0;display:flex;flex-direction:column;gap:8px;min-width:0;overflow:hidden">
+          <div class="row" style="justify-content:space-between;align-items:flex-start;gap:6px;flex-wrap:nowrap">
+            <div style="min-width:0;flex:1">
+              <div style="font-weight:700;font-size:14px;overflow-wrap:anywhere;line-height:1.35">${escHtml(it.name)}</div>
+              <div style="font-family:var(--xm-mono);font-size:11px;color:var(--xm-muted);overflow-wrap:anywhere">${escHtml(it.id)}</div>
             </div>
-            ${compatBadge(it.compatibility)}
+            <div style="flex:none">${compatBadge(it.compatibility)}</div>
           </div>
-          <div style="font-size:12.5px;color:var(--xm-muted);line-height:1.55;flex:1">${escHtml(it.description || "暂无简介")}</div>
+          ${metaChips.length > 0 ? `<div class="row" style="gap:6px;font-size:11px;color:var(--xm-muted);flex-wrap:wrap">${metaChips.join("")}</div>` : ""}
+          <div style="font-size:12.5px;color:var(--xm-muted);line-height:1.55;flex:1;overflow-wrap:anywhere">${escHtml(it.description || "暂无简介（点击「详情」查看 README 与依赖）")}</div>
           ${tagsHtml ? `<div class="row" style="gap:4px">${tagsHtml}</div>` : ""}
-          <div class="row" style="justify-content:space-between;align-items:center;padding-top:6px;border-top:1px solid #eef1f5">
-            <span class="label" style="font-size:10.5px">${escHtml(it.sourceName)}</span>
-            <div class="row" style="gap:6px">
+          <div class="row" style="justify-content:space-between;align-items:center;padding-top:6px;border-top:1px solid #eef1f5;gap:6px">
+            <span class="label" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;max-width:110px" title="${escHtml(it.sourceName)}">${escHtml(it.sourceName)}</span>
+            <div class="row" style="gap:5px">
+              <button class="btn" style="padding:5px 9px;font-size:12px" data-mk-detail="${idx}">详情</button>
               ${linkBtn}
               ${installBtn}
             </div>
           </div>
         </div>`;
       }).join("");
+      moreWrap.style.display = items.length < totalCount ? "" : "none";
+      $("mk-load-more").textContent = `加载更多（当前 ${items.length} / 共 ${totalCount} 项）`;
+      box.querySelectorAll("[data-mk-detail]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const item = items[Number(btn.dataset.mkDetail)];
+          if (item) void openDetailModal(item);
+        });
+      });
       box.querySelectorAll("[data-mk-install]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const pkg = btn.dataset.mkInstall ?? "";
@@ -171,9 +286,12 @@ const plugin = {
         listEl.innerHTML = installed.map((r) => {
           const permHtml = r.permissions.length > 0 ? r.permissions.map((p) => `<span class="badge pause" style="font-size:10px;padding:0 6px">${escHtml(PERM_LABELS[p] ?? p)}</span>`).join("") : '<span class="badge done" style="font-size:10px;padding:0 6px">无敏感权限</span>';
           const tools = Array.isArray(r.adaptedTools) ? r.adaptedTools : [];
-          const rtBadge = r.runtimeState === "loaded" ? '<span class="badge done">运行中</span>' : r.runtimeState === "adapted" ? `<span class="badge done">已桥接 ${tools.length} 个 AI 工具</span>` : r.compatibility === "xmedia-native" || r.compatibility === "dsh-tool" ? '<span class="badge cancel">未加载</span>' : '<span class="badge pause">已落盘（仅限 DSH 宿主）</span>';
+          const rtParts = [];
+          if (tools.length > 0) rtParts.push(`已桥接 ${tools.length} 个 AI 工具`);
+          if (r.hasDshClient && r.enabled) rtParts.push("已挂载前端浮层");
+          const rtBadge = r.runtimeState === "loaded" ? '<span class="badge done">运行中</span>' : r.runtimeState === "adapted" || rtParts.length > 0 ? `<span class="badge done">${escHtml(rtParts.join(" · ") || "已桥接")}</span>` : r.compatibility === "xmedia-native" || r.compatibility === "dsh-tool" || r.hasDshClient || r.hasDshBundle ? '<span class="badge cancel">未启用</span>' : '<span class="badge pause">已落盘（仅限 DSH 宿主）</span>';
           const toolsHtml = tools.length > 0 ? `<div class="row" style="gap:4px;align-items:center;margin-top:4px"><span class="label" style="font-size:11px">已挂载工具：</span>${tools.slice(0, 6).map((t) => `<code style="font-size:11px;padding:1px 5px;border-radius:4px;background:var(--xm-accent-soft);color:var(--xm-accent-strong)">${escHtml(t)}</code>`).join("")}</div>` : "";
-          const canToggle = r.compatibility === "xmedia-native" || r.compatibility === "dsh-tool" || r.hasDshBundle;
+          const canToggle = r.compatibility === "xmedia-native" || r.compatibility === "dsh-tool" || r.hasDshBundle || r.hasDshClient;
           return `<div style="padding:10px 4px;border-bottom:1px solid #eef1f5;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
             <div style="flex:1 1 280px;min-width:0">
               <div class="row" style="gap:6px;align-items:center">
@@ -201,27 +319,35 @@ const plugin = {
             var _a;
             const toolName = btn.dataset.mkTry ?? "";
             const pkg = btn.dataset.mkPkg ?? "";
-            (_a = ctx.askCopilot) == null ? void 0 : _a.call(ctx, `我刚刚通过插件市场安装了 ${pkg}，请帮我介绍并试用新挂载的工具 \`${toolName}\`。`, true);
+            (_a = ctx.askCopilot) == null ? void 0 : _a.call(ctx, `请直接调用 xmedia MCP 工具 \`${toolName}\` 试用我刚安装的插件 ${pkg}（若需要参数请传入合适示例值，不要使用 shell/grep 搜索代码仓库），并简要介绍它的作用。`, true);
           });
         });
         listEl.querySelectorAll("[data-mk-toggle]").forEach((btn) => {
           btn.addEventListener("click", async () => {
+            var _a;
             const id = btn.dataset.mkToggle ?? "";
             const enabled = btn.dataset.mkNext === "1";
             const res = await call("plugins.market.toggle", { id, enabled });
             show(res);
             if (res == null ? void 0 : res.error) showBanner(`操作失败：${res.error.message ?? JSON.stringify(res.error)}`, true);
-            else showBanner(enabled ? `✓ 已启用插件 ${id}` : `✓ 已停用插件 ${id}`);
+            else {
+              showBanner(enabled ? `✓ 已启用插件 ${id}` : `✓ 已停用插件 ${id}`);
+              void ((_a = window.xmediaReloadDshClients) == null ? void 0 : _a.call(window));
+            }
             void loadInstalled();
           });
         });
         listEl.querySelectorAll("[data-mk-uninst]").forEach((btn) => {
           btn.addEventListener("click", async () => {
+            var _a;
             const id = btn.dataset.mkUninst ?? "";
             const res = await call("plugins.market.uninstall", { id });
             show(res);
             if (res == null ? void 0 : res.error) showBanner(`卸载失败：${res.error.message ?? JSON.stringify(res.error)}`, true);
-            else showBanner(`✓ 已卸载并清理插件 ${id}`);
+            else {
+              showBanner(`✓ 已卸载并清理插件 ${id}`);
+              void ((_a = window.xmediaReloadDshClients) == null ? void 0 : _a.call(window));
+            }
             void loadInstalled();
             void doSearch(false);
           });
@@ -303,16 +429,25 @@ const plugin = {
         const res = await call("plugins.market.search", {
           query,
           compat: compatFilter,
+          category: categoryFilter,
+          sort: sortMode,
+          limit,
           refresh
         });
         if (res == null ? void 0 : res.error) {
           showBanner(`市场搜索失败：${res.error.message ?? JSON.stringify(res.error)}`, true);
           items = [];
+          totalCount = 0;
         } else {
           items = Array.isArray(res == null ? void 0 : res.items) ? res.items : [];
+          totalCount = typeof (res == null ? void 0 : res.total) === "number" ? res.total : items.length;
+          if (Array.isArray(res == null ? void 0 : res.categories)) {
+            categories = res.categories;
+            renderCategorySelect();
+          }
           sourceHealth = Array.isArray(res == null ? void 0 : res.sources) ? res.sources : [];
           const summary = sourceHealth.map((s) => s.ok ? `✓ ${s.name}(${s.count})` : `✗ ${s.name}: ${s.error ?? "失败"}`).join(" · ");
-          $("mk-src-status").textContent = summary ? `检索完成（共展示 ${items.length} 项）：${summary}` : `共找到 ${items.length} 项`;
+          $("mk-src-status").textContent = summary ? `展示 ${items.length} / ${totalCount} 项 · ${summary}` : `共找到 ${totalCount} 项`;
         }
       } finally {
         searching = false;
@@ -335,6 +470,7 @@ const plugin = {
       renderSources();
     };
     const doInstall = async (packageName, source) => {
+      var _a;
       if (installingPkg) return;
       installingPkg = packageName;
       renderResults();
@@ -351,7 +487,9 @@ const plugin = {
           const p = res.plugin;
           const toolCount = Array.isArray(res.adaptedTools) ? res.adaptedTools.length : 0;
           const note = toolCount > 0 ? `已自动桥接 ${toolCount} 个工具到 AI Copilot 与 /mcp（${res.adaptedTools.slice(0, 3).join(", ")}）` : res.hotLoaded ? "已自动热加载到当前运行实例" : res.loadError ? `已下载但加载/桥接失败：${res.loadError}` : p.compatibility === "xmedia-native" ? "已下载（可在「已安装」中启用）" : "已下载到本机插件目录（未检测到可桥接的工具导出，已做静态权限扫描）";
-          showBanner(`✓ 安装成功：${p.packageName}@${p.version}（${note}）`, Boolean(res.loadError));
+          const clientNote = p.hasDshClient ? " · 已挂载前端浮层" : "";
+          showBanner(`✓ 安装成功：${p.packageName}@${p.version}（${note}${clientNote}）`, Boolean(res.loadError));
+          void ((_a = window.xmediaReloadDshClients) == null ? void 0 : _a.call(window));
           await loadInstalled();
           await doSearch(false);
         }
@@ -364,22 +502,46 @@ const plugin = {
     $("mk-tab-installed").addEventListener("click", () => switchTab("installed"));
     $("mk-tab-sources").addEventListener("click", () => switchTab("sources"));
     $("mk-search-btn").addEventListener("click", () => {
+      limit = 24;
       query = $("mk-search").value.trim();
       void doSearch(false);
     });
     $("mk-refresh-btn").addEventListener("click", () => {
+      limit = 24;
       query = $("mk-search").value.trim();
       void doSearch(true);
     });
     $("mk-search").addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
+        limit = 24;
         query = $("mk-search").value.trim();
         void doSearch(false);
       }
     });
     $("mk-compat").addEventListener("change", (e) => {
+      limit = 24;
       compatFilter = e.target.value;
       void doSearch(false);
+    });
+    $("mk-category").addEventListener("change", (e) => {
+      limit = 24;
+      categoryFilter = e.target.value;
+      void doSearch(false);
+    });
+    $("mk-sort").addEventListener("change", (e) => {
+      limit = 24;
+      sortMode = e.target.value;
+      void doSearch(false);
+    });
+    $("mk-load-more").addEventListener("click", () => {
+      limit = Math.min(120, limit + 24);
+      void doSearch(false);
+    });
+    $("mk-d-close").addEventListener("click", () => {
+      $("mk-detail-modal").style.display = "none";
+    });
+    $("mk-detail-modal").addEventListener("click", (e) => {
+      if (e.target === $("mk-detail-modal")) $("mk-detail-modal").style.display = "none";
     });
     $("mk-quick-install").addEventListener("click", () => {
       const inp = $("mk-quick-pkg");

@@ -100,6 +100,10 @@ export interface GatewayOptions {
    */
   postEndpoints?: Record<string, EndpointFn> | (() => Record<string, EndpointFn>)
   /**
+   * General HTTP routes (exact or prefix, any HTTP method) for plugin bridges.
+   */
+  httpRoutes?: GatewayHttpRoute[] | (() => GatewayHttpRoute[])
+  /**
    * Optional shared-secret gate. When set, the data plane (`/api/*`), the WS
    * endpoints and `/api/health` require `?token=` (or `Authorization: Bearer`).
    * The static SPA shell stays public — it holds no data. This is a local
@@ -300,6 +304,26 @@ export interface EndpointResponse {
  */
 export type EndpointFn = (req: EndpointRequest) => EndpointResponse | Promise<EndpointResponse>
 
+export interface GatewayHttpRequest {
+  method: string
+  path: string
+  query: URLSearchParams
+  headers: Record<string, string | string[] | undefined>
+  body: Uint8Array
+}
+
+export interface GatewayHttpResponse {
+  status?: number
+  headers?: Record<string, string>
+  body: Uint8Array | string
+}
+
+export interface GatewayHttpRoute {
+  prefix: string
+  exact?: boolean
+  handler: (req: GatewayHttpRequest) => GatewayHttpResponse | null | undefined | Promise<GatewayHttpResponse | null | undefined>
+}
+
 export function createGateway(opts: GatewayOptions): Gateway {
   const host = opts.host ?? '127.0.0.1'
   const port = opts.port ?? 3088
@@ -311,6 +335,8 @@ export function createGateway(opts: GatewayOptions): Gateway {
     typeof opts.rawRoutes === 'function' ? opts.rawRoutes() : opts.rawRoutes ?? {}
   const resolvePost = (): Record<string, EndpointFn> =>
     typeof opts.postEndpoints === 'function' ? opts.postEndpoints() : opts.postEndpoints ?? {}
+  const resolveHttpRoutes = (): GatewayHttpRoute[] =>
+    typeof opts.httpRoutes === 'function' ? opts.httpRoutes() : opts.httpRoutes ?? []
 
   // In-flight HTTP responses. close() waits for this to reach 0 (bounded) so a
   // restart does not cut a frame in half — the shell's boot handshake is an HTTP
@@ -488,6 +514,74 @@ export function createGateway(opts: GatewayOptions): Gateway {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ ok: true, ...extra }))
       return
+    }
+    const httpRoutes = resolveHttpRoutes()
+    if (httpRoutes.length > 0) {
+      const exactMatch = httpRoutes.find((r) => r.exact && pathname === r.prefix)
+      const prefixMatches = httpRoutes
+        .filter((r) => !r.exact && (pathname === r.prefix || pathname.startsWith(r.prefix.endsWith('/') ? r.prefix : `${r.prefix}/`)))
+        .sort((a, b) => b.prefix.length - a.prefix.length)
+      const matched = exactMatch ?? prefixMatches[0]
+      if (matched) {
+        if (opts.auth !== undefined && !tokenMatches(opts.auth.token, presentedToken(url, req))) {
+          res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ error: 'unauthorized' }))
+          return
+        }
+        void (async () => {
+          const method = (req.method ?? 'GET').toUpperCase()
+          let body = new Uint8Array(0)
+          if (method !== 'GET' && method !== 'HEAD') {
+            const rawBody = await new Promise<Buffer | 'too-large' | 'error'>((done) => {
+              const chunks: Buffer[] = []
+              let size = 0
+              req.on('data', (chunk: Buffer) => {
+                size += chunk.byteLength
+                if (size > maxPayload) {
+                  req.removeAllListeners('data')
+                  req.resume()
+                  done('too-large')
+                  return
+                }
+                chunks.push(chunk)
+              })
+              req.on('end', () => done(Buffer.concat(chunks)))
+              req.on('error', () => done('error'))
+            })
+            if (rawBody === 'too-large') {
+              res.writeHead(413, { 'content-type': 'application/json; charset=utf-8' })
+              res.end(JSON.stringify({ error: 'payload too large' }))
+              return
+            }
+            if (rawBody === 'error') {
+              res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' })
+              res.end(JSON.stringify({ error: 'request aborted' }))
+              return
+            }
+            body = new Uint8Array(rawBody)
+          }
+          let out: GatewayHttpResponse | null | undefined
+          try {
+            out = await matched.handler({ method, path: pathname, query: url.searchParams, headers: req.headers, body })
+          } catch (e) {
+            opts.onError?.(e, `${method} ${pathname}`)
+            if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
+            res.end(JSON.stringify({ error: 'internal' }))
+            return
+          }
+          if (!out) {
+            void serveStatic(pathname, res, distRoot, opts.distIndex, req.headers['accept-encoding'])
+            return
+          }
+          const outBody = typeof out.body === 'string' ? Buffer.from(out.body, 'utf-8') : Buffer.from(out.body)
+          res.writeHead(out.status ?? 200, {
+            'content-length': String(outBody.byteLength),
+            ...(out.headers ?? {}),
+          })
+          res.end(outBody)
+        })()
+        return
+      }
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405)

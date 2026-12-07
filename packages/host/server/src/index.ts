@@ -93,6 +93,7 @@ export function apply(ctx: Context, rawConfig: ServerConfig): void {
     rawRoutes: () => ctx.api.routeMap(),
     // Request/response POST endpoints (e.g. an MCP dialect): same live-registry rule.
     postEndpoints: () => ctx.api.endpointMap(),
+    httpRoutes: () => ctx.api.httpRoutes(),
     health: () => ({
       ...ctx.api.healthPayload(),
       streams: ctx.api.streams().map((s) => ({ name: s.name, subscribers: s.subscribers, dropped: s.dropped })),

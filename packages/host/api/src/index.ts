@@ -116,12 +116,37 @@ export interface ApiEndpoint {
   handler: (req: ApiEndpointRequest) => ApiEndpointResponse | Promise<ApiEndpointResponse>
 }
 
+export interface ApiHttpRequest {
+  method: string
+  path: string
+  query: URLSearchParams
+  headers: Record<string, string | string[] | undefined>
+  body: Uint8Array
+}
+
+export interface ApiHttpResponse {
+  status?: number
+  headers?: Record<string, string>
+  body: Uint8Array | string
+}
+
+export interface ApiHttpRoute {
+  prefix: string
+  exact?: boolean
+  description?: string
+  handler: (req: ApiHttpRequest) => ApiHttpResponse | null | undefined | Promise<ApiHttpResponse | null | undefined>
+}
+
 export interface ApiService {
   register<S = Schema<any, any>, R = Schema<any, any>>(method: ApiMethod<S, R>): () => void
   /** Register a raw byte route (pull); the capability owns the payload format. */
   route(route: ApiRoute): () => void
   /** Register a POST endpoint (request/response); token-gated like `/api/*`. */
   endpoint(endpoint: ApiEndpoint): () => void
+  /** Register a general HTTP route (exact or prefix, any method) for plugin bridges. */
+  httpRoute(route: ApiHttpRoute): () => void
+  /** Registered HTTP routes for the gateway. */
+  httpRoutes(): ApiHttpRoute[]
   /**
    * Register a byte STREAM channel (push). The gateway hands the producer a sink
    * when a client subscribes; `attach`'s disposer runs when the last one leaves,
@@ -225,6 +250,7 @@ export function apply(ctx: Context): void {
   const methods = new Map<string, ApiMethod>()
   const routes = new Map<string, ApiRoute>()
   const endpoints = new Map<string, ApiEndpoint>()
+  const httpRouteMap = new Map<string, ApiHttpRoute>()
   const streams = new Map<string, StreamChannel>()
   // Live accounting per channel: how many sinks are attached and how many frames
   // the transport had to drop under backpressure.
@@ -281,6 +307,16 @@ export function apply(ctx: Context): void {
         endpoints.delete(endpoint.path)
       }
     },
+    httpRoute(route: ApiHttpRoute): () => void {
+      if (!route.prefix.startsWith('/')) throw new Error(`api: HTTP 路由必须以 "/" 开头: "${route.prefix}"`)
+      const key = `${route.exact ? 'exact' : 'prefix'}:${route.prefix}`
+      if (httpRouteMap.has(key)) throw new Error(`api: HTTP 路由重复 "${route.prefix}"`)
+      httpRouteMap.set(key, route)
+      return () => {
+        httpRouteMap.delete(key)
+      }
+    },
+    httpRoutes: () => [...httpRouteMap.values()],
     health(contributor: () => Record<string, unknown>): () => void {
       healthFns.push(contributor)
       return () => {
@@ -494,6 +530,7 @@ export function apply(ctx: Context): void {
     methods.clear()
     routes.clear()
     endpoints.clear()
+    httpRouteMap.clear()
     streams.clear()
     streamStats.clear()
     healthFns.length = 0

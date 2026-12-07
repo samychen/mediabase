@@ -446,6 +446,7 @@ function mountCopilot(ctx) {
               <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
             </button>
             <div class="row" style="gap:6px">
+              <span id="cp-slot-input-right" class="row" style="gap:4px"></span>
               <button id="cp-stop" class="btn cp-stop-btn" style="display:none">■ 停止</button>
               <button id="cp-send" class="btn primary cp-send-btn">发送</button>
             </div>
@@ -1828,6 +1829,645 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
   setInterval(refreshContext, 3e3);
   return { open, close, toggle, ask, refreshContext };
 }
+const Fragment = Symbol.for("react.fragment");
+const ELEMENT_TYPE = Symbol.for("react.element");
+const SVG_NS = "http://www.w3.org/2000/svg";
+function createElement(type, props, ...children) {
+  const nextProps = props ? { ...props } : {};
+  const flat = [];
+  const push = (c) => {
+    if (Array.isArray(c)) for (const item of c) push(item);
+    else if (c !== null && c !== void 0 && typeof c !== "boolean") flat.push(c);
+  };
+  for (const c of children) push(c);
+  if (flat.length === 1) nextProps.children = flat[0];
+  else if (flat.length > 1) nextProps.children = flat;
+  const key = nextProps.key !== void 0 && nextProps.key !== null ? nextProps.key : null;
+  delete nextProps.key;
+  return { $$typeof: ELEMENT_TYPE, type, key, props: nextProps };
+}
+function jsx(type, props, key) {
+  const nextProps = { ...props };
+  delete nextProps.key;
+  return { $$typeof: ELEMENT_TYPE, type, key: key ?? null, props: nextProps };
+}
+const jsxs = jsx;
+const jsxDEV = jsx;
+function isValidElement(x) {
+  return Boolean(x && typeof x === "object" && x.$$typeof === ELEMENT_TYPE);
+}
+const Children = {
+  toArray(children) {
+    const out = [];
+    const walk = (c) => {
+      if (Array.isArray(c)) c.forEach(walk);
+      else if (c !== null && c !== void 0 && typeof c !== "boolean") out.push(c);
+    };
+    walk(children);
+    return out;
+  },
+  map(children, fn) {
+    return Children.toArray(children).map(fn);
+  },
+  count(children) {
+    return Children.toArray(children).length;
+  }
+};
+let activeRoot = null;
+let activeInstance = null;
+let activeHookIndex = 0;
+const contextValues = /* @__PURE__ */ new Map();
+function createContext(defaultValue) {
+  const sym = Symbol("react.context");
+  const Provider = (props) => {
+    const prev = contextValues.has(sym) ? contextValues.get(sym) : defaultValue;
+    contextValues.set(sym, props.value);
+    try {
+      return props.children ?? null;
+    } finally {
+      contextValues.set(sym, prev);
+    }
+  };
+  return { _sym: sym, _default: defaultValue, Provider, Consumer: () => null };
+}
+function useContext(ctxObj) {
+  return contextValues.has(ctxObj._sym) ? contextValues.get(ctxObj._sym) : ctxObj._default;
+}
+function getHook() {
+  if (!activeInstance) throw new Error("Hooks must be called inside a component");
+  const idx = activeHookIndex++;
+  let entry = activeInstance.hooks[idx];
+  if (!entry) {
+    entry = { memoizedState: void 0 };
+    activeInstance.hooks[idx] = entry;
+  }
+  return entry;
+}
+function scheduleRender(root) {
+  if (root.disposed || root.scheduled) return;
+  root.scheduled = true;
+  queueMicrotask(() => {
+    root.scheduled = false;
+    if (!root.disposed) flushRender(root);
+  });
+}
+function useState(initial) {
+  const root = activeRoot;
+  const hook = getHook();
+  if (hook.memoizedState === void 0 && !("initialized" in hook)) {
+    hook.initialized = true;
+    hook.memoizedState = typeof initial === "function" ? initial() : initial;
+  }
+  const setState = (next) => {
+    const val = typeof next === "function" ? next(hook.memoizedState) : next;
+    if (!Object.is(val, hook.memoizedState)) {
+      hook.memoizedState = val;
+      scheduleRender(root);
+    }
+  };
+  return [hook.memoizedState, setState];
+}
+function useReducer(reducer, initialArg, init) {
+  const [state, setState] = useState(() => init ? init(initialArg) : initialArg);
+  const dispatch = (action) => setState((prev) => reducer(prev, action));
+  return [state, dispatch];
+}
+function useRef(initial) {
+  const hook = getHook();
+  if (!hook.memoizedState) hook.memoizedState = { current: initial };
+  return hook.memoizedState;
+}
+function depsChanged(prev, next) {
+  if (!prev || !next) return true;
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < prev.length; i++) {
+    if (!Object.is(prev[i], next[i])) return true;
+  }
+  return false;
+}
+function useMemo(factory, deps) {
+  const hook = getHook();
+  if (depsChanged(hook.deps, deps)) {
+    hook.memoizedState = factory();
+    hook.deps = deps;
+  }
+  return hook.memoizedState;
+}
+function useCallback(fn, deps) {
+  return useMemo(() => fn, deps);
+}
+function useEffect(effect, deps) {
+  const root = activeRoot;
+  const hook = getHook();
+  if (depsChanged(hook.deps, deps)) {
+    hook.deps = deps;
+    root.pendingEffects.push(() => {
+      if (typeof hook.cleanup === "function") {
+        try {
+          hook.cleanup();
+        } catch {
+        }
+      }
+      hook.cleanup = effect();
+    });
+  }
+}
+const useLayoutEffect = useEffect;
+function memo(comp) {
+  return comp;
+}
+function forwardRef(render) {
+  return (props) => render(props, (props == null ? void 0 : props.ref) ?? null);
+}
+function applyRef(ref, val) {
+  if (!ref) return;
+  if (typeof ref === "function") ref(val);
+  else if (typeof ref === "object" && "current" in ref) ref.current = val;
+}
+function setDomProp(el, key, val) {
+  if (key === "children" || key === "key" || key === "ref") return;
+  if (key === "dangerouslySetInnerHTML" && val && typeof val === "object" && "__html" in val) {
+    el.innerHTML = String(val.__html ?? "");
+    return;
+  }
+  if (key === "style" && val && typeof val === "object") {
+    const s = el.style;
+    for (const [sk, sv] of Object.entries(val)) {
+      if (sv === null || sv === void 0) continue;
+      if (sk.startsWith("--")) s.setProperty(sk, String(sv));
+      else s[sk] = typeof sv === "number" && !/^(opacity|zIndex|fontWeight|lineHeight|flex|flexGrow|flexShrink|order|zoom|scale)$/i.test(sk) ? `${sv}px` : String(sv);
+    }
+    return;
+  }
+  if (key.startsWith("on") && typeof val === "function") {
+    const ev = key.slice(2).toLowerCase();
+    const mapped = ev === "doubleclick" ? "dblclick" : ev === "change" && (el.tagName === "INPUT" || el.tagName === "TEXTAREA") ? "input" : ev;
+    el.addEventListener(mapped, val);
+    return;
+  }
+  if (key === "className") {
+    if (el instanceof SVGElement) el.setAttribute("class", String(val ?? ""));
+    else el.className = String(val ?? "");
+    return;
+  }
+  if (key === "htmlFor") {
+    el.setAttribute("for", String(val ?? ""));
+    return;
+  }
+  if (typeof val === "boolean") {
+    if (key in el && !(el instanceof SVGElement)) el[key] = val;
+    if (val) el.setAttribute(key, "");
+    else el.removeAttribute(key);
+    return;
+  }
+  if (val !== null && val !== void 0) {
+    if ((key === "value" || key === "checked" || key === "muted" || key === "src") && key in el && !(el instanceof SVGElement)) {
+      el[key] = val;
+    }
+    el.setAttribute(key, String(val));
+  }
+}
+function buildDom(root, node, path, inSvg, seenKeys) {
+  if (node === null || node === void 0 || typeof node === "boolean") return null;
+  if (typeof node === "string" || typeof node === "number") {
+    return document.createTextNode(String(node));
+  }
+  if (Array.isArray(node)) {
+    const frag = document.createDocumentFragment();
+    node.forEach((child, idx) => {
+      const n = buildDom(root, child, `${path}.${idx}`, inSvg, seenKeys);
+      if (n) frag.appendChild(n);
+    });
+    return frag;
+  }
+  if (!isValidElement(node)) return null;
+  const keyPart = node.key !== null ? `k:${String(node.key)}` : "";
+  const fullPath = `${path}/${typeof node.type === "function" ? node.type.name || "Fn" : String(node.type)}${keyPart}`;
+  if (node.type === Fragment) {
+    return buildDom(root, node.props.children, fullPath, inSvg, seenKeys);
+  }
+  if (typeof node.type === "function") {
+    seenKeys.add(fullPath);
+    let inst = root.instances.get(fullPath);
+    if (!inst) {
+      inst = { hooks: [] };
+      root.instances.set(fullPath, inst);
+    }
+    const prevInst = activeInstance;
+    const prevIdx = activeHookIndex;
+    activeInstance = inst;
+    activeHookIndex = 0;
+    let rendered = null;
+    try {
+      rendered = node.type(node.props);
+    } finally {
+      activeInstance = prevInst;
+      activeHookIndex = prevIdx;
+    }
+    return buildDom(root, rendered, fullPath, inSvg, seenKeys);
+  }
+  if (typeof node.type === "string") {
+    const nextSvg = inSvg || node.type === "svg";
+    const el = nextSvg ? document.createElementNS(SVG_NS, node.type) : document.createElement(node.type);
+    for (const [k, v] of Object.entries(node.props)) {
+      setDomProp(el, k, v);
+    }
+    const children = node.props.children;
+    if (children !== void 0) {
+      const childDom = buildDom(root, children, fullPath, nextSvg, seenKeys);
+      if (childDom) el.appendChild(childDom);
+    }
+    if (node.props.ref) applyRef(node.props.ref, el);
+    return el;
+  }
+  return null;
+}
+function flushRender(root) {
+  if (root.disposed) return;
+  activeRoot = root;
+  root.pendingEffects = [];
+  const seenKeys = /* @__PURE__ */ new Set();
+  try {
+    const dom = buildDom(root, root.vnode, "root", false, seenKeys);
+    root.container.innerHTML = "";
+    if (dom) root.container.appendChild(dom);
+    for (const [k, inst] of root.instances) {
+      if (!seenKeys.has(k)) {
+        for (const h of inst.hooks) {
+          if (typeof h.cleanup === "function") {
+            try {
+              h.cleanup();
+            } catch {
+            }
+          }
+        }
+        root.instances.delete(k);
+      }
+    }
+  } finally {
+    activeRoot = null;
+  }
+  const effects = root.pendingEffects.splice(0);
+  for (const fx of effects) {
+    try {
+      fx();
+    } catch {
+    }
+  }
+}
+function renderToContainer(vnode, container) {
+  const root = {
+    container,
+    vnode,
+    instances: /* @__PURE__ */ new Map(),
+    pendingEffects: [],
+    scheduled: false,
+    disposed: false
+  };
+  flushRender(root);
+  return () => {
+    root.disposed = true;
+    for (const inst of root.instances.values()) {
+      for (const h of inst.hooks) {
+        if (typeof h.cleanup === "function") {
+          try {
+            h.cleanup();
+          } catch {
+          }
+        }
+      }
+    }
+    root.instances.clear();
+    container.innerHTML = "";
+  };
+}
+function cloneElement(el, props, ...children) {
+  const nextProps = { ...el.props, ...props ?? {} };
+  if (children.length === 1) nextProps.children = children[0];
+  else if (children.length > 1) nextProps.children = children;
+  return { ...el, props: nextProps };
+}
+const ReactShim = {
+  Fragment,
+  Children,
+  createElement,
+  cloneElement,
+  isValidElement,
+  createContext,
+  useContext,
+  useState,
+  useReducer,
+  useRef,
+  useMemo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  memo,
+  forwardRef,
+  jsx,
+  jsxs,
+  jsxDEV,
+  version: "18.3.1-xmedia-shim"
+};
+const activePluginCleanups = [];
+const mountedSlots = [];
+function getOverlayRoot() {
+  let root = document.getElementById("xm-shell-overlay");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "xm-shell-overlay";
+    document.body.appendChild(root);
+  }
+  return root;
+}
+function getSlotTarget(slotName) {
+  if (slotName === "shell.overlay") return getOverlayRoot();
+  if (slotName === "conversation.input.right") return document.getElementById("cp-slot-input-right");
+  return null;
+}
+function mountSlotContent(pluginId, slotName, def) {
+  const target = getSlotTarget(slotName);
+  if (!target) return () => {
+  };
+  const container = document.createElement("div");
+  container.className = "xm-dsh-slot";
+  container.dataset.plugin = pluginId;
+  container.dataset.slot = slotName;
+  if (slotName === "shell.overlay") {
+    container.style.pointerEvents = "none";
+  }
+  target.appendChild(container);
+  let innerDispose = null;
+  const spec = def && typeof def === "object" && !isValidElement(def) && !(def instanceof Node) ? def : null;
+  const candidate = spec ? spec.component ?? spec.render ?? spec.element ?? def : def;
+  try {
+    if (isValidElement(candidate)) {
+      innerDispose = renderToContainer(candidate, container);
+    } else if (typeof candidate === "function") {
+      innerDispose = renderToContainer(ReactShim.createElement(candidate, {}), container);
+    } else if (candidate instanceof Node) {
+      container.appendChild(candidate);
+    } else if (typeof candidate === "string") {
+      container.innerHTML = candidate;
+    }
+  } catch (err) {
+    console.warn(`[xmedia dsh-client] 挂载插槽 ${slotName} (${pluginId}) 失败:`, err);
+  }
+  const dispose = () => {
+    try {
+      innerDispose == null ? void 0 : innerDispose();
+    } catch {
+    }
+    container.remove();
+  };
+  mountedSlots.push({ pluginId, slotName, container, dispose });
+  return dispose;
+}
+const registeredFactories = /* @__PURE__ */ new Map();
+const materializedModules = /* @__PURE__ */ new Map();
+let activeCaptureList = null;
+function ensureModuleLoaderGlobal() {
+  const w = window;
+  if (w.__ModuleLoader__) return;
+  w.__ModuleLoader__ = {
+    load(entry, maybeFactory) {
+      const id = typeof entry === "string" ? entry : String((entry == null ? void 0 : entry.id) ?? (entry == null ? void 0 : entry.filename) ?? "");
+      const factory = typeof entry === "string" ? maybeFactory : entry == null ? void 0 : entry.factory;
+      if (typeof factory !== "function") return;
+      if (id) registeredFactories.set(id, factory);
+      if (activeCaptureList) activeCaptureList.push({ id, factory });
+    },
+    get(id) {
+      return registeredFactories.get(id);
+    }
+  };
+}
+function createRequireShim(pkgName) {
+  const reqFn = (specifier) => {
+    if (specifier === "react") return ReactShim;
+    if (specifier === "react/jsx-runtime" || specifier === "react/jsx-dev-runtime") {
+      return { Fragment: ReactShim.Fragment, jsx, jsxs, jsxDEV };
+    }
+    if (specifier === "react-dom") {
+      return {
+        render: (el, container) => renderToContainer(el, container),
+        createPortal: (children) => children
+      };
+    }
+    if (specifier === "react-dom/client") {
+      return {
+        createRoot: (container) => {
+          let dispose = null;
+          return {
+            render: (el) => {
+              dispose == null ? void 0 : dispose();
+              dispose = renderToContainer(el, container);
+            },
+            unmount: () => {
+              dispose == null ? void 0 : dispose();
+              dispose = null;
+            }
+          };
+        }
+      };
+    }
+    if (materializedModules.has(specifier)) return materializedModules.get(specifier);
+    const factory = registeredFactories.get(specifier);
+    if (factory) {
+      const mod = { exports: {} };
+      const ret = factory(reqFn, mod.exports, mod);
+      const resolved = ret && typeof ret === "object" ? ret : mod.exports;
+      materializedModules.set(specifier, resolved);
+      return resolved;
+    }
+    return {};
+  };
+  reqFn.asset = (relPath) => `/plugins/${encodeURIComponent(pkgName)}/assets/${relPath.replace(/^\/+/, "")}`;
+  return reqFn;
+}
+async function loadAndExecuteClientBundle(info, shellCtx2, query2) {
+  const url = `${info.url}${query2}${query2 ? "&" : "?"}t=${Date.now()}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const code = await res.text();
+  const disposers = [];
+  const slotsApi = {
+    register(slotNameOrSpec, maybeComponent) {
+      const slotName = typeof slotNameOrSpec === "string" ? slotNameOrSpec : String((slotNameOrSpec == null ? void 0 : slotNameOrSpec.name) ?? (slotNameOrSpec == null ? void 0 : slotNameOrSpec.slot) ?? (slotNameOrSpec == null ? void 0 : slotNameOrSpec.target) ?? "shell.overlay");
+      const def2 = maybeComponent !== void 0 ? maybeComponent : slotNameOrSpec;
+      const d = mountSlotContent(info.id, slotName, def2);
+      disposers.push(d);
+      console.info(`[xmedia dsh-client] 已挂载插槽 ${slotName} (${info.packageName})`);
+      return d;
+    },
+    inject(slotNameOrSpec, maybeComponent) {
+      return slotsApi.register(slotNameOrSpec, maybeComponent);
+    },
+    has(slotName) {
+      return slotName === "shell.overlay" || slotName === "conversation.input.right";
+    }
+  };
+  const clientCtx = {
+    slots: slotsApi,
+    locale: navigator.language || "zh-CN",
+    i18n: {
+      locale: navigator.language || "zh-CN",
+      t: (k, fallback) => fallback ?? k,
+      define: () => {
+      }
+    },
+    events: {
+      on: shellCtx2.on,
+      once: (ev, fn) => {
+        const off = shellCtx2.on(ev, (p) => {
+          off();
+          fn(p);
+        });
+        return off;
+      },
+      off: () => {
+      },
+      emit: shellCtx2.emit
+    },
+    on: shellCtx2.on,
+    emit: shellCtx2.emit,
+    effect(cb) {
+      try {
+        const cleanup = cb();
+        if (typeof cleanup === "function") disposers.push(cleanup);
+      } catch {
+      }
+      return () => {
+      };
+    },
+    inject(_deps, cb) {
+      if (typeof cb === "function") {
+        try {
+          cb(clientCtx);
+        } catch {
+        }
+      }
+      return () => {
+      };
+    },
+    get(name) {
+      if (name === "slots") return slotsApi;
+      if (name === "connection") return { call: shellCtx2.call, on: shellCtx2.on };
+      if (name === "layout" || name === "@deepseek-ai/dsh-client-ui-layout") {
+        return { slots: slotsApi, registerSlot: slotsApi.register, register: slotsApi.register, overlay: getOverlayRoot() };
+      }
+      if (name === "conversation" || name === "@deepseek-ai/dsh-client-ui-conversation") {
+        return { slots: slotsApi, registerSlot: slotsApi.register, register: slotsApi.register };
+      }
+      return void 0;
+    },
+    log: {
+      info: (...a) => console.info(`[dsh:${info.packageName}]`, ...a),
+      warn: (...a) => console.warn(`[dsh:${info.packageName}]`, ...a),
+      error: (...a) => console.error(`[dsh:${info.packageName}]`, ...a),
+      debug: (...a) => console.debug(`[dsh:${info.packageName}]`, ...a),
+      child: () => clientCtx.log
+    },
+    config: {}
+  };
+  clientCtx.logger = clientCtx.log;
+  ensureModuleLoaderGlobal();
+  const requireFn = createRequireShim(info.packageName);
+  const captured = [];
+  let modObj = null;
+  const isPureEsm = /^\s*(?:import|export)\s/m.test(code) && !/\bmodule\.exports\b|\bexports\.|__ModuleLoader__/.test(code);
+  if (!isPureEsm) {
+    activeCaptureList = captured;
+    try {
+      const module = { exports: {} };
+      const fn = new Function("require", "module", "exports", "React", code);
+      const ret = fn(requireFn, module, module.exports, ReactShim);
+      if (captured.length > 0) {
+        const mainEntry = captured.find((c) => c.id === info.packageName) ?? captured[captured.length - 1];
+        const fMod = { exports: {} };
+        const fRet = mainEntry.factory(requireFn, fMod.exports, fMod);
+        if (typeof fRet === "function") modObj = { apply: fRet };
+        else if (fRet && typeof fRet === "object") modObj = fRet;
+        else if (typeof fMod.exports === "function") modObj = { apply: fMod.exports };
+        else if (fMod.exports && typeof fMod.exports === "object") modObj = fMod.exports;
+      } else if (typeof module.exports === "function") {
+        modObj = { apply: module.exports };
+      } else if (module.exports && typeof module.exports === "object" && Object.keys(module.exports).length > 0) {
+        modObj = module.exports;
+      } else if (typeof ret === "function") {
+        modObj = { apply: ret };
+      } else if (ret && typeof ret === "object") {
+        modObj = ret;
+      }
+    } catch (cjsErr) {
+      console.warn(`[xmedia dsh-client] 脚本执行 ${info.packageName} 失败，尝试 ESM:`, cjsErr);
+    } finally {
+      activeCaptureList = null;
+    }
+  }
+  if (!modObj) {
+    const blobUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    try {
+      modObj = await import(
+        /* @vite-ignore */
+        blobUrl
+      );
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
+  }
+  const def = (modObj == null ? void 0 : modObj.default) && typeof modObj.default === "object" ? modObj.default : null;
+  const applyFn = typeof (modObj == null ? void 0 : modObj.apply) === "function" ? modObj.apply : typeof (modObj == null ? void 0 : modObj.default) === "function" ? modObj.default : typeof (def == null ? void 0 : def.apply) === "function" ? def.apply : null;
+  if (applyFn) {
+    const ret = await applyFn(clientCtx, {});
+    if (typeof ret === "function") disposers.push(ret);
+  }
+  return () => {
+    while (disposers.length > 0) {
+      const d = disposers.pop();
+      try {
+        d == null ? void 0 : d();
+      } catch {
+      }
+    }
+  };
+}
+async function reloadDshClients(shellCtx2) {
+  while (activePluginCleanups.length > 0) {
+    const d = activePluginCleanups.pop();
+    try {
+      d == null ? void 0 : d();
+    } catch {
+    }
+  }
+  while (mountedSlots.length > 0) {
+    const s = mountedSlots.pop();
+    try {
+      s == null ? void 0 : s.dispose();
+    } catch {
+    }
+  }
+  const token2 = new URLSearchParams(location.search).get("token");
+  const query2 = token2 ? `?token=${encodeURIComponent(token2)}` : "";
+  const res = await shellCtx2.call("plugins.market.clients").catch(() => null);
+  const clients = Array.isArray(res == null ? void 0 : res.clients) ? res.clients : [];
+  if (clients.length === 0) return;
+  getOverlayRoot();
+  await Promise.allSettled(clients.map(async (info) => {
+    try {
+      const cleanup = await loadAndExecuteClientBundle(info, shellCtx2, query2);
+      activePluginCleanups.push(cleanup);
+    } catch (e) {
+      console.warn(`[xmedia dsh-client] 加载 ${info.packageName} 前端失败:`, e);
+    }
+  }));
+}
+function mountDshClients(shellCtx2) {
+  const reload = () => reloadDshClients(shellCtx2);
+  window.xmediaReloadDshClients = reload;
+  void reload();
+  return reload;
+}
 const $ = (id) => document.getElementById(id);
 const wsProtocol = location.protocol === "https:" ? "wss" : "ws";
 const token = new URLSearchParams(location.search).get("token");
@@ -2076,6 +2716,7 @@ const shellCtx = {
 };
 window.xmediaCtx = shellCtx;
 copilot = mountCopilot(shellCtx);
+mountDshClients(shellCtx);
 ui.subscribe(renderNav);
 void refreshSideHealth();
 setInterval(() => {
@@ -2092,4 +2733,4 @@ window.addEventListener("hashchange", () => {
   const wanted = location.hash.slice(1);
   if (panels.some((p) => p.def.id === wanted)) activate(wanted);
 });
-//# sourceMappingURL=main-DzDA3Czj.js.map
+//# sourceMappingURL=main-DSPYXe3f.js.map

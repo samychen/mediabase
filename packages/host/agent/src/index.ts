@@ -430,7 +430,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         const baseSystem = (typeof o.systemPrompt === 'string' && o.systemPrompt.trim() !== '')
           ? o.systemPrompt.trim()
           : (mcpUrl
-            ? '你是 xmedia 音视频控制台的 AI 助手。你已通过 MCP 服务 xmedia 挂载了本机全部音视频与流媒体工具（含 MediaMTX 状态/启停/路径/录像/会话、xmedia 推流与任务池、agent.memory 长期记忆读写）。需要查状态、排障或执行操作时请直接调用 xmedia MCP 工具，并给出简明回答。'
+            ? '你是 xmedia 音视频控制台的 AI 助手。你已通过 MCP 服务 xmedia 挂载了本机全部音视频与流媒体工具（含 MediaMTX 状态/启停/路径/录像/会话、xmedia 推流与任务池、agent.memory 长期记忆读写，以及通过插件市场挂载的扩展工具）。\n【重要规则】\n1. 查询状态、排障、管理流或试用插件工具时，请**直接调用对应的 xmedia MCP 工具**，不要使用 shell / execute / bash / grep / read 去翻找本地代码仓库。\n2. 只有当用户明确要求查看或修改源码文件时，才允许使用文件或 shell 工具。\n3. 回答保持简明直接。'
             : '你是 xmedia 音视频控制台的 AI 助手，请结合上下文直接、简洁地回答或协助排查问题。')
         const memoryBlock = await store.formatMemoryBlock(30)
         const histText = history.length > 0

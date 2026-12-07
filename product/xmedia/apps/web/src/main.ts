@@ -1,4 +1,5 @@
 import { mountCopilot, type CopilotController } from './copilot.ts'
+import { mountDshClients } from './dsh-client.ts'
 import type { RpcResult, UiPanelDef, UiRegistry, XMediaContext } from './types.ts'
 
 // ============================================================================
@@ -272,6 +273,7 @@ const shellCtx: XMediaContext = {
 }
 window.xmediaCtx = shellCtx
 copilot = mountCopilot(shellCtx)
+mountDshClients(shellCtx)
 
 ui.subscribe(renderNav)
 void refreshSideHealth()
