@@ -154,6 +154,7 @@
       "module": "@mediabase/server",
       "stated": {
         "root": "!!js ctx.appPaths.root",
+        "host": "!!js ctx.env.str('HOST') ?? '0.0.0.0'",
         "port": "!!js ctx.env.rawNum('PORT')",
         "distIndex": "!!js ctx.env.str('DIST_INDEX')",
         "token": "!!js ctx.env.str('TOKEN')",

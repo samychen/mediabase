@@ -19,7 +19,7 @@
 | `agent` | `@mediabase/agent` | `baseUrl`, `apiKey`, `model`, `envPrefix` |
 | `mcp` | `@mediabase/mcp` | (无,全部走默认) |
 | `plugins` | `@mediabase/plugins` | `root`, `dataRoot`, `confinementRequired`, `envPrefix` |
-| `server` | `@mediabase/server` | `root`, `port`, `distIndex`, `token`, `crossOriginIsolation`, `acl` |
+| `server` | `@mediabase/server` | `root`, `host`, `port`, `distIndex`, `token`, `crossOriginIsolation`, `acl` |
 
 ## `log` — `@mediabase/log`
 
@@ -134,6 +134,7 @@ envPrefix: !!js ctx.env.prefix
 
 ```yaml
 root: !!js ctx.appPaths.root
+host: !!js ctx.env.str('HOST') ?? '0.0.0.0'
 port: !!js ctx.env.rawNum('PORT')
 distIndex: !!js ctx.env.str('DIST_INDEX')
 token: !!js ctx.env.str('TOKEN')

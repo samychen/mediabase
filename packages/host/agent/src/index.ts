@@ -14,16 +14,24 @@
 // the returned `thread` — the client owns the thread, like every other piece
 // of UI state.
 
+import { join } from 'node:path'
+import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import type {
   AgentResult,
   AgentService,
   AgentStep,
+  AgentThreadRecord,
   AgentTurn,
   RegistryService,
   RegistryToolView,
 } from '@mediabase/protocol'
+import { AgentStore } from './store.js'
+import { scanAllModels, scanOpenCodeFreeModels, scanWorkBuddyModels } from './scanner.js'
+import { detectLocalClis, parseCliScheme, runCliBackend, type DetectedCli } from './cli-backend.js'
 import { parse, z, type Schema } from '@mediabase/schema'
+export * from './scanner.js'
+export * from './cli-backend.js'
 import { RpcCode, RpcError, describeRpcError } from '@mediabase/rpc'
 import { wireNames } from '@mediabase/tools'
 import type {} from '@mediabase/tools'
@@ -106,7 +114,9 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
   const registry: RegistryService = ctx.tools
   const settings = ctx.settings
   const log = ctx.log.child(name)
-  log.debug('agent 就绪', { baseUrl: config.baseUrl, model: config.model, key: config.apiKey !== '', stream: config.stream })
+  const appHome = (ctx.get('appPaths') as { home?: string } | undefined)?.home
+  const store = new AgentStore(appHome ?? join(homedir(), '.mediabase'))
+  log.debug('agent 就绪', { baseUrl: config.baseUrl, model: config.model, key: config.apiKey !== '', stream: config.stream, memoryFile: store.memoryFile })
 
   interface ActiveLLM { baseUrl: string; apiKey: string; model: string }
 
@@ -159,18 +169,42 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
     return msg
   }
 
+  /** True for endpoints that do not require an API key (local loopback or public OpenCode free inference). */
+  function isLocalEndpoint(baseUrl: string): boolean {
+    try {
+      const { hostname, pathname } = new URL(baseUrl)
+      if (hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]') return true
+      if (hostname === 'opencode.ai' && (/^\/inference\b/i.test(pathname) || /^\/zen\b/i.test(pathname))) return true
+      return false
+    } catch {
+      return false
+    }
+  }
+
+  function authHeaders(apiKey: string): Record<string, string> {
+    return apiKey
+      ? { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }
+      : { 'content-type': 'application/json' }
+  }
+
+  function completionsUrl(baseUrl: string): string {
+    const base = baseUrl.replace(/\/+$/, '')
+    return /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`
+  }
+
+  function combinedSignal(cancelSignal?: AbortSignal): AbortSignal {
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    return cancelSignal ? AbortSignal.any([timeout, cancelSignal]) : timeout
+  }
+
   /** One non-streaming request: the whole message comes back at once. */
-  async function chatOnce(messages: ChatMessage[], llm: ActiveLLM, wire: Map<string, string>): Promise<ChatMessage> {
-    const base = llm.baseUrl.replace(/\/+$/, '')
-    const url = `${base}/chat/completions`
+  async function chatOnce(messages: ChatMessage[], llm: ActiveLLM, wire: Map<string, string>, cancelSignal?: AbortSignal): Promise<ChatMessage> {
+    const url = completionsUrl(llm.baseUrl)
     let res: Response
     try {
       res = await fetch(url, {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${llm.apiKey}`,
-        },
+        headers: authHeaders(llm.apiKey),
         body: JSON.stringify({
           model: llm.model,
           messages,
@@ -179,7 +213,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
           tools: toolSurface(wire),
           tool_choice: 'auto',
         }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: combinedSignal(cancelSignal),
       })
     } catch (e) {
       throw RpcError.unavailable(
@@ -203,17 +237,13 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
    * events while the model talks; tool calls arrive split across chunks and are
    * assembled here — execution still waits for the complete message.
    */
-  async function chatStream(messages: ChatMessage[], llm: ActiveLLM, wire: Map<string, string>, run: number): Promise<ChatMessage> {
-    const base = llm.baseUrl.replace(/\/+$/, '')
-    const url = `${base}/chat/completions`
+  async function chatStream(messages: ChatMessage[], llm: ActiveLLM, wire: Map<string, string>, run: number, cancelSignal?: AbortSignal): Promise<ChatMessage> {
+    const url = completionsUrl(llm.baseUrl)
     let res: Response
     try {
       res = await fetch(url, {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${llm.apiKey}`,
-        },
+        headers: authHeaders(llm.apiKey),
         body: JSON.stringify({
           model: llm.model,
           messages,
@@ -221,7 +251,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
           tool_choice: 'auto',
           stream: true,
         }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: combinedSignal(cancelSignal),
       })
     } catch (e) {
       throw RpcError.unavailable(
@@ -305,38 +335,133 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
     }
   }
 
-  async function resolveLLM(): Promise<ActiveLLM> {
+  async function lookupScannedBaseUrl(modelId: string): Promise<string> {
+    const target = modelId.trim().toLowerCase()
+    if (!target) return ''
+    try {
+      const wb = await scanWorkBuddyModels()
+      const hitWb = wb.models.find((m) => m.id.toLowerCase() === target)
+      if (hitWb?.baseUrl) return hitWb.baseUrl
+      const oc = await scanOpenCodeFreeModels({ skipCli: true })
+      const hitOc = oc.models.find((m) => m.id.toLowerCase() === target)
+      if (hitOc?.baseUrl) return hitOc.baseUrl
+    } catch { /* ignore */ }
+    return ''
+  }
+
+  function requiresKey(baseUrl: string): boolean {
+    if (isLocalEndpoint(baseUrl)) return false
+    return baseUrl.replace(/\/+$/, '') === config.baseUrl.replace(/\/+$/, '')
+  }
+
+  async function resolveLLM(overrideBase?: string, overrideModel?: string): Promise<ActiveLLM> {
     const [storedKey, storedBase, storedModel] = await Promise.all([
       settings.get('llm.key'), settings.get('llm.base'), settings.get('llm.model'),
     ])
     const s = (v: unknown): string => (typeof v === 'string' ? v : '')
+    const model = (overrideModel?.trim() || s(storedModel) || config.model).trim()
+    let baseUrl = (overrideBase?.trim() || s(storedBase)).trim()
+    if (!baseUrl && model && model !== config.model) {
+      baseUrl = await lookupScannedBaseUrl(model)
+    }
     return {
       apiKey: s(storedKey) || config.apiKey,
-      baseUrl: s(storedBase) || config.baseUrl,
-      model: s(storedModel) || config.model,
+      baseUrl: baseUrl || config.baseUrl,
+      model,
     }
   }
 
+  async function resolveCliTarget(baseUrl: string, model: string, apiKey: string): Promise<{ cli: DetectedCli | null; explicit: boolean }> {
+    const scheme = parseCliScheme(baseUrl)
+    const isOpenCodeHttp = !apiKey && /opencode\.ai\/(inference|zen)\b/i.test(baseUrl)
+    const isDefaultDeepSeek = baseUrl.replace(/\/+$/, '') === config.baseUrl.replace(/\/+$/, '')
+    const implicitWorkBuddy = !scheme && !apiKey && isDefaultDeepSeek && Boolean(model) && !/^deepseek/i.test(model)
+    if (!scheme && !isOpenCodeHttp && !implicitWorkBuddy) return { cli: null, explicit: false }
+    const clis = await detectLocalClis()
+    if (isOpenCodeHttp) {
+      const oc = clis.find((c) => c.id === 'opencode') ?? null
+      return { cli: oc, explicit: false }
+    }
+    if (scheme && scheme !== 'auto') {
+      return { cli: clis.find((c) => c.id === scheme) ?? null, explicit: true }
+    }
+    const preferClaude = /^claude/i.test(model)
+    const picked = preferClaude
+      ? (clis.find((c) => c.id === 'claude') ?? clis[0] ?? null)
+      : (clis.find((c) => c.id === 'codebuddy') ?? clis.find((c) => c.id === 'opencode') ?? clis.find((c) => c.id === 'claude') ?? clis[0] ?? null)
+    return { cli: picked, explicit: Boolean(scheme) }
+  }
+
   let runSeq = 0
+  const activeRuns = new Map<number, AbortController>()
 
   const agent: AgentService = {
     async run(o): Promise<AgentResult> {
       const llm = await resolveLLM()
-      if (!llm.apiKey) {
+      const cliTarget = await resolveCliTarget(llm.baseUrl, llm.model, llm.apiKey)
+      if (cliTarget.explicit && !cliTarget.cli) {
+        throw RpcError.unavailable('本机未检测到已安装的 codebuddy / claude CLI；请执行 npm install -g @tencent-ai/codebuddy-code && codebuddy 登录，或切换到 OpenCode 免费模型（免密钥直连）。')
+      }
+      if (cliTarget.cli) {
+        const cli = cliTarget.cli
+        const run = ++runSeq
+        const ac = new AbortController()
+        activeRuns.set(run, ac)
+        const history = (o.history ?? [])
+          .filter((t) => (t.role === 'user' || t.role === 'assistant') && typeof t.content === 'string')
+          .slice(-HISTORY_TURNS)
+        const baseSystem = (typeof o.systemPrompt === 'string' && o.systemPrompt.trim() !== '')
+          ? o.systemPrompt.trim()
+          : '你是 xmedia 音视频控制台的 AI 助手，请结合上下文直接、简洁地回答或协助排查问题。'
+        const memoryBlock = await store.formatMemoryBlock(30)
+        const histText = history.length > 0
+          ? `\n\n[最近对话]\n${history.slice(-8).map((t) => `${t.role === 'user' ? '用户' : '助手'}: ${t.content.slice(0, 600)}`).join('\n')}`
+          : ''
+        const fullPrompt = `${baseSystem}${memoryBlock}${histText}\n\n[当前请求]\n${o.prompt}`
+        ctx.events.emit('agent.progress', { run, phase: 'start' })
+        ctx.events.emit('agent.progress', { run, phase: 'tool-start', name: `${cli.id} CLI` })
+        try {
+          const res = await runCliBackend({
+            cli,
+            prompt: fullPrompt,
+            model: llm.model === 'claude-code-cli' ? '' : llm.model,
+            signal: ac.signal,
+            onDelta: (text) => ctx.events.emit('agent.delta', { run, text }),
+            onTool: (toolName) => ctx.events.emit('agent.progress', { run, phase: 'tool-start', name: `${cli.id}:${toolName}` }),
+          })
+          ctx.events.emit('agent.progress', { run, phase: 'tool-done', name: `${cli.id} CLI`, ...(res.ok ? {} : { error: res.answer.slice(0, 120) }) })
+          const thread: AgentTurn[] = [...history, { role: 'user', content: o.prompt }, { role: 'assistant', content: res.answer }]
+          ctx.events.emit('agent.progress', { run, phase: 'done', ok: res.ok, answer: res.answer, cancelled: ac.signal.aborted })
+          return { ok: res.ok, answer: res.answer, steps: res.steps, thread }
+        } finally {
+          activeRuns.delete(run)
+        }
+      }
+      if (!llm.apiKey && requiresKey(llm.baseUrl)) {
+        const isDefaultDeepSeek = llm.baseUrl.replace(/\/+$/, '') === config.baseUrl.replace(/\/+$/, '')
+        const nonDeepSeekModel = isDefaultDeepSeek && llm.model && !/^deepseek/i.test(llm.model)
+        if (nonDeepSeekModel) {
+          throw RpcError.unavailable(`模型 "${llm.model}" 没有独立 HTTP 地址，且本机未检测到 codebuddy/claude CLI。请安装并登录 CodeBuddy CLI（npm i -g @tencent-ai/codebuddy-code && codebuddy），或切换到「OpenCode 免费模型」（免密钥直连）。`)
+        }
         const variable = `${config.envPrefix ?? 'MEDIABASE_'}LLM_KEY`
-        throw RpcError.unavailable(`agent: 未配置 LLM key(设置面板或 ${variable} 环境变量)`, undefined, {
+        throw RpcError.unavailable(`agent: 未配置 LLM key(设置面板或 ${variable} 环境变量；也可直接切换 OpenCode 免费模型或本机已登录 CLI)`, undefined, {
           messageKey: 'agent.noKey',
           messageParams: { prefix: config.envPrefix ?? 'MEDIABASE_' },
         })
       }
       const run = ++runSeq
-      // The CLIENT owns the conversation: prior turns come in, this run's turn
-      // goes back out. The host itself keeps nothing between runs.
+      const ac = new AbortController()
+      activeRuns.set(run, ac)
       const history = (o.history ?? [])
         .filter((t) => (t.role === 'user' || t.role === 'assistant') && typeof t.content === 'string')
         .slice(-HISTORY_TURNS)
+      const baseSystem = (typeof o.systemPrompt === 'string' && o.systemPrompt.trim() !== '')
+        ? o.systemPrompt.trim()
+        : '你是本应用的助手,用提供的工具完成任务,简明回答。遇到用户明确表达的偏好、常用路径或重要排障结论时,可调用 agent.memory.save 记住。'
+      const memoryBlock = await store.formatMemoryBlock(30)
+      const systemContent = `${baseSystem}${memoryBlock}`
       const messages: ChatMessage[] = [
-        { role: 'system', content: '你是本应用的助手,用提供的工具完成任务,简明回答。' },
+        { role: 'system', content: systemContent },
         ...history.map((t) => ({ role: t.role, content: t.content }) as ChatMessage),
         { role: 'user', content: o.prompt },
       ]
@@ -355,63 +480,81 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
 
       let answer = ''
       let ok = false
-      for (let round = 0; round < maxSteps; round++) {
-        const reply = config.stream
-          ? await chatStream(messages, llm, wire, run)
-          : await chatOnce(messages, llm, wire)
-        if (!reply.tool_calls || reply.tool_calls.length === 0) {
-          ok = true
-          answer = reply.content ?? '(模型未返回文本)'
-          break
-        }
-        messages.push({ role: 'assistant', content: reply.content ?? null, tool_calls: reply.tool_calls })
-        for (const call of reply.tool_calls) {
-          const view = byWire.get(call.function.name)
-          if (!view) {
-            steps.push({ name: call.function.name, error: `agent: 注册表无此工具 "${call.function.name}"` })
-            messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: 'unknown tool' }) })
-            continue
+      try {
+        for (let round = 0; round < maxSteps; round++) {
+          if (ac.signal.aborted) {
+            answer = '已取消本轮智能体执行。'
+            break
           }
-          let parsed: Record<string, unknown>
+          let reply: ChatMessage
           try {
-            parsed = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>
-          } catch {
-            parsed = {}
-          }
-          const step: AgentStep = { name: call.function.name, args: parsed }
-          ctx.events.emit('agent.progress', { run, phase: 'tool-start', name: view.name })
-          try {
-            // Through the control plane on purpose: the same policy (readonly/ACL),
-            // the same audit trail and the same param validation as any client.
-            step.result = await ctx.api.call('tools.run', { name: view.name, args: parsed })
+            reply = config.stream
+              ? await chatStream(messages, llm, wire, run, ac.signal)
+              : await chatOnce(messages, llm, wire, ac.signal)
           } catch (e) {
-            // Coded failure ([code] message) so the UI and the model both see why.
-            step.error = describeRpcError(e)
+            if (ac.signal.aborted) {
+              answer = '已取消本轮智能体执行。'
+              break
+            }
+            throw e
           }
-          ctx.events.emit('agent.progress', {
-            run,
-            phase: 'tool-done',
-            name: view.name,
-            ...(step.error !== undefined ? { error: step.error } : {}),
-          })
-          steps.push(step)
-          messages.push({
-            role: 'tool',
-            tool_call_id: call.id,
-            content: budget(
-              JSON.stringify(step.error !== undefined ? { error: step.error } : step.result),
-              config.maxToolChars ?? 24_000,
-            ),
-          })
+          if (ac.signal.aborted) {
+            answer = '已取消本轮智能体执行。'
+            break
+          }
+          if (!reply.tool_calls || reply.tool_calls.length === 0) {
+            ok = true
+            answer = reply.content ?? '(模型未返回文本)'
+            break
+          }
+          messages.push({ role: 'assistant', content: reply.content ?? null, tool_calls: reply.tool_calls })
+          for (const call of reply.tool_calls) {
+            if (ac.signal.aborted) break
+            const view = byWire.get(call.function.name)
+            if (!view) {
+              steps.push({ name: call.function.name, error: `agent: 注册表无此工具 "${call.function.name}"` })
+              messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: 'unknown tool' }) })
+              continue
+            }
+            let parsed: Record<string, unknown>
+            try {
+              parsed = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>
+            } catch {
+              parsed = {}
+            }
+            const step: AgentStep = { name: call.function.name, args: parsed }
+            ctx.events.emit('agent.progress', { run, phase: 'tool-start', name: view.name })
+            try {
+              step.result = await ctx.api.call('tools.run', { name: view.name, args: parsed })
+            } catch (e) {
+              step.error = describeRpcError(e)
+            }
+            ctx.events.emit('agent.progress', {
+              run,
+              phase: 'tool-done',
+              name: view.name,
+              ...(step.error !== undefined ? { error: step.error } : {}),
+            })
+            steps.push(step)
+            messages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              content: budget(
+                JSON.stringify(step.error !== undefined ? { error: step.error } : step.result),
+                config.maxToolChars ?? 24_000,
+              ),
+            })
+          }
+          surface = registry.list()
+          wire = wireNames(surface)
+          indexTools()
         }
-        // Refresh in case a step registered/unregistered tools mid-run.
-        surface = registry.list()
-        wire = wireNames(surface)
-        indexTools()
+      } finally {
+        activeRuns.delete(run)
       }
-      if (!ok) answer = 'agent: 达到最大步骤数仍未收敛'
+      if (!ok && answer === '') answer = 'agent: 达到最大步骤数仍未收敛'
       const thread: AgentTurn[] = [...history, { role: 'user', content: o.prompt }, { role: 'assistant', content: answer }]
-      ctx.events.emit('agent.progress', { run, phase: 'done', ok, answer })
+      ctx.events.emit('agent.progress', { run, phase: 'done', ok, answer, cancelled: ac.signal.aborted })
       return { ok, answer, steps, thread }
     },
   }
@@ -425,8 +568,9 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
       description: '让 LLM agent 用注册表中的工具完成一次任务(函数调用循环,流式经 agent.delta/agent.progress 事件可见)',
       mutates: true,
       params: z.object({
-        prompt: z.string().required().description('中文任务描述'),
+        prompt: z.string().required().description('任务描述'),
         maxSteps: z.number().description('最大步数(默认 6)'),
+        systemPrompt: z.string().description('可选系统提示词(领域角色与操作规范)'),
         history: z.array(z.object({
           role: z.string().description('user 或 assistant'),
           content: z.string(),
@@ -435,17 +579,217 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
       handler: (p) => agent.run({
         prompt: p.prompt,
         ...(p.maxSteps !== undefined ? { maxSteps: p.maxSteps } : {}),
+        ...(p.systemPrompt !== undefined ? { systemPrompt: p.systemPrompt } : {}),
         ...(p.history !== undefined && p.history.length > 0 ? { history: p.history as AgentTurn[] } : {}),
       }),
+    }),
+    ctx.api.register({
+      name: 'agent.cancel',
+      description: '中止正在执行的 agent.run 会话(未传 run 时中止全部进行中的运行)',
+      mutates: true,
+      params: z.object({
+        run: z.number().description('可选 run 编号；省略时中止全部进行中的运行'),
+      }),
+      handler: (p) => {
+        let cancelled = 0
+        if (p.run !== undefined) {
+          const ac = activeRuns.get(p.run)
+          if (ac) { ac.abort(); cancelled = 1 }
+        } else {
+          for (const ac of activeRuns.values()) { ac.abort(); cancelled += 1 }
+        }
+        return { cancelled }
+      },
+    }),
+    ctx.api.register({
+      name: 'agent.test',
+      description: '测试当前已保存（或临时指定）的大模型接口连通性并返回延迟',
+      params: z.object({
+        baseUrl: z.string().description('可选临时测试 Base URL'),
+        model: z.string().description('可选临时测试模型名'),
+        apiKey: z.string().description('可选临时测试 Key'),
+      }),
+      handler: async (p) => {
+        const cur = await resolveLLM(p.baseUrl, p.model)
+        const baseUrl = cur.baseUrl
+        const model = cur.model
+        const apiKey = (p.apiKey?.trim() || cur.apiKey).trim()
+        const cliTarget = await resolveCliTarget(baseUrl, model, apiKey)
+        if (cliTarget.explicit && !cliTarget.cli) {
+          throw RpcError.unavailable('本机未检测到 codebuddy / claude CLI；请执行 npm install -g @tencent-ai/codebuddy-code && codebuddy 登录')
+        }
+        if (cliTarget.cli) {
+          const t0 = Date.now()
+          const res = await runCliBackend({
+            cli: cliTarget.cli,
+            prompt: '请只回复 OK',
+            model: model === 'claude-code-cli' ? '' : model,
+            timeoutMs: 25_000,
+          })
+          if (!res.ok) {
+            throw RpcError.unavailable(`${cliTarget.cli.name} 测试失败：${res.answer.slice(0, 240)}`)
+          }
+          return { ok: true, model: `${model || cliTarget.cli.id} (${cliTarget.cli.id} CLI)`, url: `cli://${cliTarget.cli.id}`, latencyMs: Date.now() - t0 }
+        }
+        if (!apiKey && requiresKey(baseUrl)) {
+          const isDefaultDeepSeek = baseUrl.replace(/\/+$/, '') === config.baseUrl.replace(/\/+$/, '')
+          if (isDefaultDeepSeek && model && !/^deepseek/i.test(model)) {
+            throw RpcError.unavailable(`模型 "${model}" 没有独立 HTTP 地址，且本机未检测到 codebuddy/claude CLI。请安装登录 CodeBuddy CLI，或切换到「OpenCode 免费模型」免密钥直连`)
+          }
+          throw RpcError.unavailable('当前使用官方 DeepSeek 默认接口，需填写访问密钥；或切换 OpenCode 免费模型 / 本机已登录 CLI')
+        }
+        const url = completionsUrl(baseUrl)
+        const t0 = Date.now()
+        let res: Response
+        try {
+          res = await fetch(url, {
+            method: 'POST',
+            headers: authHeaders(apiKey),
+            body: JSON.stringify({
+              model,
+              messages: [{ role: 'user', content: 'ping' }],
+              max_tokens: 4,
+              stream: false,
+            }),
+            signal: AbortSignal.timeout(15_000),
+          })
+        } catch (e) {
+          throw RpcError.unavailable(`无法连接 ${url}：${e instanceof Error ? e.message : String(e)}`)
+        }
+        if (!res.ok) {
+          const body = await res.text().catch(() => '')
+          throw httpError(res, body)
+        }
+        return { ok: true, model, url, latencyMs: Date.now() - t0 }
+      },
+    }),
+    ctx.api.register({
+      name: 'agent.models.scan',
+      description: '扫描本机 WorkBuddy/CodeBuddy 模型配置、OpenCode 免费模型列表以及当前接口的实时 /models 目录',
+      params: z.object({
+        endpoint: z.string().description('可选接口 Base URL，用于实时拉取 /models'),
+        apiKey: z.string().description('可选接口访问密钥'),
+      }),
+      handler: async (p) => {
+        const cur = await resolveLLM()
+        const endpoint = p.endpoint?.trim() || (cur.baseUrl !== config.baseUrl ? cur.baseUrl : '')
+        const apiKey = p.apiKey?.trim() || cur.apiKey
+        return scanAllModels({
+          ...(endpoint ? { endpoint } : {}),
+          ...(apiKey ? { apiKey } : {}),
+        })
+      },
+    }),
+    ctx.api.register({
+      name: 'agent.memory.list',
+      description: '列出宿主持久化的长期记忆(支持关键词过滤)',
+      params: z.object({
+        query: z.string().description('可选搜索关键词'),
+      }),
+      handler: async (p) => ({ items: await store.listMemories(p.query), file: store.memoryFile }),
+    }),
+    ctx.api.register({
+      name: 'agent.memory.add',
+      description: '新增或更新一条宿主持久化长期记忆',
+      mutates: true,
+      params: z.object({
+        content: z.string().required().description('记忆内容'),
+        category: z.string().description('可选分类，如 preference / environment / note'),
+        tags: z.array(z.string()).description('可选标签'),
+      }),
+      handler: async (p) => {
+        if (!p.content.trim()) throw new RpcError(RpcCode.INVALID_PARAMS, 'agent.memory.add: content 不能为空')
+        return { item: await store.addMemory({ content: p.content, ...(p.category ? { category: p.category } : {}), ...(p.tags ? { tags: p.tags } : {}) }) }
+      },
+    }),
+    ctx.api.register({
+      name: 'agent.memory.delete',
+      description: '按 ID 删除一条长期记忆',
+      mutates: true,
+      params: z.object({
+        id: z.string().required().description('记忆 ID'),
+      }),
+      handler: async (p) => ({ deleted: await store.deleteMemory(p.id) }),
+    }),
+    ctx.api.register({
+      name: 'agent.threads.list',
+      description: '列出宿主持久化的多会话对话历史(支持关键词搜索)',
+      params: z.object({
+        query: z.string().description('可选搜索关键词'),
+      }),
+      handler: async (p) => ({ threads: await store.listThreads(p.query), file: store.threadsFile }),
+    }),
+    ctx.api.register({
+      name: 'agent.threads.save',
+      description: '保存或更新一条对话线程到宿主磁盘',
+      mutates: true,
+      params: z.object({
+        thread: z.any().required().description('AgentThreadRecord 对象'),
+      }),
+      handler: async (p) => {
+        const t = p.thread as AgentThreadRecord | undefined
+        if (!t || typeof t.id !== 'string' || !Array.isArray(t.messages)) {
+          throw new RpcError(RpcCode.INVALID_PARAMS, 'agent.threads.save: 缺少合法 thread 对象')
+        }
+        return { thread: await store.saveThread(t) }
+      },
+    }),
+    ctx.api.register({
+      name: 'agent.threads.delete',
+      description: '按 ID 删除宿主持久化的一条对话线程',
+      mutates: true,
+      params: z.object({
+        id: z.string().required().description('线程 ID'),
+      }),
+      handler: async (p) => ({ deleted: await store.deleteThread(p.id) }),
+    }),
+    registry.register({
+      name: 'agent.memory.save',
+      description: '保存一条跨会话长期记忆（如用户偏好、常用路径、排障经验），后续所有对话自动生效',
+      mutates: true,
+      params: z.object({
+        content: z.string().required().description('要记住的简洁事实或偏好'),
+        category: z.string().description('分类：preference / environment / note'),
+      }),
+      execute: async (args) => {
+        const content = String(args.content ?? '').trim()
+        if (!content) return { error: 'content 不能为空' }
+        const category = typeof args.category === 'string' ? args.category : undefined
+        const item = await store.addMemory({ content, ...(category ? { category } : {}) })
+        return { saved: true, item }
+      },
+    }),
+    registry.register({
+      name: 'agent.memory.list',
+      description: '查看当前已保存的全部长期记忆',
+      mutates: false,
+      params: z.object({
+        query: z.string().description('可选关键词过滤'),
+      }),
+      execute: async (args) => ({ items: await store.listMemories(typeof args.query === 'string' ? args.query : undefined) }),
+    }),
+    registry.register({
+      name: 'agent.memory.delete',
+      description: '按 ID 删除一条过时或错误的长期记忆',
+      mutates: true,
+      params: z.object({
+        id: z.string().required().description('记忆 ID'),
+      }),
+      execute: async (args) => ({ deleted: await store.deleteMemory(String(args.id ?? '')) }),
     }),
   ]
 
   ctx.capabilities.register({
     id: 'agent',
     title: 'AI 助手',
-    description: 'LLM function-calling 循环,只认 ctx.tools;key/base/model 来自 ctx.settings 或组合层 env',
+    description: 'LLM function-calling 循环 + 宿主级长期记忆与会话历史持久化',
     services: ['agent'],
-    api: ['agent.run'],
+    api: [
+      'agent.run', 'agent.cancel', 'agent.test', 'agent.models.scan',
+      'agent.memory.list', 'agent.memory.add', 'agent.memory.delete',
+      'agent.threads.list', 'agent.threads.save', 'agent.threads.delete',
+    ],
+    tools: ['agent.memory.save', 'agent.memory.list', 'agent.memory.delete'],
     events: ['agent.delta', 'agent.progress'],
   })
 

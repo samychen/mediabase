@@ -1,21 +1,9 @@
+import { mountCopilot, type CopilotController } from './copilot.ts'
 import type { RpcResult, UiPanelDef, UiRegistry, XMediaContext } from './types.ts'
 
 // ============================================================================
-// xmedia 壳（shell）：布局 + 插件 loader + 响应式面板 registry + 路由 + 调用抽屉。
+// xmedia 壳（shell）：布局 + 插件 loader + 响应式面板 registry + 路由 + 调用抽屉 + AI Copilot。
 // 页面本身不含任何业务视图 —— 所有视图都是插件。
-//
-// 插件契约（刻意对齐基座 @mediabase/ui 的 UiPanel，packages/client/ui/src/index.ts，
-// 未来迁基座 web shell 时可机械平移）：
-//   export default {
-//     id: 'monitor',        // 唯一；重复注册抛错（同基座）
-//     title: '转码监控',     // 侧栏文案
-//     area: 'sidebar',      // 对齐基座 PanelArea；本壳只实现 sidebar
-//     order: 20,            // 越小越靠前；缺省按 manifest 顺序
-//     icon: '<svg …>',      // 内联 SVG 字符串
-//     mount(el, ctx) {},    // ctx = { call, show, ui }；首次激活时调用一次
-//     // unmount?(el) 可选；不提供则切换视图仅隐藏（状态保留）
-//   }
-// 新功能 = 在 src/plugins/ 加一个 .ts + manifest.json 一行。
 // ============================================================================
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!
@@ -31,10 +19,17 @@ const queued: Array<{ id: number; method: string; params: Record<string, unknown
 
 ws.addEventListener('message', (event: MessageEvent<string>) => {
   const res = JSON.parse(event.data) as {
-    id: number
+    id?: number
+    method?: string
+    params?: unknown
     error?: { code?: number; message?: string; data?: unknown }
     result?: Record<string, unknown>
   }
+  if (typeof res.method === 'string' && res.id === undefined) {
+    shellCtx.emit(res.method, res.params)
+    return
+  }
+  if (res.id === undefined) return
   const slot = pending.get(res.id)
   if (!slot) return
   pending.delete(res.id)
@@ -89,13 +84,13 @@ interface PanelEntry {
 const panels: PanelEntry[] = []
 const listeners = new Set<() => void>()
 let activeId: string | null = null
+let copilot: CopilotController | null = null
 
 const notify = (): void => listeners.forEach((l) => l())
 const sortedPanels = (): PanelEntry[] =>
   [...panels].sort((a, b) => (a.def.order ?? a.def.seq ?? 0) - (b.def.order ?? b.def.seq ?? 0))
 
 const ui: UiRegistry = {
-  /** Register a panel (UiPanel-aligned). Duplicate ids throw, like the base. */
   register(def: UiPanelDef) {
     if (typeof def?.id !== 'string' || typeof def?.mount !== 'function') {
       throw new Error('panel 契约不完整：需要 id 与 mount(el, ctx)')
@@ -127,7 +122,6 @@ const ui: UiRegistry = {
   },
 }
 
-// ---- 渲染：侧栏导航 + 视图容器；激活 = display 切换 + 首次懒挂载 ----------
 function renderNav(): void {
   const nav = $('nav')
   nav.innerHTML = ''
@@ -171,9 +165,9 @@ function activate(id: string): void {
     btn.classList.toggle('active', btn.dataset.view === id)
   }
   if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id)
+  copilot?.refreshContext()
 }
 
-// ---- 侧栏引擎状态卡（壳自有职责，不属于任何视图插件）-----------------------
 const refreshSideHealth = async (): Promise<void> => {
   try {
     const res = await fetch(`/api/health${query}`)
@@ -194,7 +188,6 @@ const refreshSideHealth = async (): Promise<void> => {
   }
 }
 
-// ---- 插件加载：manifest 顺序 = 默认顺序；单个失败不白屏（对齐 PanelBoundary）-
 async function loadPlugins(): Promise<void> {
   const seqBase = 10
   let manifest: { plugins?: string[] }
@@ -239,7 +232,6 @@ async function loadPlugins(): Promise<void> {
   boot()
 }
 
-// ---- 插件间事件总线（最小实现）---------------------------------------------
 const busListeners = new Map<string, Set<(payload: unknown) => void>>()
 const shellCtx: XMediaContext = {
   call,
@@ -261,8 +253,11 @@ const shellCtx: XMediaContext = {
     }
   },
   activate,
+  activeView: () => activeId,
+  askCopilot: (prompt: string, autoSend = true) => copilot?.ask(prompt, autoSend),
 }
 window.xmediaCtx = shellCtx
+copilot = mountCopilot(shellCtx)
 
 ui.subscribe(renderNav)
 void refreshSideHealth()

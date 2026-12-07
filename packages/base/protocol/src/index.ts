@@ -75,9 +75,36 @@ export interface AgentResult {
   thread: AgentTurn[]
 }
 
+export interface AgentMemoryItem {
+  id: string
+  content: string
+  category?: string
+  tags?: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface AgentThreadMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  mode?: 'rule' | 'llm'
+  steps?: AgentStep[]
+  elapsedMs?: number
+  error?: boolean
+  ts: number
+}
+
+export interface AgentThreadRecord {
+  id: string
+  title: string
+  updatedAt: number
+  messages: AgentThreadMessage[]
+}
+
 /** The `agent` service published by the host agent plugin. */
 export interface AgentService {
-  run(o: { prompt: string; maxSteps?: number; history?: AgentTurn[] }): Promise<AgentResult>
+  run(o: { prompt: string; maxSteps?: number; history?: AgentTurn[]; systemPrompt?: string }): Promise<AgentResult>
 }
 
 // ---- tool registry (route-B: capabilities register, cores only consume) ----

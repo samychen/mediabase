@@ -33,6 +33,7 @@ product/xmedia/recordings/
 .vhl/
 .vscode/
 .workbuddy/
+.opencode-cli/
 .DS_Store
 
 # scratch dirs created by tests

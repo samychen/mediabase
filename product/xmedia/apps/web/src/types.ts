@@ -32,6 +32,8 @@ export interface XMediaContext {
   on: <T = unknown>(event: string, fn: (payload: T) => void) => () => void
   emit: <T = unknown>(event: string, payload?: T) => void
   activate: (id: string) => void
+  activeView?: () => string | null
+  askCopilot?: (prompt: string, autoSend?: boolean) => void
 }
 
 export interface RecordingWindow {
