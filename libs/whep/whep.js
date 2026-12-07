@@ -80,6 +80,8 @@ export async function startWhep(url, video, opts = {}) {
 
   let closed = false
   return {
+    pc,
+    location: sessionUrl,
     close() {
       if (closed) return
       closed = true

@@ -116,7 +116,7 @@ const BUILTIN_PRESETS: TranscodePreset[] = [
   { id: 'passthrough', name: '直通 (无转码)', videoCodec: 'copy', audioCodec: 'copy', videoBitrate: 0, audioBitrate: 0, width: 0, height: 0, fps: 0, gop: 0, profile: '', desc: '原封不动转发，适合已是标准编码的源' },
   { id: '1080p', name: '1080p 高清', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 5000, audioBitrate: 128, width: 1920, height: 1080, fps: 30, gop: 60, profile: 'high', desc: '主流高清，5 Mbps，适合 PC/TV' },
   { id: '720p', name: '720p 标清', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 2500, audioBitrate: 128, width: 1280, height: 720, fps: 30, gop: 60, profile: 'high', desc: '移动端首选，2.5 Mbps' },
-  { id: '480p', name: '480p 流畅', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 1000, audioBitrate: 96, width: 854, height: 480, fps: 30, gop: 60, profile: 'main', desc: '弱网兜底，1 Mbps' },
+  { id: '480p', name: '480p 流畅', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 1000, audioBitrate: 96, width: 896, height: 480, fps: 30, gop: 60, profile: 'main', desc: '弱网兜底，1 Mbps（128 字节对齐）' },
   { id: '360p', name: '360p 极速', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 500, audioBitrate: 64, width: 640, height: 360, fps: 25, gop: 50, profile: 'baseline', desc: '最低带宽，500 Kbps' },
   { id: 'audio-only', name: '纯音频', videoCodec: 'none', audioCodec: 'aac', videoBitrate: 0, audioBitrate: 128, width: 0, height: 0, fps: 0, gop: 0, profile: '', desc: '仅转码音频，适合电台/播客' },
 ]
@@ -232,21 +232,80 @@ function applyPreset(cfg: LiveConfig, presetId: string): LiveConfig {
   return { ...cfg, custom: { ...cfg.custom, ...preset } }
 }
 
+/** Align width to 128 so BOTH luma (w) and YUV420p chroma (w/2) are 64-byte aligned (zero stride padding/color banding). */
+function alignWidth(w: number): number {
+  return w > 0 ? Math.max(128, Math.round(w / 128) * 128) : 0
+}
+function alignHeight(h: number): number {
+  return h > 0 ? Math.max(8, Math.round(h / 8) * 8) : 0
+}
+
+function buildScaleFilter(outputWidth: number, outputHeight: number): string {
+  const w = alignWidth(outputWidth)
+  const h = alignHeight(outputHeight)
+  if (w > 0 && h > 0) {
+    return `scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2`
+  }
+  if (w > 0) return `scale=${w}:-2`
+  if (h > 0) return `scale=-2:${h}`
+  return ''
+}
+
+function hasActiveWatermark(wm: LiveConfig['watermark']): boolean {
+  if (!wm.enabled) return false
+  if (wm.type === 'image') return wm.imageUrl.trim() !== ''
+  if (wm.type === 'text') return wm.text.trim() !== ''
+  return false
+}
+
+function renderTextWatermarkDataUrl(wm: LiveConfig['watermark']): string {
+  const text = wm.text.trim()
+  if (!text) return ''
+  const fontSize = Math.max(12, Math.min(200, Number(wm.fontSize) || 24))
+  const padX = Math.ceil(fontSize * 0.45)
+  const padY = Math.ceil(fontSize * 0.35)
+  const font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`
+  const canvas = document.createElement('canvas')
+  const ctx2d = canvas.getContext('2d')
+  if (!ctx2d) return ''
+  ctx2d.font = font
+  const metrics = ctx2d.measureText(text)
+  const textW = Math.ceil(metrics.width)
+  const textH = Math.ceil(fontSize * 1.25)
+  canvas.width = Math.max(2, (textW + padX * 2 + 1) & ~1)
+  canvas.height = Math.max(2, (textH + padY * 2 + 1) & ~1)
+  ctx2d.font = font
+  ctx2d.textBaseline = 'middle'
+  ctx2d.fillStyle = wm.fontColor || '#FFFFFF'
+  ctx2d.shadowColor = 'rgba(0, 0, 0, 0.65)'
+  ctx2d.shadowBlur = Math.max(3, Math.round(fontSize * 0.16))
+  ctx2d.shadowOffsetX = 1
+  ctx2d.shadowOffsetY = 1
+  ctx2d.fillText(text, padX, canvas.height / 2)
+  return canvas.toDataURL('image/png')
+}
+
+function resolveWatermarkImage(wm: LiveConfig['watermark']): string {
+  if (!hasActiveWatermark(wm)) return ''
+  if (wm.type === 'image') return wm.imageUrl.trim()
+  return renderTextWatermarkDataUrl(wm)
+}
+
 function buildFilterComplex(cfg: LiveConfig, outputWidth: number, outputHeight: number): string {
+  const scaleExpr = buildScaleFilter(outputWidth, outputHeight)
   const wm = cfg.watermark
-  if (!wm.enabled) return ''
-  if (wm.type === 'image' && wm.imageUrl) {
+  if (hasActiveWatermark(wm)) {
     const pos = WATERMARK_POSITIONS.find((p) => p.value === wm.position) ?? WATERMARK_POSITIONS[2]!
     const m = String(Math.max(0, Number(wm.margin ?? 10) || 0))
     const x = pos.x.replaceAll('10', m)
     const y = pos.y.replaceAll('10', m)
     const head = `[1:v]format=rgba,colorchannelmixer=aa=${wm.opacity}[wm]`
-    if (outputWidth > 0 && outputHeight > 0) {
-      return `${head};[0:v]scale=${outputWidth}:${outputHeight}[base];[base][wm]overlay=${x}:${y}`
+    if (scaleExpr) {
+      return `${head};[0:v]${scaleExpr}[base];[base][wm]overlay=${x}:${y},format=yuv420p`
     }
-    return `${head};[0:v][wm]overlay=${x}:${y}`
+    return `${head};[0:v][wm]overlay=${x}:${y},format=yuv420p`
   }
-  return ''
+  return scaleExpr ? `[0:v]${scaleExpr},format=yuv420p` : ''
 }
 
 class MiniChart {
@@ -329,7 +388,7 @@ const plugin: UiPanelDef = {
     let cfg = loadConfig()
 
     let viewers: ViewersInfo | null = null
-    let whep: { close: () => Promise<void> } | null = null
+    let whep: { pc?: RTCPeerConnection; close: () => Promise<void> | void } | null = null
     let hlsHandle: HlsHandle | null = null
     let statusTimer: ReturnType<typeof setInterval> | null = null
     let playbackError = ''
@@ -343,6 +402,8 @@ const plugin: UiPanelDef = {
     let monLast: { in: number; out: number } | null = null
     let monTs = 0
     let fpsFrames = 0
+    let lastJbDelay = 0
+    let lastJbCount = 0
 
     const $ = <T extends HTMLElement = HTMLElement>(id: string): T => el.querySelector('#' + id)!
 
@@ -463,7 +524,7 @@ const plugin: UiPanelDef = {
           <span class="label">启用水印</span>
           <input id="wm-enabled" type="checkbox" ${wm.enabled ? 'checked' : ''}>
           <span class="label">类型</span>
-          <select id="wm-type" class="btn" style="min-width:140px"><option value="image" ${wm.type === 'image' ? 'selected' : ''}>图片水印</option><option value="text" ${wm.type === 'text' ? 'selected' : ''}>文字水印（当前引擎不可用）</option></select>
+          <select id="wm-type" class="btn" style="min-width:140px"><option value="image" ${wm.type === 'image' ? 'selected' : ''}>图片水印</option><option value="text" ${wm.type === 'text' ? 'selected' : ''}>文字水印（支持中文）</option></select>
         </div>
         <div id="wm-panel" style="display:${wm.enabled ? '' : 'none'}">
           <div id="wm-image-row" style="display:${wm.type === 'image' ? '' : 'none'}">
@@ -476,7 +537,7 @@ const plugin: UiPanelDef = {
           <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">透明度</span><input id="wm-opacity" type="range" min="0" max="1" step="0.05" value="${wm.opacity}" style="flex:1 1 200px"><span id="wm-opacity-val" class="label">${(wm.opacity * 100).toFixed(0)}%</span></div>
           <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">位置</span><select id="wm-position" class="btn" style="min-width:140px">${WATERMARK_POSITIONS.map((p) => `<option value="${p.value}" ${p.value === wm.position ? 'selected' : ''}>${p.label}</option>`).join('')}</select><span class="label">边距</span><input id="wm-margin" type="number" min="0" max="100" value="${wm.margin}" style="width:80px">px</div>
         </div>
-        <p class="hint">图片水印：推荐 PNG/WebP 透明背景，FFmpeg 通过 <code>overlay</code> 滤镜叠加。</p>
+        <p class="hint">图片水印推荐透明 PNG/WebP；文字水印自动渲染为透明抗锯齿 PNG 后通过 <code>overlay</code> 叠加（支持中文与透明度）。</p>
       `
       const opacityEl = el.querySelector<HTMLInputElement>('#wm-opacity')
       const opacityVal = el.querySelector('#wm-opacity-val')
@@ -516,14 +577,25 @@ const plugin: UiPanelDef = {
     const renderRetryPanel = (c: LiveConfig): void => {
       const retry = c.retry
       $('retry-panel').innerHTML = `
-        <div class="row" style="gap:12px;align-items:center;margin-bottom:8px">
-          <span class="label">启用自动重试</span>
-          <input id="retry-enabled" type="checkbox" ${retry.enabled ? 'checked' : ''}>
+        <div class="row" style="gap:12px;align-items:center;margin-bottom:10px">
+          <label class="row" style="gap:6px;align-items:center;cursor:pointer">
+            <span class="label">启用自动重试</span>
+            <input id="retry-enabled" type="checkbox" ${retry.enabled ? 'checked' : ''}>
+          </label>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px">
-          <div><label class="label">最大重试次数</label><input id="retry-max" type="number" min="0" max="10" value="${retry.maxRetries}" style="width:100%"></div>
-          <div><label class="label">重试间隔</label><input id="retry-interval" type="number" min="1" max="300" value="${retry.retryInterval}" style="width:100%">秒</div>
-          <div><label class="label">告警 Webhook</label><input id="retry-webhook" class="grow" placeholder="Webhook URL" value="${retry.alertWebhook}"></div>
+        <div style="display:grid;grid-template-columns:minmax(140px,1fr) minmax(140px,1fr) minmax(240px,2fr);gap:12px;align-items:end">
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="label" for="retry-max">最大重试次数</label>
+            <input id="retry-max" type="number" min="0" max="10" value="${retry.maxRetries}" style="width:100%">
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="label" for="retry-interval">重试间隔（秒）</label>
+            <input id="retry-interval" type="number" min="1" max="300" value="${retry.retryInterval}" style="width:100%">
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="label" for="retry-webhook">告警 Webhook</label>
+            <input id="retry-webhook" placeholder="https://..." value="${retry.alertWebhook}" style="width:100%">
+          </div>
         </div>
       `
     }
@@ -687,6 +759,8 @@ const plugin: UiPanelDef = {
     const stopViewer = (): void => {
       if (whep) { void whep.close(); whep = null }
       if (hlsHandle) { hlsHandle.dispose(); hlsHandle = null }
+      lastJbDelay = 0
+      lastJbCount = 0
       const v = el.querySelector<HTMLVideoElement>('#video')
       if (v) { v.srcObject = null; v.removeAttribute('src'); v.load() }
       note('已停止观看', false)
@@ -766,7 +840,7 @@ const plugin: UiPanelDef = {
         <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">出向码率</div><canvas id="chart-abitrate" style="width:100%;height:80px"></canvas><div class="label" id="chart-abitrate-val" style="margin-top:4px">—</div></div>
         <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">播放帧率（实测）</div><canvas id="chart-fps" style="width:100%;height:80px"></canvas><div class="label" id="chart-fps-val" style="margin-top:4px">—</div></div>
         <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">解码丢帧</div><canvas id="chart-drop" style="width:100%;height:80px"></canvas><div class="label" id="chart-drop-val" style="margin-top:4px">—</div></div>
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">端到端延迟</div><canvas id="chart-latency" style="width:100%;height:80px"></canvas><div class="label" id="chart-latency-val" style="margin-top:4px">—</div></div>
+        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">传输/播放延迟（实测）</div><canvas id="chart-latency" style="width:100%;height:80px"></canvas><div class="label" id="chart-latency-val" style="margin-top:4px">—</div></div>
         <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">观看者数</div><canvas id="chart-viewers" style="width:100%;height:80px"></canvas><div class="label" id="chart-viewers-val" style="margin-top:4px">—</div></div>
       `
       charts = {
@@ -838,7 +912,59 @@ const plugin: UiPanelDef = {
           } else {
             val('chart-fps-val', '未观看')
           }
-          val('chart-latency-val', '不可用（WHEP/HLS 无实测真源）')
+          if (whep?.pc && typeof whep.pc.getStats === 'function') {
+            try {
+              const report = await whep.pc.getStats()
+              let rttMs: number | null = null
+              let jbMs: number | null = null
+              let jitterMs: number | null = null
+              report.forEach((stat: Record<string, unknown>) => {
+                if (stat.type === 'candidate-pair' && (stat.state === 'succeeded' || stat.nominated === true)) {
+                  const rtt = Number(stat.currentRoundTripTime)
+                  if (Number.isFinite(rtt) && rtt >= 0) rttMs = Math.round(rtt * 1000)
+                }
+                if (stat.type === 'inbound-rtp' && stat.kind === 'video') {
+                  const jbd = Number(stat.jitterBufferDelay)
+                  const jbc = Number(stat.jitterBufferEmittedCount)
+                  if (Number.isFinite(jbd) && Number.isFinite(jbc) && jbc > 0) {
+                    const dDelay = jbd - lastJbDelay
+                    const dCount = jbc - lastJbCount
+                    if (dCount > 0 && dDelay >= 0) jbMs = (dDelay / dCount) * 1000
+                    else jbMs = (jbd / jbc) * 1000
+                    lastJbDelay = jbd
+                    lastJbCount = jbc
+                  }
+                  const jit = Number(stat.jitter)
+                  if (Number.isFinite(jit) && jit >= 0) jitterMs = Math.round(jit * 1000)
+                }
+              })
+              if (rttMs !== null || jbMs !== null) {
+                const oneWay = rttMs !== null ? rttMs / 2 : 0
+                const totalMs = Math.max(0, Math.round(oneWay + (jbMs ?? 0)))
+                charts.latency?.push(totalMs)
+                const parts = [
+                  ...(rttMs !== null ? [`RTT ${rttMs}ms`] : []),
+                  ...(jbMs !== null ? [`缓冲 ${Math.round(jbMs)}ms`] : []),
+                  ...(jitterMs !== null && jbMs === null ? [`抖动 ${jitterMs}ms`] : []),
+                ]
+                val('chart-latency-val', `${totalMs} ms（WHEP · ${parts.join(' / ')}）`)
+              } else {
+                val('chart-latency-val', 'WHEP 建连采样中…')
+              }
+            } catch {
+              val('chart-latency-val', 'WHEP 统计暂不可用')
+            }
+          } else if (hlsHandle?.getLatencyMs) {
+            const ms = hlsHandle.getLatencyMs()
+            if (ms !== null) {
+              charts.latency?.push(ms)
+              val('chart-latency-val', `${ms >= 1000 ? (ms / 1000).toFixed(2) + ' s' : ms + ' ms'}（HLS 直播缓冲）`)
+            } else {
+              val('chart-latency-val', 'HLS 缓冲采样中…')
+            }
+          } else {
+            val('chart-latency-val', '未观看')
+          }
         } catch { /* ignore */ }
       })()
     }
@@ -851,8 +977,8 @@ const plugin: UiPanelDef = {
           params.videoCodec = preset.videoCodec
           params.audioCodec = preset.audioCodec
           params.format = 'flv'
-          params.width = preset.width || undefined
-          params.height = preset.height || undefined
+          params.width = alignWidth(preset.width) || undefined
+          params.height = alignHeight(preset.height) || undefined
           params.fps = preset.fps || undefined
           params.gop = preset.gop || undefined
           params.filterComplex = buildFilterComplex(cfg, preset.width, preset.height)
@@ -881,17 +1007,20 @@ const plugin: UiPanelDef = {
         params.videoCodec = cu.videoCodec
         params.audioCodec = cu.audioCodec
         params.format = 'flv'
-        params.width = cu.width || undefined
-        params.height = cu.height || undefined
+        params.width = alignWidth(cu.width) || undefined
+        params.height = alignHeight(cu.height) || undefined
         params.fps = cu.fps || undefined
         params.gop = cu.gop || undefined
         params.profile = cu.profile || undefined
         params.ffmpegPreset = cu.preset || undefined
         params.ffmpegTune = cu.tune || undefined
-        params.filterComplex = cu.width && cu.height ? buildFilterComplex(cfg, cu.width, cu.height) : ''
+        params.filterComplex = (cu.videoCodec !== 'copy' && cu.videoCodec !== 'none')
+          ? buildFilterComplex(cfg, cu.width, cu.height)
+          : ''
       }
-      if (params.filterComplex && cfg.watermark.enabled && cfg.watermark.type === 'image' && cfg.watermark.imageUrl) {
-        params.watermarkImage = cfg.watermark.imageUrl
+      if (params.filterComplex && hasActiveWatermark(cfg.watermark)) {
+        const wmImg = resolveWatermarkImage(cfg.watermark)
+        if (wmImg) params.watermarkImage = wmImg
       }
       if (cfg.auth.enabled) {
         params.authToken = cfg.auth.token || undefined
@@ -932,21 +1061,19 @@ const plugin: UiPanelDef = {
       const path = isAbrChild && abrPreset ? `${basePath}_${abrPreset.id}` : basePath
 
       const params = buildPublishParams({ input, jobId, path })
-      if (cfg.watermark?.enabled && cfg.watermark.type === 'text' && cfg.watermark.text) {
-        note('文字水印当前引擎不可用（缺少 drawtext 滤镜），本次开播已跳过水印。', true)
-      }
 
       if (isAbrChild && abrPreset) {
         params.videoCodec = abrPreset.videoCodec
         params.audioCodec = abrPreset.audioCodec
-        params.width = abrPreset.width || undefined
-        params.height = abrPreset.height || undefined
+        params.width = alignWidth(abrPreset.width) || undefined
+        params.height = alignHeight(abrPreset.height) || undefined
         params.fps = abrPreset.fps || undefined
         params.gop = abrPreset.gop || undefined
         params.profile = abrPreset.profile || undefined
         params.filterComplex = buildFilterComplex(cfg, abrPreset.width, abrPreset.height)
-        if (params.filterComplex && cfg.watermark.enabled && cfg.watermark.type === 'image' && cfg.watermark.imageUrl) {
-          params.watermarkImage = cfg.watermark.imageUrl
+        if (params.filterComplex && hasActiveWatermark(cfg.watermark)) {
+          const wmImg = resolveWatermarkImage(cfg.watermark)
+          if (wmImg) params.watermarkImage = wmImg
         }
       }
 
@@ -1372,6 +1499,7 @@ const plugin: UiPanelDef = {
     $('wm-color').addEventListener('input', (e) => { cfg.watermark.fontColor = (e.target as HTMLInputElement).value; saveConfig(cfg) })
     $('wm-opacity').addEventListener('input', (e) => { cfg.watermark.opacity = parseFloat((e.target as HTMLInputElement).value) || 0.8; saveConfig(cfg) })
     $('wm-position').addEventListener('change', (e) => { cfg.watermark.position = (e.target as HTMLSelectElement).value; saveConfig(cfg) })
+    $('wm-margin').addEventListener('input', (e) => { cfg.watermark.margin = parseInt((e.target as HTMLInputElement).value, 10) || 0; saveConfig(cfg) })
 
     $('auth-enabled').addEventListener('change', (e) => {
       const checked = (e.target as HTMLInputElement).checked

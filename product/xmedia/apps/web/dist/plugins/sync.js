@@ -1,5 +1,5 @@
 import { startWhep, nativeHlsSupported } from "../whep.js";
-import { i as isHlsSupported, s as startHls } from "../assets/hls-Bz63Z4kb.js";
+import { i as isHlsSupported, s as startHls } from "../assets/hls-CrnxfxQA.js";
 import { isSafariWebKit, MsePlayer } from "./lib/mse.js";
 import { chainOffsetMs } from "./lib/chain.js";
 import { SYNC_MAX_SLOTS, firstFreeSlot, parseSyncPayload, chainSeconds, syncRange, locateInSlot, locateInChain } from "./lib/sync-math.js";

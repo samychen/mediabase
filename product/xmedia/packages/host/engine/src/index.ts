@@ -899,9 +899,9 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     // the product's main business is the encoded file, not the browser preview.
     // Pass audioCodec explicitly to override (HLS can carry AAC where native).
     const audioCodec = options.audioCodec ?? (live ? '' : 'copy')
-    // A watermark given as an http(s) URL must reach the engine as a LOCAL
-    // file: the C++ transcode path has no network fetch. Resolve it here (the
-    // host has fetch) and hand the engine a temp path.
+    // A watermark given as an http(s) URL or a data:image/...;base64 URI (e.g.
+    // client-rendered text watermark PNG) must reach the engine as a LOCAL file:
+    // the C++ transcode path has no network fetch or data-URI decoder.
     let resolvedOptions = options
     if (options.watermarkImage && /^https?:\/\//i.test(options.watermarkImage)) {
       try {
@@ -918,6 +918,20 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
         }
       } catch (e) {
         log.warn('水印图片下载异常，忽略该水印', { url: options.watermarkImage, error: String(e) })
+        resolvedOptions = { ...options, watermarkImage: undefined, filterComplex: undefined }
+      }
+    } else if (options.watermarkImage && /^data:image\/(png|jpe?g|webp);base64,/i.test(options.watermarkImage)) {
+      try {
+        const match = /^data:image\/(png|jpe?g|webp);base64,(.+)$/i.exec(options.watermarkImage)
+        if (match) {
+          const ext = match[1]!.toLowerCase() === 'jpeg' ? 'jpg' : match[1]!.toLowerCase()
+          const buf = Buffer.from(match[2]!, 'base64')
+          const tmp = join(tmpdir(), `xmedia-wm-${randomUUID()}.${ext}`)
+          writeFileSync(tmp, buf)
+          resolvedOptions = { ...options, watermarkImage: tmp }
+        }
+      } catch (e) {
+        log.warn('文字/内联水印写入临时文件失败，忽略该水印', { error: String(e) })
         resolvedOptions = { ...options, watermarkImage: undefined, filterComplex: undefined }
       }
     }

@@ -522,8 +522,11 @@ class Bridge {
     // for a duplicated key the FIRST emplace wins — the pinned network
     // defaults above therefore outrank an explicit option, by design for
     // "profile" (WHEP compat) but also for nothing else today.
-    const int opt_width = static_cast<int>(JsonNumberField(options_json, "width", 0));
-    const int opt_height = static_cast<int>(JsonNumberField(options_json, "height", 0));
+    int opt_width = static_cast<int>(JsonNumberField(options_json, "width", 0));
+    int opt_height = static_cast<int>(JsonNumberField(options_json, "height", 0));
+    // Keep width 128-byte aligned so BOTH luma (w) and YUV420p chroma (w/2) are 64-byte aligned.
+    if (opt_width > 0) opt_width = std::max(128, ((opt_width + 64) / 128) * 128);
+    if (opt_height > 0) opt_height = std::max(8, ((opt_height + 4) / 8) * 8);
     if (opt_width > 0) params.video_codec.width = opt_width;
     if (opt_height > 0) params.video_codec.height = opt_height;
     const int opt_fps = static_cast<int>(JsonNumberField(options_json, "fps", 0));
@@ -555,6 +558,22 @@ class Bridge {
       params.filter_complex = opt_filter;
       const std::string opt_wm = JsonStringField(options_json, "watermarkImage");
       if (!opt_wm.empty()) params.filter_inputs.push_back(opt_wm);
+    } else if (vcodec != "copy" && vcodec != "none" && (opt_width > 0 || opt_height > 0)) {
+      // Setting encoder width/height without a scale filter crops the top-left
+      // region of larger source frames. Auto-insert an aspect-preserving scale
+      // (+ letterbox pad when both dimensions are fixed) so callers that only
+      // pass width/height (e.g. MCP/agent tools or presets) always get full frames.
+      if (opt_width > 0 && opt_height > 0) {
+        const std::string w = std::to_string(opt_width);
+        const std::string h = std::to_string(opt_height);
+        params.filter_complex = "[0:v]scale=" + w + ":" + h +
+                                ":force_original_aspect_ratio=decrease,pad=" + w + ":" + h +
+                                ":(ow-iw)/2:(oh-ih)/2,format=yuv420p";
+      } else if (opt_width > 0) {
+        params.filter_complex = "[0:v]scale=" + std::to_string(opt_width) + ":-2,format=yuv420p";
+      } else {
+        params.filter_complex = "[0:v]scale=-2:" + std::to_string(opt_height) + ",format=yuv420p";
+      }
     }
     // A cancelled FILE job should still leave a playable container; a live
     // endpoint has no trailer to write.

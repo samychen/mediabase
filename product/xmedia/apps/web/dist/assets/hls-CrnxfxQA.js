@@ -43,6 +43,16 @@ function attachHlsJs(url, video, onError, lowLatencyMode) {
   });
   return {
     kind: "hls.js",
+    getLatencyMs() {
+      if (typeof hls.latency === "number" && Number.isFinite(hls.latency) && hls.latency >= 0) {
+        return Math.round(hls.latency * 1e3);
+      }
+      if (video.buffered.length > 0) {
+        const end = video.buffered.end(video.buffered.length - 1);
+        if (Number.isFinite(end)) return Math.max(0, Math.round((end - video.currentTime) * 1e3));
+      }
+      return null;
+    },
     dispose() {
       hls.destroy();
     }
@@ -94,6 +104,14 @@ function startHls(url, video, onError) {
     loadNative();
     return {
       kind: "native",
+      getLatencyMs() {
+        if (fallbackHandle == null ? void 0 : fallbackHandle.getLatencyMs) return fallbackHandle.getLatencyMs();
+        if (video.buffered.length > 0) {
+          const end = video.buffered.end(video.buffered.length - 1);
+          if (Number.isFinite(end)) return Math.max(0, Math.round((end - video.currentTime) * 1e3));
+        }
+        return null;
+      },
       dispose() {
         disposed = true;
         clearTimer();
@@ -118,4 +136,4 @@ export {
   isHlsSupported as i,
   startHls as s
 };
-//# sourceMappingURL=hls-Bz63Z4kb.js.map
+//# sourceMappingURL=hls-CrnxfxQA.js.map

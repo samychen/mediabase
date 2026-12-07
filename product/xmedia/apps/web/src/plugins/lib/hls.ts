@@ -3,6 +3,7 @@ import Hls from 'hls.js'
 
 export interface HlsHandle {
   kind: 'hls.js' | 'native'
+  getLatencyMs?: () => number | null
   dispose: () => void
 }
 
@@ -56,6 +57,16 @@ function attachHlsJs(
   video.play().catch(() => {})
   return {
     kind: 'hls.js',
+    getLatencyMs() {
+      if (typeof hls.latency === 'number' && Number.isFinite(hls.latency) && hls.latency >= 0) {
+        return Math.round(hls.latency * 1000)
+      }
+      if (video.buffered.length > 0) {
+        const end = video.buffered.end(video.buffered.length - 1)
+        if (Number.isFinite(end)) return Math.max(0, Math.round((end - video.currentTime) * 1000))
+      }
+      return null
+    },
     dispose() {
       hls.destroy()
     },
@@ -118,6 +129,14 @@ export function startHls(
 
     return {
       kind: 'native',
+      getLatencyMs() {
+        if (fallbackHandle?.getLatencyMs) return fallbackHandle.getLatencyMs()
+        if (video.buffered.length > 0) {
+          const end = video.buffered.end(video.buffered.length - 1)
+          if (Number.isFinite(end)) return Math.max(0, Math.round((end - video.currentTime) * 1000))
+        }
+        return null
+      },
       dispose() {
         disposed = true
         clearTimer()
