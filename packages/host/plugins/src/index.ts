@@ -19,11 +19,16 @@ import type {
   PluginDescriptor,
   PluginProbe,
   PluginService,
+  RegistryService,
 } from '@mediabase/protocol'
 import { SandboxedPlugin, type SandboxOptions } from './sandbox-host.ts'
+import { PluginMarketStore, type InstalledPluginRecord } from './market.js'
+import { DshToolAdapter } from './dsh-adapter.js'
 import { parse, z, type Schema } from '@mediabase/schema'
 import { RpcCode, RpcError } from '@mediabase/rpc'
 import type {} from '@mediabase/api'
+export * from './market.js'
+export * from './dsh-adapter.js'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -442,8 +447,49 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
     ...(childOptions === undefined ? {} : { sandbox: childOptions }),
   }
   const log = ctx.log.child(name)
+  const appHome = (ctx.get('appPaths') as { home?: string } | undefined)?.home ?? join(homedir(), '.mediabase')
+  const market = new PluginMarketStore(appHome)
+  const toolRegistry = ctx.get('tools') as RegistryService | undefined
+  const dshAdapter = toolRegistry ? new DshToolAdapter(toolRegistry, log) : null
   const loaded = new Map<string, LoadedPlugin>()
   const state = new Map<string, 'loaded' | 'unloaded' | 'error'>()
+
+  function pkgDirOf(rec: InstalledPluginRecord): string {
+    return join(rec.installDir, 'node_modules', ...rec.packageName.split('/'))
+  }
+
+  function registerMarketEntry(rec: InstalledPluginRecord): boolean {
+    if (!rec.entryModule || rec.compatibility !== 'xmedia-native') return false
+    const idx = config.catalog.findIndex((e) => e.id === rec.id)
+    const entry: PluginEntry = {
+      id: rec.id,
+      description: rec.description || `${rec.packageName}@${rec.version}`,
+      module: rec.entryModule,
+    }
+    if (idx >= 0) config.catalog[idx] = entry
+    else config.catalog.push(entry)
+    return true
+  }
+
+  async function mountDshIfApplicable(rec: InstalledPluginRecord): Promise<string[]> {
+    if (!dshAdapter || rec.compatibility === 'xmedia-native') return []
+    if (!rec.entryModule && !rec.hasDshBundle) return []
+    const handle = await dshAdapter.mount({ id: rec.id, pkgDir: pkgDirOf(rec), ...(rec.entryModule ? { entryModule: rec.entryModule } : {}) })
+    return handle.tools
+  }
+
+  // Register previously installed native & DSH tool plugins on boot
+  for (const rec of market.listInstalled()) {
+    if (registerMarketEntry(rec) && rec.enabled) {
+      void Promise.resolve().then(() => load(entryOf(rec.id))).catch((e) => {
+        log.warn(`自启动已安装插件失败: ${rec.id}`, { error: e instanceof Error ? e.message : String(e) })
+      })
+    } else if (rec.enabled && rec.compatibility === 'dsh-tool') {
+      void Promise.resolve().then(() => mountDshIfApplicable(rec)).catch((e) => {
+        log.warn(`自启动 DSH 工具插件失败: ${rec.id}`, { error: e instanceof Error ? e.message : String(e) })
+      })
+    }
+  }
   /**
    * Live introspection for sandboxed plugins. Deliberately derived from the
    * SandboxedPlugin at read time: a crashed child must not keep reporting "loaded".
@@ -809,15 +855,158 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
       params: z.object({}),
       handler: () => sandboxStatuses(),
     }),
+    ctx.api.register({
+      name: 'plugins.market.search',
+      description: '搜索 DSH 社区插件目录、npm 及自定义插件市场索引',
+      params: z.object({
+        query: z.string().description('搜索关键词'),
+        compat: z.string().description('兼容级别过滤：all / xmedia-native / dsh-tool / dsh-only'),
+        refresh: z.boolean().description('是否强制刷新索引缓存'),
+      }),
+      handler: (p) => market.search({
+        ...(p.query !== undefined ? { query: p.query } : {}),
+        ...(p.compat !== undefined ? { compat: p.compat } : {}),
+        ...(p.refresh !== undefined ? { refresh: p.refresh } : {}),
+      }),
+    }),
+    ctx.api.register({
+      name: 'plugins.market.sources',
+      description: '查看、新增、删除或启停插件市场索引源',
+      mutates: true,
+      params: z.object({
+        action: z.string().description('list(默认) / add / remove / toggle'),
+        id: z.string().description('索引源 id（remove/toggle 时必填）'),
+        name: z.string().description('索引源名称（add 时可选）'),
+        url: z.string().description('索引源 JSON 地址（add 时必填）'),
+        enabled: z.boolean().description('是否启用（toggle 时必填）'),
+      }),
+      handler: (p) => {
+        const action = p.action ?? 'list'
+        if (action === 'add') {
+          if (!p.url) throw RpcError.invalidParams('plugins.market.sources: add 需要 url')
+          return { sources: market.addSource({ name: p.name ?? '', url: p.url }) }
+        }
+        if (action === 'remove') {
+          if (!p.id) throw RpcError.invalidParams('plugins.market.sources: remove 需要 id')
+          return { sources: market.removeSource(p.id) }
+        }
+        if (action === 'toggle') {
+          if (!p.id || p.enabled === undefined) throw RpcError.invalidParams('plugins.market.sources: toggle 需要 id 与 enabled')
+          return { sources: market.toggleSource(p.id, p.enabled) }
+        }
+        return { sources: market.listSources() }
+      },
+    }),
+    ctx.api.register({
+      name: 'plugins.market.installed',
+      description: '列出通过插件市场下载安装的插件及其权限扫描、桥接工具与运行状态',
+      params: z.object({}),
+      handler: () => ({
+        pluginsDir: market.pluginsDir,
+        items: market.listInstalled().map((rec) => {
+          const adaptedTools = dshAdapter?.toolsOf(rec.id) ?? []
+          const runtimeState = config.catalog.some((e) => e.id === rec.id)
+            ? reportedState(rec.id)
+            : (dshAdapter?.isMounted(rec.id) ? 'adapted' : 'not-loaded')
+          return { ...rec, adaptedTools, runtimeState }
+        }),
+      }),
+    }),
+    ctx.api.register({
+      name: 'plugins.market.install',
+      description: '按 npm 包名安全下载安装插件（禁用安装脚本，自动扫描权限与兼容性；原生插件与 DSH 工具插件即时热加载）',
+      mutates: true,
+      params: z.object({
+        packageName: z.string().required().description('npm 包名，如 dshmarket 或 @scope/pkg'),
+        source: z.string().description('可选来源标识'),
+      }),
+      handler: async (p) => {
+        let rec: InstalledPluginRecord
+        try {
+          rec = await market.install(p.packageName, p.source)
+        } catch (e) {
+          throw RpcError.invalidParams(e instanceof Error ? e.message : String(e))
+        }
+        let hotLoaded = false
+        let adaptedTools: string[] = []
+        let loadError = ''
+        if (registerMarketEntry(rec) && rec.enabled) {
+          try {
+            await load(entryOf(rec.id))
+            hotLoaded = true
+          } catch (e) {
+            loadError = e instanceof Error ? e.message : String(e)
+          }
+        } else if (rec.enabled && rec.compatibility === 'dsh-tool') {
+          try {
+            adaptedTools = await mountDshIfApplicable(rec)
+            hotLoaded = adaptedTools.length > 0
+          } catch (e) {
+            loadError = e instanceof Error ? e.message : String(e)
+          }
+        }
+        return { plugin: rec, hotLoaded, adaptedTools, ...(loadError ? { loadError } : {}) }
+      },
+    }),
+    ctx.api.register({
+      name: 'plugins.market.uninstall',
+      description: '卸载并删除通过插件市场安装的插件（同步回收桥接的 AI 工具）',
+      mutates: true,
+      params: z.object({
+        id: z.string().required().description('已安装插件 id 或包名'),
+      }),
+      handler: async (p) => {
+        if (loaded.has(p.id)) await unload(p.id)
+        dshAdapter?.unmount(p.id)
+        const idx = config.catalog.findIndex((e) => e.id === p.id)
+        if (idx >= 0) config.catalog.splice(idx, 1)
+        return { uninstalled: market.uninstall(p.id) }
+      },
+    }),
+    ctx.api.register({
+      name: 'plugins.market.toggle',
+      description: '启用或停用已安装的插件（原生插件与 DSH 工具插件即时热加载/卸载）',
+      mutates: true,
+      params: z.object({
+        id: z.string().required().description('插件 id'),
+        enabled: z.boolean().required().description('true 启用 / false 停用'),
+      }),
+      handler: async (p) => {
+        const rec = market.setEnabled(p.id, p.enabled)
+        if (!rec) throw RpcError.notFound(`未找到已安装插件: ${p.id}`)
+        let runtimeState = 'not-loaded'
+        let adaptedTools: string[] = []
+        if (registerMarketEntry(rec)) {
+          if (p.enabled) await load(entryOf(rec.id))
+          else await unload(rec.id)
+          runtimeState = reportedState(rec.id)
+        } else if (rec.compatibility === 'dsh-tool' || rec.hasDshBundle || rec.entryModule) {
+          if (p.enabled) {
+            adaptedTools = await mountDshIfApplicable(rec)
+            runtimeState = dshAdapter?.isMounted(rec.id) ? 'adapted' : 'not-loaded'
+          } else {
+            dshAdapter?.unmount(rec.id)
+            runtimeState = 'not-loaded'
+          }
+        }
+        return { plugin: rec, runtimeState, adaptedTools }
+      },
+    }),
   ]
 
   ctx.capabilities.register({
     id: 'plugins',
-    title: '运行时插件管理',
-    description: '在运行时 load/unload/reload Cordis 插件,卸载即销毁 Fiber 并回收其一切副作用',
+    title: '运行时插件管理与市场',
+    description: '在运行时 load/unload/reload Cordis 插件，并提供 DSH/npm 插件市场搜索、安全下载与权限扫描',
     services: ['plugins'],
-    api: ['plugins.list', 'plugins.load', 'plugins.unload', 'plugins.reload', 'plugins.probe', 'plugins.call', 'plugins.sandboxStatus'],
+    api: [
+      'plugins.list', 'plugins.load', 'plugins.unload', 'plugins.reload', 'plugins.probe', 'plugins.call', 'plugins.sandboxStatus',
+      'plugins.market.search', 'plugins.market.sources', 'plugins.market.installed', 'plugins.market.install', 'plugins.market.uninstall', 'plugins.market.toggle',
+    ],
   })
 
-  ctx.effect(() => () => disposers.forEach((d) => d()), `${name}: api`)
+  ctx.effect(() => () => {
+    dshAdapter?.unmountAll()
+    disposers.forEach((d) => d())
+  }, `${name}: api`)
 }

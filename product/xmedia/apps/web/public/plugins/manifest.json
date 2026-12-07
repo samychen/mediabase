@@ -9,6 +9,7 @@
     "bake.js",
     "config.js",
     "studio.js",
+    "market.js",
     "engine.js"
   ]
 }

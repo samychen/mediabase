@@ -40,6 +40,7 @@ export default defineConfig({
         'plugins/bake': resolve(__dirname, 'src/plugins/bake.ts'),
         'plugins/config': resolve(__dirname, 'src/plugins/config.ts'),
         'plugins/studio': resolve(__dirname, 'src/plugins/studio.ts'),
+        'plugins/market': resolve(__dirname, 'src/plugins/market.ts'),
         'plugins/engine': resolve(__dirname, 'src/plugins/engine.ts'),
         'plugins/lib/mse': resolve(__dirname, 'src/plugins/lib/mse.ts'),
         'plugins/lib/sync-math': resolve(__dirname, 'src/plugins/lib/sync-math.ts'),
