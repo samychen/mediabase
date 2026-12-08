@@ -434,7 +434,7 @@ function runNpmInstall(installDir: string, spec: string): Promise<{ stdout: stri
     const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm'
     execFile(
       npmBin,
-      ['install', '--prefix', installDir, '--ignore-scripts', '--no-audit', '--no-fund', spec],
+      ['install', '--prefix', installDir, '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--no-fund', spec],
       { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) {

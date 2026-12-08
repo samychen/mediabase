@@ -1181,7 +1181,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
       }
     }
 
-    if (low === '/status' || /流服务状态|推流状态|一键诊断|检查.*状态|状态汇总/.test(q)) {
+    if (low === '/status' || (!/cua|桌面|mcp|工具|插件|浏览器|obs/i.test(q) && /流服务状态|推流状态|一键诊断|检查.*(?:流|推流|服务|系统|mediamtx).*状态|状态汇总/.test(q))) {
       const t0 = Date.now()
       const [mtxRes, pathsRes, jobsRes] = await Promise.all([
         call<{ status?: { online?: boolean; pid?: number; api?: string } }>('mediamtx.status').catch(() => null),
@@ -1618,7 +1618,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
     }
   }
 
-  const scanModels = async (manual = true): Promise<void> => {
+  const scanModels = async (_manual = true): Promise<void> => {
     if (scanningModels) return
     scanningModels = true
     const btn = $<HTMLButtonElement>('cp-scan-btn')

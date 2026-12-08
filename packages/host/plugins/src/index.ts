@@ -451,13 +451,14 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
   const log = ctx.log.child(name)
   const appHome = (ctx.get('appPaths') as { home?: string } | undefined)?.home ?? join(homedir(), '.mediabase')
   const market = new PluginMarketStore(appHome)
-  const toolRegistry = ctx.get('tools') as RegistryService | undefined
-  const dshAdapter = toolRegistry ? new DshToolAdapter(toolRegistry, log, ctx.api) : null
-  const cuaBridge = toolRegistry
-    ? new CuaDriverBridge(toolRegistry, log, { configFile: join(appHome, 'cua-bridge.json') })
-    : null
+  let dshAdapter: DshToolAdapter | null = null
+  let cuaBridge: CuaDriverBridge | null = null
+  let toolsInitialized = false
   const loaded = new Map<string, LoadedPlugin>()
   const state = new Map<string, 'loaded' | 'unloaded' | 'error'>()
+
+  let resolveDshBoot!: () => void
+  const dshBootDone = new Promise<void>((res) => { resolveDshBoot = res })
 
   function pkgDirOf(rec: InstalledPluginRecord): string {
     return join(rec.installDir, 'node_modules', ...rec.packageName.split('/'))
@@ -481,30 +482,57 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
     return true
   }
 
+  function ensureToolsServices(explicit?: RegistryService): void {
+    if (toolsInitialized) return
+    const reg = explicit ?? (ctx.get('tools') as RegistryService | undefined)
+    if (!reg) return
+    toolsInitialized = true
+    dshAdapter = new DshToolAdapter(reg, log, ctx.api)
+    cuaBridge = new CuaDriverBridge(reg, log, { configFile: join(appHome, 'cua-bridge.json') })
+
+    const mounts: Array<Promise<unknown>> = []
+    for (const rec of market.listInstalled()) {
+      if (rec.enabled && rec.compatibility !== 'xmedia-native' && (rec.compatibility === 'dsh-tool' || rec.hasDshBundle || rec.entryModule)) {
+        mounts.push(
+          mountDshIfApplicable(rec).catch((e) => {
+            log.warn(`自启动 DSH 插件失败: ${rec.id}`, { error: e instanceof Error ? e.message : String(e) })
+          }),
+        )
+      }
+    }
+    void Promise.allSettled(mounts).then(() => resolveDshBoot())
+
+    if (cuaBridge.getConfig().autoConnect && cuaBridge.status().installed) {
+      void Promise.resolve().then(() => cuaBridge?.connect()).catch((e) => {
+        log.warn('宿主启动时自动连接 Cua Driver 失败', { error: e instanceof Error ? e.message : String(e) })
+      })
+    }
+  }
+
   async function mountDshIfApplicable(rec: InstalledPluginRecord): Promise<string[]> {
+    ensureToolsServices()
     if (!dshAdapter || rec.compatibility === 'xmedia-native') return []
     if (!rec.entryModule && !rec.hasDshBundle) return []
     const handle = await dshAdapter.mount({ id: rec.id, pkgDir: pkgDirOf(rec), ...(rec.entryModule ? { entryModule: rec.entryModule } : {}) })
     return handle.tools
   }
 
-  // Register previously installed native & DSH tool/webServer plugins on boot
+  // Auto-start native xmedia plugins immediately
   for (const rec of market.listInstalled()) {
     if (registerMarketEntry(rec) && rec.enabled) {
       void Promise.resolve().then(() => load(entryOf(rec.id))).catch((e) => {
         log.warn(`自启动已安装插件失败: ${rec.id}`, { error: e instanceof Error ? e.message : String(e) })
       })
-    } else if (rec.enabled && (rec.compatibility === 'dsh-tool' || rec.hasDshBundle)) {
-      void Promise.resolve().then(() => mountDshIfApplicable(rec)).catch((e) => {
-        log.warn(`自启动 DSH 插件失败: ${rec.id}`, { error: e instanceof Error ? e.message : String(e) })
-      })
     }
   }
-  if (cuaBridge && cuaBridge.getConfig().autoConnect && cuaBridge.status().installed) {
-    void Promise.resolve().then(() => cuaBridge.connect()).catch((e) => {
-      log.warn('宿主启动时自动连接 Cua Driver 失败', { error: e instanceof Error ? e.message : String(e) })
-    })
-  }
+
+  // Bind DSH adapter & Cua Driver bridge regardless of whether @mediabase/tools
+  // loads before or after @mediabase/plugins in Cordis startup order.
+  ensureToolsServices()
+  ctx.inject(['tools'], (tCtx) => {
+    const reg = tCtx.get('tools') as RegistryService | undefined
+    if (reg) ensureToolsServices(reg)
+  })
   /**
    * Live introspection for sandboxed plugins. Deliberately derived from the
    * SandboxedPlugin at read time: a crashed child must not keep reporting "loaded".
@@ -950,19 +978,19 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
       },
     }),
     ctx.api.httpRoute({
-      prefix: '/plugins',
-      description: '安全代理已启用插件的静态资源（如 /plugins/<pkg>/assets/* 的视频/图片/音频/样式）',
+      prefix: '/api/plugins.assets',
+      description: '安全代理已启用插件的静态资源（如 /api/plugins.assets/<pkg>/* 的视频/图片/音频/样式）',
       handler: (req): ApiHttpResponse => {
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           return { status: 405, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'method not allowed' }) }
         }
-        const rest = req.path.slice('/plugins/'.length)
-        const m = /^([^/]+)\/assets\/(.+)$/.exec(rest)
+        const rest = req.path.slice('/api/plugins.assets/'.length)
+        const m = /^([^/]+)\/(.+)$/.exec(rest)
         if (!m) {
           return { status: 404, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'asset path not found' }) }
         }
         const pkgKey = decodeURIComponent(m[1]!)
-        const relPath = decodeURIComponent(m[2]!)
+        const relPath = decodeURIComponent(m[2]!).replace(/^assets\//, '')
         const rec = market.listInstalled().find((r) => r.enabled && (r.id === pkgKey || r.packageName === pkgKey))
         if (!rec) {
           return { status: 404, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'plugin not active' }) }
@@ -982,19 +1010,23 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
       name: 'plugins.market.clients',
       description: '列出当前已启用且包含 dsh.client 前端入口的插件',
       params: z.object({}),
-      handler: () => ({
-        clients: market.listInstalled()
-          .filter((rec) => rec.enabled)
-          .map((rec) => ({ rec, clientPath: clientModuleOf(rec) }))
-          .filter((x): x is { rec: InstalledPluginRecord; clientPath: string } => Boolean(x.clientPath))
-          .map(({ rec }) => ({
-            id: rec.id,
-            packageName: rec.packageName,
-            version: rec.version,
-            description: rec.description,
-            url: `/api/plugins.client/${encodeURIComponent(rec.id)}`,
-          })),
-      }),
+      handler: async () => {
+        ensureToolsServices()
+        await Promise.race([dshBootDone, new Promise<void>((r) => setTimeout(r, 3000))])
+        return {
+          clients: market.listInstalled()
+            .filter((rec) => rec.enabled)
+            .map((rec) => ({ rec, clientPath: clientModuleOf(rec) }))
+            .filter((x): x is { rec: InstalledPluginRecord; clientPath: string } => Boolean(x.clientPath))
+            .map(({ rec }) => ({
+              id: rec.id,
+              packageName: rec.packageName,
+              version: rec.version,
+              description: rec.description,
+              url: `/api/plugins.client/${encodeURIComponent(rec.id)}`,
+            })),
+        }
+      },
     }),
     ctx.api.register({
       name: 'plugins.market.installed',
@@ -1038,7 +1070,7 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
           } catch (e) {
             loadError = e instanceof Error ? e.message : String(e)
           }
-        } else if (rec.enabled && (rec.compatibility === 'dsh-tool' || rec.hasDshBundle)) {
+        } else if (rec.enabled && (rec.compatibility === 'dsh-tool' || rec.hasDshBundle || rec.entryModule)) {
           try {
             adaptedTools = await mountDshIfApplicable(rec)
             hotLoaded = adaptedTools.length > 0 || (dshAdapter?.routesOf(rec.id).length ?? 0) > 0
@@ -1127,7 +1159,7 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
         let loadError = ''
         if (registerMarketEntry(rec) && rec.enabled) {
           try { await load(entryOf(rec.id)) } catch (e) { loadError = e instanceof Error ? e.message : String(e) }
-        } else if (rec.enabled && (rec.compatibility === 'dsh-tool' || rec.hasDshBundle)) {
+        } else if (rec.enabled && (rec.compatibility === 'dsh-tool' || rec.hasDshBundle || rec.entryModule)) {
           try { adaptedTools = await mountDshIfApplicable(rec) } catch (e) { loadError = e instanceof Error ? e.message : String(e) }
         }
         return { plugin: rec, adaptedTools, ...(loadError ? { loadError } : {}) }
@@ -1137,15 +1169,18 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
       name: 'cua.status',
       description: '查询本机 Cua Driver 安装状态、MCP 连接状态、自动重连配置与已桥接的桌面控制工具',
       params: z.object({}),
-      handler: () => cuaBridge?.status() ?? {
-        installed: false,
-        binary: null,
-        connected: false,
-        reconnecting: false,
-        reconnectAttempts: 0,
-        pid: null,
-        tools: [],
-        config: { autoConnect: false, autoReconnect: true },
+      handler: () => {
+        ensureToolsServices()
+        return cuaBridge?.status() ?? {
+          installed: false,
+          binary: null,
+          connected: false,
+          reconnecting: false,
+          reconnectAttempts: 0,
+          pid: null,
+          tools: [],
+          config: { autoConnect: false, autoReconnect: true },
+        }
       },
     }),
     ctx.api.register({
@@ -1158,6 +1193,7 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
         binary: z.string().description('可选自定义 cua-driver 可执行文件路径'),
       }),
       handler: (p) => {
+        ensureToolsServices()
         if (!cuaBridge) throw new RpcError(RpcCode.UNAVAILABLE, 'tools 服务未就绪，无法配置 Cua Driver')
         cuaBridge.setConfig({
           ...(p.autoConnect !== undefined ? { autoConnect: p.autoConnect } : {}),
@@ -1175,6 +1211,7 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
         binary: z.string().description('可选 cua-driver 可执行文件路径'),
       }),
       handler: async (p) => {
+        ensureToolsServices()
         if (!cuaBridge) throw new RpcError(RpcCode.UNAVAILABLE, 'tools 服务未就绪，无法桥接 Cua Driver')
         try {
           return await cuaBridge.connect({ ...(p.binary ? { binary: p.binary } : {}) })
@@ -1188,7 +1225,10 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
       description: '断开 Cua Driver MCP 连接并卸载已桥接的 cua.* 工具',
       mutates: true,
       params: z.object({}),
-      handler: () => ({ disconnected: cuaBridge?.disconnect() ?? false, status: cuaBridge?.status() ?? null }),
+      handler: () => {
+        ensureToolsServices()
+        return { disconnected: cuaBridge?.disconnect() ?? false, status: cuaBridge?.status() ?? null }
+      },
     }),
   ]
 

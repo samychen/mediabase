@@ -221,15 +221,25 @@ describe('DshToolAdapter', () => {
       }))
       writeFileSync(join(pkgDir, 'client.js'), 'module.exports = function apply() {}')
       writeFileSync(join(pkgDir, 'bundle.mjs'), `
+        import { resolveDshHome, dshHomePath, dshPath } from '@deepseek-ai/dsh-home-paths';
         export function apply(ctx) {
           ctx.inject(['webServer'], (webCtx) => {
             webCtx.webServer.register({
               path: '/dsh-pet/ping',
               kind: 'exact',
-              resource: () => new Response(JSON.stringify({ ok: true, mood: 'happy' }), {
-                status: 200,
-                headers: { 'content-type': 'application/json' },
-              }),
+              resource: async (req) => {
+                if (req.method === 'POST') {
+                  const data = await req.json();
+                  return new Response(JSON.stringify({ ok: true, visible: data.visible, home: resolveDshHome(), cfg: dshHomePath('pet'), state: dshPath('state', 'pet') }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                  });
+                }
+                return new Response(JSON.stringify({ ok: true, mood: 'happy' }), {
+                  status: 200,
+                  headers: { 'content-type': 'application/json' },
+                });
+              },
             });
           });
         }
@@ -248,6 +258,21 @@ describe('DshToolAdapter', () => {
       const resp = await route!.handler({ method: 'GET', path: '/dsh-pet/ping', query: new URLSearchParams(), headers: {}, body: new Uint8Array(0) })
       expect(resp.status).toBe(200)
       expect(JSON.parse(Buffer.from(resp.body).toString('utf8'))).toEqual({ ok: true, mood: 'happy' })
+
+      const postResp = await route!.handler({
+        method: 'POST',
+        path: '/dsh-pet/ping',
+        query: new URLSearchParams(),
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify({ visible: true })),
+      })
+      expect(postResp.status).toBe(200)
+      const postJson = JSON.parse(Buffer.from(postResp.body).toString('utf8')) as Record<string, unknown>
+      expect(postJson.ok).toBe(true)
+      expect(postJson.visible).toBe(true)
+      expect(typeof postJson.home).toBe('string')
+      expect(String(postJson.cfg)).toContain('pet')
+      expect(String(postJson.state)).toContain('state')
 
       expect(adapter.unmount('dsh-pet-demo')).toBe(true)
       expect(registeredRoutes.has('/dsh-pet/ping')).toBe(false)

@@ -692,7 +692,7 @@ ffprobe 解码断言；无工具链时断言诚实拒绝）→ （有 MediaMTX �
 ### 2. 插件市场与 DSH 生态适配（`plugins.market.*`）
 - **多源索引与安全安装**：兼容 DSH Format 1 社区目录与 npm 实时检索，支持自定义索引源、包详情与 README 预览、许可证展示、静态权限扫描（`fs`/`exec`/`network`/`env`），安装全程强制 `--ignore-scripts`。
 - **更新检测与一键升级**：支持 `plugins.market.checkUpdates` / `plugins.market.upgrade`（保留启用状态并自动热重载）。
-- **后端工具与路由桥接**：`DshToolAdapter` 自动将 DSH 插件工具注册到 `ctx.tools`（同步暴露给 AI Copilot 与 `/mcp`），并将插件 `webServer` 路由与 `/plugins/<pkg>/assets/*` 静态媒体资源安全代理到宿主 HTTP 服务。
+- **后端工具与路由桥接**：`DshToolAdapter` 自动将 DSH 插件工具注册到 `ctx.tools`（同步暴露给 AI Copilot 与 `/mcp`），并将插件 `webServer` 路由与 `/api/plugins.assets/<pkg>/*` 静态媒体资源安全代理到宿主 HTTP 服务。
 - **按需懒加载 React 18 前端渲染器**：`dsh-client.ts` 仅在启用含 `dsh.client` 的插件时动态加载官方 React 18（`react-dom/client`）与 `ErrorBoundary`，完整支持 `shell.overlay`、`conversation.input.right` 与 `settings.section`（在「已安装 → ⚙ 插件配置」弹窗中按需挂载）。
 
 ### 3. Cua Driver 桌面控制桥接（`cua.*`）

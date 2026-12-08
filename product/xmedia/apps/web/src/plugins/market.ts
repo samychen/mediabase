@@ -123,7 +123,6 @@ const plugin: UiPanelDef = {
 
   mount(el, ctx) {
     const { call, show } = ctx
-    let activeTab: 'discover' | 'installed' | 'sources' = 'discover'
     let query = ''
     let compatFilter = 'all'
     let categoryFilter = 'all'
@@ -271,7 +270,6 @@ const plugin: UiPanelDef = {
     }
 
     const switchTab = (tab: 'discover' | 'installed' | 'sources'): void => {
-      activeTab = tab
       $('mk-tab-discover').className = tab === 'discover' ? 'btn primary' : 'btn'
       $('mk-tab-installed').className = tab === 'installed' ? 'btn primary' : 'btn'
       $('mk-tab-sources').className = tab === 'sources' ? 'btn primary' : 'btn'

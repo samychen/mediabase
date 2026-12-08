@@ -298,7 +298,7 @@ function createRequireShim(rt: ReactRuntimeBundle, pkgName: string) {
     }
     return {}
   }) as ((specifier: string) => unknown) & { asset?: (p: string) => string }
-  reqFn.asset = (relPath: string) => `/plugins/${encodeURIComponent(pkgName)}/assets/${relPath.replace(/^\/+/, '')}`
+  reqFn.asset = (relPath: string) => `/api/plugins.assets/${encodeURIComponent(pkgName)}/${relPath.replace(/^\/+/, '')}`
   return reqFn
 }
 
@@ -336,14 +336,72 @@ async function loadAndExecuteClientBundle(
     },
   }
 
+  const langTag = navigator.language || 'zh-CN'
+  const dictMap = new Map<string, string>()
+  const flattenDict = (obj: unknown, prefix = ''): void => {
+    if (!obj || typeof obj !== 'object') return
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      const full = prefix ? `${prefix}.${k}` : k
+      if (typeof v === 'string') dictMap.set(full, v)
+      else if (v && typeof v === 'object') flattenDict(v, full)
+    }
+  }
+  const translate = (key: string, paramsOrFallback?: unknown): string => {
+    const raw = dictMap.get(key)
+    if (raw !== undefined) {
+      if (paramsOrFallback && typeof paramsOrFallback === 'object') {
+        return raw.replace(/\{(\w+)\}/g, (_, k: string) => String((paramsOrFallback as Record<string, unknown>)[k] ?? `{${k}}`))
+      }
+      return raw
+    }
+    return typeof paramsOrFallback === 'string' ? paramsOrFallback : key
+  }
+  const localeFn = Object.assign(
+    (key: string, paramsOrFallback?: unknown): string => translate(key, paramsOrFallback),
+    {
+      current: langTag,
+      locale: langTag,
+      language: langTag,
+      t: translate,
+      define: (_lang: string, messages?: unknown) => {
+        flattenDict(messages)
+        return () => {}
+      },
+      bind: (thisArgOrLang?: unknown, messages?: unknown) => {
+        if (typeof thisArgOrLang === 'string' && messages && typeof messages === 'object') {
+          flattenDict(messages)
+          return () => {}
+        }
+        return (key: string, paramsOrFallback?: unknown) => translate(key, paramsOrFallback)
+      },
+      toString: () => langTag,
+    },
+  )
+
+  const providedServices = new Map<string, unknown>()
+  const provideService = (svcName: string, value?: unknown): void => {
+    if (!svcName) return
+    providedServices.set(svcName, value)
+    if (value !== undefined) clientCtx[svcName] = value
+  }
+  const getService = (svcName: string): unknown => {
+    if (providedServices.has(svcName)) return providedServices.get(svcName)
+    if (svcName === 'slots') return slotsApi
+    if (svcName === 'locale' || svcName === 'i18n') return localeFn
+    if (svcName === 'connection') return { call: shellCtx.call, on: shellCtx.on }
+    if (svcName === 'layout' || svcName === '@deepseek-ai/dsh-client-ui-layout') {
+      return { slots: slotsApi, registerSlot: slotsApi.register, register: slotsApi.register, overlay: getOverlayRoot() }
+    }
+    if (svcName === 'conversation' || svcName === '@deepseek-ai/dsh-client-ui-conversation') {
+      return { slots: slotsApi, registerSlot: slotsApi.register, register: slotsApi.register }
+    }
+    return clientCtx[svcName]
+  }
+
   const clientCtx: Record<string, unknown> = {
     slots: slotsApi,
-    locale: navigator.language || 'zh-CN',
-    i18n: {
-      locale: navigator.language || 'zh-CN',
-      t: (k: string, fallback?: string) => fallback ?? k,
-      define: () => {},
-    },
+    locale: localeFn,
+    i18n: localeFn,
     events: {
       on: shellCtx.on,
       once: (ev: string, fn: (p: unknown) => void) => {
@@ -354,7 +412,38 @@ async function loadAndExecuteClientBundle(
       emit: shellCtx.emit,
     },
     on: shellCtx.on,
+    once: (ev: string, fn: (p: unknown) => void) => {
+      const off = shellCtx.on(ev, (p) => { off(); fn(p) })
+      return off
+    },
+    off: () => {},
     emit: shellCtx.emit,
+    parallel: async (ev: string, ...args: unknown[]) => { shellCtx.emit(ev, args[0]) },
+    bail: (ev: string, ...args: unknown[]) => { shellCtx.emit(ev, args[0]); return undefined },
+    provide: provideService,
+    set: provideService,
+    get: getService,
+    reflect: {
+      get: getService,
+      set: provideService,
+      provide: provideService,
+    },
+    plugin(sub: unknown, cfg?: unknown) {
+      try {
+        if (typeof sub === 'function') {
+          const ret = (sub as (c: unknown, k?: unknown) => unknown)(clientCtx, cfg ?? {})
+          if (typeof ret === 'function') disposers.push(ret as () => void)
+        } else if (sub && typeof sub === 'object' && typeof (sub as { apply?: unknown }).apply === 'function') {
+          const ret = ((sub as { apply: (c: unknown, k?: unknown) => unknown }).apply)(clientCtx, cfg ?? {})
+          if (typeof ret === 'function') disposers.push(ret as () => void)
+        }
+      } catch (e) {
+        console.warn(`[xmedia dsh-client] 子插件挂载异常 (${info.packageName}):`, e)
+      }
+      return { dispose: () => {} }
+    },
+    isolate: () => clientCtx,
+    extend: () => clientCtx,
     effect(cb: () => void | (() => void)) {
       try {
         const cleanup = cb()
@@ -368,26 +457,22 @@ async function loadAndExecuteClientBundle(
       }
       return () => {}
     },
-    get(name: string) {
-      if (name === 'slots') return slotsApi
-      if (name === 'connection') return { call: shellCtx.call, on: shellCtx.on }
-      if (name === 'layout' || name === '@deepseek-ai/dsh-client-ui-layout') {
-        return { slots: slotsApi, registerSlot: slotsApi.register, register: slotsApi.register, overlay: getOverlayRoot() }
+    dispose: () => {},
+    log: (() => {
+      const l: Record<string, unknown> = {
+        info: (...a: unknown[]) => console.info(`[dsh:${info.packageName}]`, ...a),
+        warn: (...a: unknown[]) => console.warn(`[dsh:${info.packageName}]`, ...a),
+        error: (...a: unknown[]) => console.error(`[dsh:${info.packageName}]`, ...a),
+        debug: (...a: unknown[]) => console.debug(`[dsh:${info.packageName}]`, ...a),
       }
-      if (name === 'conversation' || name === '@deepseek-ai/dsh-client-ui-conversation') {
-        return { slots: slotsApi, registerSlot: slotsApi.register, register: slotsApi.register }
-      }
-      return undefined
-    },
-    log: {
-      info: (...a: unknown[]) => console.info(`[dsh:${info.packageName}]`, ...a),
-      warn: (...a: unknown[]) => console.warn(`[dsh:${info.packageName}]`, ...a),
-      error: (...a: unknown[]) => console.error(`[dsh:${info.packageName}]`, ...a),
-      debug: (...a: unknown[]) => console.debug(`[dsh:${info.packageName}]`, ...a),
-      child: () => clientCtx.log,
-    },
+      l.child = () => l
+      return Object.assign((_scope?: string) => l, l)
+    })(),
     config: {},
   }
+  clientCtx.root = clientCtx
+  clientCtx.scope = { dispose: () => {} }
+  clientCtx.fiber = { dispose: () => {} }
   clientCtx.logger = clientCtx.log
 
   ensureModuleLoaderGlobal()
@@ -462,7 +547,10 @@ async function loadAndExecuteClientBundle(
   }
 }
 
+let reloadSeq = 0
+
 export async function reloadDshClients(shellCtx: XMediaContext): Promise<void> {
+  const mySeq = ++reloadSeq
   while (activePluginCleanups.length > 0) {
     const d = activePluginCleanups.pop()
     try { d?.() } catch { /* ignore */ }
@@ -477,15 +565,21 @@ export async function reloadDshClients(shellCtx: XMediaContext): Promise<void> {
   const token = new URLSearchParams(location.search).get('token')
   const query = token ? `?token=${encodeURIComponent(token)}` : ''
   const res = await shellCtx.call<{ clients?: ClientPluginInfo[] }>('plugins.market.clients').catch(() => null)
+  if (mySeq !== reloadSeq) return
   const clients = Array.isArray(res?.clients) ? res.clients : []
   if (clients.length === 0) return
 
   // Lazy-load official React 18 only when at least one DSH client plugin is active.
   const rt = await loadReactRuntime()
+  if (mySeq !== reloadSeq) return
   getOverlayRoot()
   await Promise.allSettled(clients.map(async (info) => {
     try {
       const cleanup = await loadAndExecuteClientBundle(rt, info, shellCtx, query)
+      if (mySeq !== reloadSeq) {
+        try { cleanup() } catch { /* ignore */ }
+        return
+      }
       activePluginCleanups.push(cleanup)
     } catch (e) {
       console.warn(`[xmedia dsh-client] 加载 ${info.packageName} 前端失败:`, e)
