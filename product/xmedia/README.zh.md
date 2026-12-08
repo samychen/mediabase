@@ -679,3 +679,24 @@ ffprobe 解码断言；无工具链时断言诚实拒绝）→ （有 MediaMTX �
 | `publish.pause` 后 `status` 仍 `paused:false` | 同为协作式：暂停请求已受理，worker 在下一个包边界才真正挂起；阻塞中的网络读会先读完当前包。轮询会收敛为 `paused:true` |
 | 暂停中的任务 `elapsedMs` 不涨 | 预期行为：暂停时长被扣除，耗时只计实际编码时间 |
 | 远程浏览器打不开 | WHEP/HLS 基址必须是**浏览器**可达的地址，并放行 8888/8889 端口与 CORS |
+
+---
+
+## 十一、AI Copilot、插件市场与 Cua Driver 桌面控制
+
+### 1. 全局 AI Copilot 抽屉（`⌘K`）
+- **免密钥与多源模型**：内置 WorkBuddy/CodeBuddy/OpenCode 本地模型与 CLI 自动扫描（`agent.models.scan`），支持 CLI 后端自动挂载本机 `/mcp` 端点。
+- **长期记忆与多会话**：跨会话持久化至宿主磁盘 `~/.xmedia/agent-memory.json` 与会话存储；支持 `/status`、`/recordings`、`/sessions`、`/memory`、`/cua`、`/tools`、`/mcp` 等快捷指令。
+- **写操作审批与一键排障**：对 `mutates: true` 工具在执行前弹出审批确认卡（`agent.approve`）；底部控制台出现报错时支持一键发给 AI 自动诊断。
+
+### 2. 插件市场与 DSH 生态适配（`plugins.market.*`）
+- **多源索引与安全安装**：兼容 DSH Format 1 社区目录与 npm 实时检索，支持自定义索引源、包详情与 README 预览、许可证展示、静态权限扫描（`fs`/`exec`/`network`/`env`），安装全程强制 `--ignore-scripts`。
+- **更新检测与一键升级**：支持 `plugins.market.checkUpdates` / `plugins.market.upgrade`（保留启用状态并自动热重载）。
+- **后端工具与路由桥接**：`DshToolAdapter` 自动将 DSH 插件工具注册到 `ctx.tools`（同步暴露给 AI Copilot 与 `/mcp`），并将插件 `webServer` 路由与 `/plugins/<pkg>/assets/*` 静态媒体资源安全代理到宿主 HTTP 服务。
+- **按需懒加载 React 18 前端渲染器**：`dsh-client.ts` 仅在启用含 `dsh.client` 的插件时动态加载官方 React 18（`react-dom/client`）与 `ErrorBoundary`，完整支持 `shell.overlay`、`conversation.input.right` 与 `settings.section`（在「已安装 → ⚙ 插件配置」弹窗中按需挂载）。
+
+### 3. Cua Driver 桌面控制桥接（`cua.*`）
+- **按需 stdio MCP 桥接**：通过 `cua-driver mcp` 接入本机桌面控制能力，自动探测二进制路径（支持 `XMEDIA_CUA_BIN` / `CUA_DRIVER_BIN` / `~/.local/bin` / Homebrew / `PATH`），将工具挂载为 `cua.<name>`。
+- **读写分级审批**：`list_apps`、`screenshot`、`get_*` 等只读工具标记 `mutates: false`；`click`、`type`、`launch` 等交互修改动作标记 `mutates: true`，默认触发 Copilot 写操作审批确认卡。
+- **截图内联预览与自动重连**：Copilot 自动提取 MCP 图像载荷并支持点击灯箱放大（同时对传回纯文本模型的 base64 做裁剪脱敏）；支持在插件市场卡片开启「启动宿主时自动连接」与「异常退出指数退避自动重连」（持久化于 `~/.xmedia/cua-bridge.json`），并提供一键桌面快捷场景与 `/cua` 指令。
+

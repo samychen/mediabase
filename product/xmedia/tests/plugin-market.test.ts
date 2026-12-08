@@ -5,9 +5,11 @@ import { join } from 'node:path'
 import {
   classifyCompatibility,
   inspectInstalledPackage,
+  isNewerSemver,
   parseDshCatalog,
   parseNpmSearch,
   PluginMarketStore,
+  resolvePluginAssetFile,
   validatePackageSpec,
   type MarketSource,
 } from '../../../packages/host/plugins/src/market.ts'
@@ -102,6 +104,26 @@ describe('inspectInstalledPackage & PluginMarketStore', () => {
       expect(classifyCompatibility({ hasDshBundle: true, hasDshClient: false })).toBe('dsh-tool')
     } finally {
       rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('compares semver versions and safely resolves plugin static assets', () => {
+    expect(isNewerSemver('1.30.0', '1.29.0')).toBe(true)
+    expect(isNewerSemver('2.0.0', '1.99.9')).toBe(true)
+    expect(isNewerSemver('1.29.0', '1.29.0')).toBe(false)
+    expect(isNewerSemver('1.28.9', '1.29.0')).toBe(false)
+
+    const dir = mkdtempSync(join(tmpdir(), 'xm-asset-test-'))
+    try {
+      mkdirSync(join(dir, 'assets'), { recursive: true })
+      writeFileSync(join(dir, 'assets', 'pet-violet-dance.webm'), 'fake-webm')
+      const ok = resolvePluginAssetFile(dir, 'pet-violet-dance.webm')
+      expect(ok?.contentType).toBe('video/webm')
+      expect(ok?.filePath).toBe(join(dir, 'assets', 'pet-violet-dance.webm'))
+      expect(resolvePluginAssetFile(dir, '../etc/passwd')).toBeNull()
+      expect(resolvePluginAssetFile(dir, 'missing.png')).toBeNull()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

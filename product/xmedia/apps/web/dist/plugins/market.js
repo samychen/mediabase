@@ -45,6 +45,10 @@ const plugin = {
     let sourceHealth = [];
     let installed = [];
     let runtimePlugins = [];
+    let updateMap = /* @__PURE__ */ new Map();
+    let checkingUpdates = false;
+    let upgradingId = "";
+    let activeSettingsDispose = null;
     let cuaStatus = { installed: false, binary: null, connected: false, reconnecting: false, reconnectAttempts: 0, pid: null, tools: [], config: { autoConnect: false, autoReconnect: true } };
     let cuaBusy = false;
     let pluginsDir = "";
@@ -112,9 +116,12 @@ const plugin = {
           <div id="mk-cua-body" class="hint" style="margin:0">正在检测本机 cua-driver…</div>
         </div>
         <div class="panel">
-          <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">
-            <h2 style="margin:0">市场已安装插件</h2>
-            <span id="mk-dir-hint" class="label"></span>
+          <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">
+            <div class="row" style="gap:10px;align-items:center">
+              <h2 style="margin:0">市场已安装插件</h2>
+              <span id="mk-dir-hint" class="label"></span>
+            </div>
+            <button id="mk-check-updates" class="btn" style="padding:4px 10px;font-size:12px">🔄 检查更新</button>
           </div>
           <div id="mk-installed-list"></div>
         </div>
@@ -147,6 +154,16 @@ const plugin = {
             <button id="mk-d-close" class="cp-icon-btn">✕</button>
           </div>
           <div id="mk-d-body" style="padding:16px 18px;overflow:auto;flex:1"></div>
+        </div>
+      </div>
+
+      <div id="mk-settings-modal" class="cp-modal" style="display:none">
+        <div class="cp-modal-card" style="max-width:640px;max-height:85vh;display:flex;flex-direction:column">
+          <div class="cp-modal-head">
+            <strong id="mk-s-title">插件配置</strong>
+            <button id="mk-s-close" class="cp-icon-btn">✕</button>
+          </div>
+          <div id="mk-s-body" style="padding:16px 18px;overflow:auto;flex:1"></div>
         </div>
       </div>
     `;
@@ -304,6 +321,10 @@ const plugin = {
           const rtBadge = r.runtimeState === "loaded" ? '<span class="badge done">运行中</span>' : r.runtimeState === "adapted" || rtParts.length > 0 ? `<span class="badge done">${escHtml(rtParts.join(" · ") || "已桥接")}</span>` : r.compatibility === "xmedia-native" || r.compatibility === "dsh-tool" || r.hasDshClient || r.hasDshBundle ? '<span class="badge cancel">未启用</span>' : '<span class="badge pause">已落盘（仅限 DSH 宿主）</span>';
           const toolsHtml = tools.length > 0 ? `<div class="row" style="gap:4px;align-items:center;margin-top:4px"><span class="label" style="font-size:11px">已挂载工具：</span>${tools.slice(0, 6).map((t) => `<code style="font-size:11px;padding:1px 5px;border-radius:4px;background:var(--xm-accent-soft);color:var(--xm-accent-strong)">${escHtml(t)}</code>`).join("")}</div>` : "";
           const canToggle = r.compatibility === "xmedia-native" || r.compatibility === "dsh-tool" || r.hasDshBundle || r.hasDshClient;
+          const upd = updateMap.get(r.id);
+          const updBadge = (upd == null ? void 0 : upd.hasUpdate) && upd.latestVersion ? `<span class="badge run" style="font-size:10.5px">可升级 v${escHtml(upd.latestVersion)}</span>` : "";
+          const dshSettingsApi = window.xmediaDshSettings;
+          const hasSettingsUi = Boolean(r.enabled && dshSettingsApi && dshSettingsApi.list(r.id).length > 0);
           return `<div style="padding:10px 4px;border-bottom:1px solid #eef1f5;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
             <div style="flex:1 1 280px;min-width:0">
               <div class="row" style="gap:6px;align-items:center">
@@ -312,6 +333,7 @@ const plugin = {
                 ${r.license ? `<span style="font-size:10.5px;padding:0 5px;border-radius:4px;border:1px solid var(--xm-border);color:var(--xm-muted)">${escHtml(r.license)}</span>` : ""}
                 ${compatBadge(r.compatibility)}
                 ${rtBadge}
+                ${updBadge}
               </div>
               <div style="font-size:12px;color:var(--xm-muted);margin:4px 0">${escHtml(r.description || "—")}</div>
               <div class="row" style="gap:4px;align-items:center">
@@ -320,6 +342,8 @@ const plugin = {
               ${toolsHtml}
             </div>
             <div class="row" style="gap:6px">
+              ${(upd == null ? void 0 : upd.hasUpdate) ? `<button class="btn primary" data-mk-upgrade="${escHtml(r.id)}" ${upgradingId === r.id ? "disabled" : ""}>${upgradingId === r.id ? "升级中…" : "⬆ 升级"}</button>` : ""}
+              ${hasSettingsUi ? `<button class="btn" data-mk-settings="${escHtml(r.id)}" data-mk-pkg="${escHtml(r.packageName)}">⚙ 插件配置</button>` : ""}
               ${tools.length > 0 ? `<button class="btn cp-diag-btn" data-mk-try="${escHtml(tools[0])}" data-mk-pkg="${escHtml(r.packageName)}">✨ Copilot 试用</button>` : ""}
               ${canToggle ? `<button class="btn" data-mk-toggle="${escHtml(r.id)}" data-mk-next="${r.enabled ? "0" : "1"}">${r.enabled ? "停用" : "启用"}</button>` : ""}
               <button class="btn" style="color:var(--xm-danger)" data-mk-uninst="${escHtml(r.id)}">卸载</button>
@@ -349,6 +373,46 @@ const plugin = {
             void loadInstalled();
           });
         });
+        listEl.querySelectorAll("[data-mk-settings]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const id = btn.dataset.mkSettings ?? "";
+            const pkg = btn.dataset.mkPkg ?? id;
+            const api = window.xmediaDshSettings;
+            if (!id || !api) return;
+            try {
+              activeSettingsDispose == null ? void 0 : activeSettingsDispose();
+            } catch {
+            }
+            activeSettingsDispose = null;
+            $("mk-s-title").textContent = `${pkg} · 插件配置`;
+            $("mk-settings-modal").style.display = "flex";
+            activeSettingsDispose = api.mount(id, $("mk-s-body"));
+          });
+        });
+        listEl.querySelectorAll("[data-mk-upgrade]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            var _a;
+            const id = btn.dataset.mkUpgrade ?? "";
+            if (!id || upgradingId) return;
+            upgradingId = id;
+            renderInstalled();
+            showBanner(`正在升级插件 ${id} 到最新版本…`);
+            try {
+              const res = await call("plugins.market.upgrade", { id });
+              show(res);
+              if (res == null ? void 0 : res.error) {
+                showBanner(`升级失败：${res.error.message ?? JSON.stringify(res.error)}`, true);
+              } else if (res == null ? void 0 : res.plugin) {
+                updateMap.delete(id);
+                showBanner(`✓ 已升级 ${res.plugin.packageName} 到 v${res.plugin.version}${res.loadError ? `（重载警告：${res.loadError}）` : ""}`, Boolean(res.loadError));
+                void ((_a = window.xmediaReloadDshClients) == null ? void 0 : _a.call(window));
+              }
+            } finally {
+              upgradingId = "";
+              await loadInstalled();
+            }
+          });
+        });
         listEl.querySelectorAll("[data-mk-uninst]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             var _a;
@@ -357,6 +421,7 @@ const plugin = {
             show(res);
             if (res == null ? void 0 : res.error) showBanner(`卸载失败：${res.error.message ?? JSON.stringify(res.error)}`, true);
             else {
+              updateMap.delete(id);
               showBanner(`✓ 已卸载并清理插件 ${id}`);
               void ((_a = window.xmediaReloadDshClients) == null ? void 0 : _a.call(window));
             }
@@ -658,6 +723,49 @@ const plugin = {
     $("mk-load-more").addEventListener("click", () => {
       limit = Math.min(120, limit + 24);
       void doSearch(false);
+    });
+    const closeSettingsModal = () => {
+      $("mk-settings-modal").style.display = "none";
+      try {
+        activeSettingsDispose == null ? void 0 : activeSettingsDispose();
+      } catch {
+      }
+      activeSettingsDispose = null;
+    };
+    $("mk-s-close").addEventListener("click", closeSettingsModal);
+    $("mk-settings-modal").addEventListener("click", (e) => {
+      if (e.target === $("mk-settings-modal")) closeSettingsModal();
+    });
+    $("mk-check-updates").addEventListener("click", async () => {
+      if (checkingUpdates) return;
+      checkingUpdates = true;
+      const btn = $("mk-check-updates");
+      btn.disabled = true;
+      btn.textContent = "检查中…";
+      try {
+        const res = await call("plugins.market.checkUpdates", { refresh: true });
+        show(res);
+        if (res == null ? void 0 : res.error) {
+          showBanner(`检查更新失败：${res.error.message ?? JSON.stringify(res.error)}`, true);
+        } else {
+          updateMap = /* @__PURE__ */ new Map();
+          const list = Array.isArray(res == null ? void 0 : res.items) ? res.items : [];
+          let count = 0;
+          for (const it of list) {
+            updateMap.set(it.id, { hasUpdate: Boolean(it.hasUpdate), ...it.latestVersion ? { latestVersion: it.latestVersion } : {} });
+            if (it.hasUpdate) count += 1;
+          }
+          showBanner(count > 0 ? `✓ 检测到 ${count} 个插件可升级` : "✓ 所有已安装插件均已是最新版本");
+          renderInstalled();
+        }
+      } finally {
+        checkingUpdates = false;
+        btn.disabled = false;
+        btn.textContent = "🔄 检查更新";
+      }
+    });
+    window.addEventListener("xmedia:dsh-settings-changed", () => {
+      renderInstalled();
     });
     $("mk-d-close").addEventListener("click", () => {
       $("mk-detail-modal").style.display = "none";

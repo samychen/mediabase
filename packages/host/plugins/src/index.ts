@@ -22,7 +22,7 @@ import type {
   RegistryService,
 } from '@mediabase/protocol'
 import { SandboxedPlugin, type SandboxOptions } from './sandbox-host.ts'
-import { PluginMarketStore, type InstalledPluginRecord } from './market.js'
+import { PluginMarketStore, resolvePluginAssetFile, type InstalledPluginRecord } from './market.js'
 import { DshToolAdapter, resolvePluginClientEntry } from './dsh-adapter.js'
 import { CuaDriverBridge } from './cua-bridge.js'
 import { parse, z, type Schema } from '@mediabase/schema'
@@ -949,6 +949,35 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
         }
       },
     }),
+    ctx.api.httpRoute({
+      prefix: '/plugins',
+      description: '安全代理已启用插件的静态资源（如 /plugins/<pkg>/assets/* 的视频/图片/音频/样式）',
+      handler: (req): ApiHttpResponse => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          return { status: 405, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'method not allowed' }) }
+        }
+        const rest = req.path.slice('/plugins/'.length)
+        const m = /^([^/]+)\/assets\/(.+)$/.exec(rest)
+        if (!m) {
+          return { status: 404, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'asset path not found' }) }
+        }
+        const pkgKey = decodeURIComponent(m[1]!)
+        const relPath = decodeURIComponent(m[2]!)
+        const rec = market.listInstalled().find((r) => r.enabled && (r.id === pkgKey || r.packageName === pkgKey))
+        if (!rec) {
+          return { status: 404, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'plugin not active' }) }
+        }
+        const resolved = resolvePluginAssetFile(pkgDirOf(rec), relPath)
+        if (!resolved) {
+          return { status: 404, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'asset not found' }) }
+        }
+        return {
+          status: 200,
+          headers: { 'content-type': resolved.contentType, 'cache-control': 'public, max-age=300' },
+          body: readFileSync(resolved.filePath),
+        }
+      },
+    }),
     ctx.api.register({
       name: 'plugins.market.clients',
       description: '列出当前已启用且包含 dsh.client 前端入口的插件',
@@ -1065,6 +1094,46 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
       },
     }),
     ctx.api.register({
+      name: 'plugins.market.checkUpdates',
+      description: '检测所有通过市场安装的插件在 npm 是否有新版本可用',
+      params: z.object({
+        refresh: z.boolean().description('是否忽略缓存强制拉取 npm 最新版本（默认 true）'),
+      }),
+      handler: async (p) => ({ items: await market.checkUpdates(p.refresh !== false) }),
+    }),
+    ctx.api.register({
+      name: 'plugins.market.upgrade',
+      description: '将已安装插件一键升级到 npm 最新版（保留启用状态并自动热重载）',
+      mutates: true,
+      params: z.object({
+        id: z.string().required().description('已安装插件 id 或包名'),
+      }),
+      handler: async (p) => {
+        const existing = market.listInstalled().find((r) => r.id === p.id || r.packageName === p.id)
+        if (!existing) throw RpcError.notFound(`未找到已安装插件: ${p.id}`)
+        const prevEnabled = existing.enabled
+        if (loaded.has(existing.id)) await unload(existing.id)
+        dshAdapter?.unmount(existing.id)
+        let rec: InstalledPluginRecord
+        try {
+          rec = await market.install(`${existing.packageName}@latest`, existing.source)
+        } catch (e) {
+          throw RpcError.invalidParams(e instanceof Error ? e.message : String(e))
+        }
+        if (rec.enabled !== prevEnabled) {
+          rec = market.setEnabled(rec.id, prevEnabled) ?? rec
+        }
+        let adaptedTools: string[] = []
+        let loadError = ''
+        if (registerMarketEntry(rec) && rec.enabled) {
+          try { await load(entryOf(rec.id)) } catch (e) { loadError = e instanceof Error ? e.message : String(e) }
+        } else if (rec.enabled && (rec.compatibility === 'dsh-tool' || rec.hasDshBundle)) {
+          try { adaptedTools = await mountDshIfApplicable(rec) } catch (e) { loadError = e instanceof Error ? e.message : String(e) }
+        }
+        return { plugin: rec, adaptedTools, ...(loadError ? { loadError } : {}) }
+      },
+    }),
+    ctx.api.register({
       name: 'cua.status',
       description: '查询本机 Cua Driver 安装状态、MCP 连接状态、自动重连配置与已桥接的桌面控制工具',
       params: z.object({}),
@@ -1130,7 +1199,7 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
     services: ['plugins'],
     api: [
       'plugins.list', 'plugins.load', 'plugins.unload', 'plugins.reload', 'plugins.probe', 'plugins.call', 'plugins.sandboxStatus',
-      'plugins.market.search', 'plugins.market.detail', 'plugins.market.sources', 'plugins.market.clients', 'plugins.market.installed', 'plugins.market.install', 'plugins.market.uninstall', 'plugins.market.toggle',
+      'plugins.market.search', 'plugins.market.detail', 'plugins.market.sources', 'plugins.market.clients', 'plugins.market.installed', 'plugins.market.install', 'plugins.market.uninstall', 'plugins.market.toggle', 'plugins.market.checkUpdates', 'plugins.market.upgrade',
       'cua.status', 'cua.config', 'cua.connect', 'cua.disconnect',
     ],
   })

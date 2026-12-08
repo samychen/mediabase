@@ -2032,6 +2032,95 @@ function loadReactRuntime() {
 }
 const activePluginCleanups = [];
 const mountedSlots = [];
+const registeredSettingsSections = [];
+function notifySettingsSectionsChanged() {
+  window.dispatchEvent(new CustomEvent("xmedia:dsh-settings-changed"));
+}
+function renderDefIntoContainer(rt, pluginId, slotName, def, container) {
+  const { React, ReactDOMClient, ErrorBoundary } = rt;
+  let reactRoot = null;
+  const spec = def && typeof def === "object" && !React.isValidElement(def) && !(def instanceof Node) ? def : null;
+  const candidate = spec ? spec.component ?? spec.render ?? spec.element ?? def : def;
+  try {
+    if (React.isValidElement(candidate)) {
+      reactRoot = ReactDOMClient.createRoot(container);
+      reactRoot.render(React.createElement(ErrorBoundary, { pluginId, slotName }, candidate));
+    } else if (typeof candidate === "function") {
+      reactRoot = ReactDOMClient.createRoot(container);
+      reactRoot.render(
+        React.createElement(
+          ErrorBoundary,
+          { pluginId, slotName },
+          React.createElement(candidate, {})
+        )
+      );
+    } else if (candidate instanceof Node) {
+      container.appendChild(candidate);
+    } else if (typeof candidate === "string") {
+      container.innerHTML = candidate;
+    }
+  } catch (err) {
+    console.warn(`[xmedia dsh-client] 挂载插槽 ${slotName} (${pluginId}) 失败:`, err);
+  }
+  return () => {
+    try {
+      reactRoot == null ? void 0 : reactRoot.unmount();
+    } catch {
+    }
+    reactRoot = null;
+    container.remove();
+  };
+}
+function registerSettingsSection(rt, pluginId, def, rawSpec) {
+  const spec = rawSpec ?? (def && typeof def === "object" ? def : void 0);
+  const id = typeof (spec == null ? void 0 : spec.id) === "string" && spec.id.trim() ? spec.id.trim() : `section-${registeredSettingsSections.length + 1}`;
+  const title = typeof (spec == null ? void 0 : spec.title) === "string" && spec.title.trim() ? spec.title.trim() : typeof (spec == null ? void 0 : spec.label) === "string" && spec.label.trim() ? spec.label.trim() : `${pluginId} 配置`;
+  const entry = { pluginId, id, title, rt, def };
+  registeredSettingsSections.push(entry);
+  notifySettingsSectionsChanged();
+  return () => {
+    const idx = registeredSettingsSections.indexOf(entry);
+    if (idx >= 0) registeredSettingsSections.splice(idx, 1);
+    notifySettingsSectionsChanged();
+  };
+}
+function installDshSettingsGlobal() {
+  const api = {
+    list(pluginId) {
+      return registeredSettingsSections.filter((s) => !pluginId || s.pluginId === pluginId).map(({ pluginId: pid, id, title }) => ({ pluginId: pid, id, title }));
+    },
+    mount(pluginId, container) {
+      container.innerHTML = "";
+      const sections = registeredSettingsSections.filter((s) => s.pluginId === pluginId);
+      if (sections.length === 0) {
+        container.innerHTML = '<div class="hint" style="margin:0">该插件未注册可展示的 settings.section 配置项。</div>';
+        return () => {
+        };
+      }
+      const cleanups = [];
+      for (const sec of sections) {
+        const wrap = document.createElement("div");
+        wrap.className = "xm-dsh-settings-section";
+        wrap.style.marginBottom = "14px";
+        const host = document.createElement("div");
+        wrap.appendChild(host);
+        container.appendChild(wrap);
+        cleanups.push(renderDefIntoContainer(sec.rt, sec.pluginId, "settings.section", sec.def, host));
+      }
+      return () => {
+        while (cleanups.length > 0) {
+          const d = cleanups.pop();
+          try {
+            d == null ? void 0 : d();
+          } catch {
+          }
+        }
+        container.innerHTML = "";
+      };
+    }
+  };
+  window.xmediaDshSettings = api;
+}
 function getOverlayRoot() {
   let root = document.getElementById("xm-shell-overlay");
   if (!root) {
@@ -2141,9 +2230,10 @@ async function loadAndExecuteClientBundle(rt, info, shellCtx2, query2) {
   const disposers = [];
   const slotsApi = {
     register(slotNameOrSpec, maybeComponent) {
-      const slotName = typeof slotNameOrSpec === "string" ? slotNameOrSpec : String((slotNameOrSpec == null ? void 0 : slotNameOrSpec.name) ?? (slotNameOrSpec == null ? void 0 : slotNameOrSpec.slot) ?? (slotNameOrSpec == null ? void 0 : slotNameOrSpec.target) ?? "shell.overlay");
+      const rawSpec = typeof slotNameOrSpec === "object" && slotNameOrSpec !== null ? slotNameOrSpec : void 0;
+      const slotName = typeof slotNameOrSpec === "string" ? slotNameOrSpec : String((rawSpec == null ? void 0 : rawSpec.name) ?? (rawSpec == null ? void 0 : rawSpec.slot) ?? (rawSpec == null ? void 0 : rawSpec.target) ?? "shell.overlay");
       const def2 = maybeComponent !== void 0 ? maybeComponent : slotNameOrSpec;
-      const d = mountSlotContent(rt, info.id, slotName, def2);
+      const d = slotName === "settings.section" || slotName.startsWith("settings.") ? registerSettingsSection(rt, info.id, def2, rawSpec) : mountSlotContent(rt, info.id, slotName, def2);
       disposers.push(d);
       console.info(`[xmedia dsh-client] 已挂载插槽 ${slotName} (${info.packageName})`);
       return d;
@@ -2152,7 +2242,7 @@ async function loadAndExecuteClientBundle(rt, info, shellCtx2, query2) {
       return slotsApi.register(slotNameOrSpec, maybeComponent);
     },
     has(slotName) {
-      return slotName === "shell.overlay" || slotName === "conversation.input.right";
+      return slotName === "shell.overlay" || slotName === "conversation.input.right" || slotName === "settings.section";
     }
   };
   const clientCtx = {
@@ -2295,6 +2385,8 @@ async function reloadDshClients(shellCtx2) {
     } catch {
     }
   }
+  registeredSettingsSections.length = 0;
+  notifySettingsSectionsChanged();
   const token2 = new URLSearchParams(location.search).get("token");
   const query2 = token2 ? `?token=${encodeURIComponent(token2)}` : "";
   const res = await shellCtx2.call("plugins.market.clients").catch(() => null);
@@ -2312,6 +2404,7 @@ async function reloadDshClients(shellCtx2) {
   }));
 }
 function mountDshClients(shellCtx2) {
+  installDshSettingsGlobal();
   const reload = () => reloadDshClients(shellCtx2);
   window.xmediaReloadDshClients = reload;
   void reload();

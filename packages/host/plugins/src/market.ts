@@ -2,7 +2,7 @@
 
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { extname, join, resolve, sep } from 'node:path'
 import { resolvePluginClientEntry, resolvePluginEntry } from './dsh-adapter.js'
 
 export type PluginCompatibility = 'xmedia-native' | 'dsh-tool' | 'dsh-only'
@@ -72,6 +72,77 @@ export interface InstalledPluginRecord {
   installedAt: number
   enabled: boolean
   source?: string
+}
+
+export interface PluginUpdateInfo {
+  id: string
+  packageName: string
+  currentVersion: string
+  latestVersion?: string
+  hasUpdate: boolean
+  error?: string
+}
+
+const ASSET_MIME_MAP: Record<string, string> = {
+  '.webm': 'video/webm',
+  '.mp4': 'video/mp4',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+}
+
+export function isNewerSemver(latest: string, current: string): boolean {
+  const parseVer = (v: string): [number, number, number] | null => {
+    const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/i.exec(v.trim())
+    if (!m) return null
+    return [Number(m[1] ?? 0), Number(m[2] ?? 0), Number(m[3] ?? 0)]
+  }
+  const a = parseVer(latest)
+  const b = parseVer(current)
+  if (!a || !b) return latest.trim() !== '' && latest.trim() !== current.trim()
+  for (let i = 0; i < 3; i++) {
+    if (a[i]! !== b[i]!) return a[i]! > b[i]!
+  }
+  return false
+}
+
+export function resolvePluginAssetFile(
+  pkgDir: string,
+  relPath: string,
+): { filePath: string; contentType: string } | null {
+  const clean = relPath.replace(/^\/+/, '').replace(/\\/g, '/')
+  if (!clean || clean.includes('\0') || clean.split('/').some((seg) => seg === '..')) return null
+  const root = resolve(pkgDir)
+  const candidates = [
+    resolve(root, 'assets', clean),
+    resolve(root, 'dist', 'assets', clean),
+    resolve(root, 'client', 'assets', clean),
+    resolve(root, 'public', clean),
+    resolve(root, clean),
+  ]
+  for (const full of candidates) {
+    if (!full.startsWith(root + sep)) continue
+    try {
+      if (existsSync(full) && statSync(full).isFile()) {
+        const ext = extname(full).toLowerCase()
+        return { filePath: full, contentType: ASSET_MIME_MAP[ext] ?? 'application/octet-stream' }
+      }
+    } catch { /* ignore */ }
+  }
+  return null
 }
 
 export const DEFAULT_MARKET_SOURCES: MarketSource[] = [
@@ -448,10 +519,10 @@ export class PluginMarketStore {
     writeFileSync(this.installedFile, JSON.stringify(records, null, 2), 'utf8')
   }
 
-  async fetchPackageDetail(packageName: string): Promise<MarketPluginDetail | null> {
+  async fetchPackageDetail(packageName: string, forceRefresh = false): Promise<MarketPluginDetail | null> {
     const check = validatePackageSpec(packageName)
     if (!check.ok) return null
-    const cached = this.npmMetaCache.get(check.packageName)
+    const cached = !forceRefresh ? this.npmMetaCache.get(check.packageName) : undefined
     if (cached && Date.now() - cached.fetchedAt < 10 * 60_000) return cached.detail
     try {
       const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(check.packageName)}`, {
@@ -680,5 +751,32 @@ export class PluginMarketStore {
     target.enabled = enabled
     this.saveInstalled(all)
     return target
+  }
+
+  async checkUpdates(forceRefresh = true): Promise<PluginUpdateInfo[]> {
+    const installed = this.listInstalled()
+    return await Promise.all(installed.map(async (rec): Promise<PluginUpdateInfo> => {
+      try {
+        const detail = await this.fetchPackageDetail(rec.packageName, forceRefresh)
+        if (!detail || !detail.version) {
+          return { id: rec.id, packageName: rec.packageName, currentVersion: rec.version, hasUpdate: false, error: '未查询到远端版本' }
+        }
+        return {
+          id: rec.id,
+          packageName: rec.packageName,
+          currentVersion: rec.version,
+          latestVersion: detail.version,
+          hasUpdate: isNewerSemver(detail.version, rec.version),
+        }
+      } catch (e) {
+        return {
+          id: rec.id,
+          packageName: rec.packageName,
+          currentVersion: rec.version,
+          hasUpdate: false,
+          error: e instanceof Error ? e.message : String(e),
+        }
+      }
+    }))
   }
 }

@@ -75,8 +75,113 @@ function loadReactRuntime(): Promise<ReactRuntimeBundle> {
   return reactRuntimePromise
 }
 
+interface SettingsSectionEntry {
+  pluginId: string
+  id: string
+  title: string
+  rt: ReactRuntimeBundle
+  def: unknown
+}
+
 const activePluginCleanups: Array<() => void> = []
 const mountedSlots: MountedSlotEntry[] = []
+const registeredSettingsSections: SettingsSectionEntry[] = []
+
+function notifySettingsSectionsChanged(): void {
+  window.dispatchEvent(new CustomEvent('xmedia:dsh-settings-changed'))
+}
+
+function renderDefIntoContainer(rt: ReactRuntimeBundle, pluginId: string, slotName: string, def: unknown, container: HTMLElement): () => void {
+  const { React, ReactDOMClient, ErrorBoundary } = rt
+  let reactRoot: ReactDomClientNS.Root | null = null
+  const spec = (def && typeof def === 'object' && !React.isValidElement(def) && !(def instanceof Node))
+    ? (def as SlotDef)
+    : null
+  const candidate = spec ? (spec.component ?? spec.render ?? spec.element ?? def) : def
+  try {
+    if (React.isValidElement(candidate)) {
+      reactRoot = ReactDOMClient.createRoot(container)
+      reactRoot.render(React.createElement(ErrorBoundary, { pluginId, slotName }, candidate))
+    } else if (typeof candidate === 'function') {
+      reactRoot = ReactDOMClient.createRoot(container)
+      reactRoot.render(
+        React.createElement(
+          ErrorBoundary,
+          { pluginId, slotName },
+          React.createElement(candidate as ReactNS.ComponentType<Record<string, unknown>>, {}),
+        ),
+      )
+    } else if (candidate instanceof Node) {
+      container.appendChild(candidate)
+    } else if (typeof candidate === 'string') {
+      container.innerHTML = candidate
+    }
+  } catch (err) {
+    console.warn(`[xmedia dsh-client] 挂载插槽 ${slotName} (${pluginId}) 失败:`, err)
+  }
+  return () => {
+    try { reactRoot?.unmount() } catch { /* ignore */ }
+    reactRoot = null
+    container.remove()
+  }
+}
+
+function registerSettingsSection(rt: ReactRuntimeBundle, pluginId: string, def: unknown, rawSpec?: Record<string, unknown>): () => void {
+  const spec = rawSpec ?? (def && typeof def === 'object' ? (def as Record<string, unknown>) : undefined)
+  const id = typeof spec?.id === 'string' && spec.id.trim() ? spec.id.trim() : `section-${registeredSettingsSections.length + 1}`
+  const title = typeof spec?.title === 'string' && spec.title.trim()
+    ? spec.title.trim()
+    : (typeof spec?.label === 'string' && spec.label.trim() ? spec.label.trim() : `${pluginId} 配置`)
+  const entry: SettingsSectionEntry = { pluginId, id, title, rt, def }
+  registeredSettingsSections.push(entry)
+  notifySettingsSectionsChanged()
+  return () => {
+    const idx = registeredSettingsSections.indexOf(entry)
+    if (idx >= 0) registeredSettingsSections.splice(idx, 1)
+    notifySettingsSectionsChanged()
+  }
+}
+
+export interface DshSettingsApi {
+  list: (pluginId?: string) => Array<{ pluginId: string; id: string; title: string }>
+  mount: (pluginId: string, container: HTMLElement) => () => void
+}
+
+function installDshSettingsGlobal(): void {
+  const api: DshSettingsApi = {
+    list(pluginId?: string) {
+      return registeredSettingsSections
+        .filter((s) => !pluginId || s.pluginId === pluginId)
+        .map(({ pluginId: pid, id, title }) => ({ pluginId: pid, id, title }))
+    },
+    mount(pluginId: string, container: HTMLElement) {
+      container.innerHTML = ''
+      const sections = registeredSettingsSections.filter((s) => s.pluginId === pluginId)
+      if (sections.length === 0) {
+        container.innerHTML = '<div class="hint" style="margin:0">该插件未注册可展示的 settings.section 配置项。</div>'
+        return () => {}
+      }
+      const cleanups: Array<() => void> = []
+      for (const sec of sections) {
+        const wrap = document.createElement('div')
+        wrap.className = 'xm-dsh-settings-section'
+        wrap.style.marginBottom = '14px'
+        const host = document.createElement('div')
+        wrap.appendChild(host)
+        container.appendChild(wrap)
+        cleanups.push(renderDefIntoContainer(sec.rt, sec.pluginId, 'settings.section', sec.def, host))
+      }
+      return () => {
+        while (cleanups.length > 0) {
+          const d = cleanups.pop()
+          try { d?.() } catch { /* ignore */ }
+        }
+        container.innerHTML = ''
+      }
+    },
+  }
+  ;(window as unknown as { xmediaDshSettings?: DshSettingsApi }).xmediaDshSettings = api
+}
 
 function getOverlayRoot(): HTMLElement {
   let root = document.getElementById('xm-shell-overlay')
@@ -211,11 +316,14 @@ async function loadAndExecuteClientBundle(
   const disposers: Array<() => void> = []
   const slotsApi = {
     register(slotNameOrSpec: string | Record<string, unknown>, maybeComponent?: unknown) {
+      const rawSpec = typeof slotNameOrSpec === 'object' && slotNameOrSpec !== null ? slotNameOrSpec : undefined
       const slotName = typeof slotNameOrSpec === 'string'
         ? slotNameOrSpec
-        : String(slotNameOrSpec?.name ?? slotNameOrSpec?.slot ?? slotNameOrSpec?.target ?? 'shell.overlay')
+        : String(rawSpec?.name ?? rawSpec?.slot ?? rawSpec?.target ?? 'shell.overlay')
       const def = maybeComponent !== undefined ? maybeComponent : slotNameOrSpec
-      const d = mountSlotContent(rt, info.id, slotName, def)
+      const d = (slotName === 'settings.section' || slotName.startsWith('settings.'))
+        ? registerSettingsSection(rt, info.id, def, rawSpec)
+        : mountSlotContent(rt, info.id, slotName, def)
       disposers.push(d)
       console.info(`[xmedia dsh-client] 已挂载插槽 ${slotName} (${info.packageName})`)
       return d
@@ -224,7 +332,7 @@ async function loadAndExecuteClientBundle(
       return slotsApi.register(slotNameOrSpec, maybeComponent)
     },
     has(slotName: string) {
-      return slotName === 'shell.overlay' || slotName === 'conversation.input.right'
+      return slotName === 'shell.overlay' || slotName === 'conversation.input.right' || slotName === 'settings.section'
     },
   }
 
@@ -363,6 +471,8 @@ export async function reloadDshClients(shellCtx: XMediaContext): Promise<void> {
     const s = mountedSlots.pop()
     try { s?.dispose() } catch { /* ignore */ }
   }
+  registeredSettingsSections.length = 0
+  notifySettingsSectionsChanged()
 
   const token = new URLSearchParams(location.search).get('token')
   const query = token ? `?token=${encodeURIComponent(token)}` : ''
@@ -384,6 +494,7 @@ export async function reloadDshClients(shellCtx: XMediaContext): Promise<void> {
 }
 
 export function mountDshClients(shellCtx: XMediaContext): () => Promise<void> {
+  installDshSettingsGlobal()
   const reload = () => reloadDshClients(shellCtx)
   ;(window as unknown as { xmediaReloadDshClients?: () => Promise<void> }).xmediaReloadDshClients = reload
   void reload()
