@@ -3,7 +3,7 @@ var __defProp = Object.defineProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 var _a;
-import { e as escHtml, r as renderMarkdown } from "./agent-md-C3TdGbiK.js";
+import { e as escHtml, s as sanitizeStepResultForDisplay, r as renderMarkdown, a as extractStepImages, C as CUA_QUICK_SCENARIOS } from "./step-media-Dx7OQF8Y.js";
 (function polyfill() {
   const relList = document.createElement("link").relList;
   if (relList && relList.supports && relList.supports("modulepreload")) {
@@ -46,6 +46,7 @@ const SLASH_COMMANDS = [
   { cmd: "/recordings", label: "汇总录制录像", desc: "列出所有路径的录制录像并支持一键回放" },
   { cmd: "/sessions", label: "查看活跃会话", desc: "查看所有推流与观看连接（RTMP / WebRTC / HLS）" },
   { cmd: "/memory", label: "查看或写入记忆", desc: "查看长期记忆，或 /memory <内容> 立即记住" },
+  { cmd: "/cua", label: "桌面控制 (Cua Driver)", desc: "查看本机 cua-driver 连接状态、一键连接与桌面快捷场景" },
   { cmd: "/tools", label: "查看 AI 工具目录", desc: "列出宿主注册的全部 xmedia / MediaMTX 工具" },
   { cmd: "/mcp", label: "查看 MCP 接入", desc: "获取外部开源 Agent 客户端的 MCP 端点信息" },
   { cmd: "/clear", label: "清空当前对话", desc: "清除本会话的消息记录" }
@@ -261,7 +262,11 @@ function loadLocalThreads() {
 }
 function saveLocalThreads(threads, activeId2) {
   try {
-    localStorage.setItem(STORAGE_THREADS, JSON.stringify(threads.slice(0, 30)));
+    const compact = threads.slice(0, 30).map((th) => ({
+      ...th,
+      messages: th.messages.map((m) => m.steps && m.steps.length > 0 ? { ...m, steps: m.steps.map((s) => s.result !== void 0 ? { ...s, result: sanitizeStepResultForDisplay(s.result) } : s) } : m)
+    }));
+    localStorage.setItem(STORAGE_THREADS, JSON.stringify(compact));
     localStorage.setItem(STORAGE_ACTIVE, activeId2);
   } catch {
   }
@@ -535,6 +540,18 @@ function mountCopilot(ctx) {
         </div>
       </div>
     </div>
+
+    <div id="cp-img-modal" class="cp-modal" style="display:none">
+      <div class="cp-modal-card" style="max-width:92vw;max-height:92vh;width:auto;display:flex;flex-direction:column">
+        <div class="cp-modal-head">
+          <strong id="cp-img-title">桌面截图预览</strong>
+          <button id="cp-img-close" class="cp-icon-btn">✕</button>
+        </div>
+        <div style="padding:12px;overflow:auto;text-align:center;background:#0f172a">
+          <img id="cp-img-full" alt="screenshot preview" style="max-width:86vw;max-height:78vh;border-radius:8px;display:block;margin:0 auto">
+        </div>
+      </div>
+    </div>
   `;
   document.body.appendChild(host);
   const $2 = (id) => host.querySelector("#" + id);
@@ -752,19 +769,28 @@ function mountCopilot(ctx) {
   };
   const renderStepTrace = (steps) => {
     if (!steps || steps.length === 0) return "";
-    return `<div class="cp-steps">${steps.map((s) => {
+    const thumbs = [];
+    const cardsHtml = steps.map((s) => {
       const ok = s.error === void 0;
       const argsStr = s.args && Object.keys(s.args).length > 0 ? JSON.stringify(s.args) : "{}";
-      const resStr = ok ? JSON.stringify(s.result ?? {}, null, 2) : String(s.error);
+      const imgs = ok ? extractStepImages(s.result) : [];
+      for (const img of imgs) {
+        thumbs.push({ src: img.src, caption: img.label ? `${s.name} · ${img.label}` : s.name });
+      }
+      const displayVal = ok ? sanitizeStepResultForDisplay(s.result ?? {}) : String(s.error);
+      const resStr = ok ? JSON.stringify(displayVal, null, 2) : String(s.error);
       return `<details class="cp-step-card">
         <summary>
           <span class="cp-dot ${ok ? "ok" : "err"}"></span>
           <span class="cp-step-name">${escHtml(s.name)}</span>
           <span class="cp-step-args">${escHtml(argsStr)}</span>
+          ${imgs.length > 0 ? `<span class="badge done" style="font-size:10px;padding:0 5px;margin-left:auto">🖼 ${imgs.length}</span>` : ""}
         </summary>
         <pre>${escHtml(resStr.slice(0, 3500))}</pre>
       </details>`;
-    }).join("")}</div>`;
+    }).join("");
+    const galleryHtml = thumbs.length > 0 ? `<div class="cp-img-strip" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:6px">${thumbs.map((t) => `<button type="button" class="cp-img-thumb" data-cp-zoom-src="${escHtml(t.src)}" data-cp-zoom-title="${escHtml(t.caption)}" style="padding:4px;border:1px solid var(--xm-border);border-radius:8px;background:var(--xm-panel-soft);cursor:zoom-in;text-align:left"><img src="${escHtml(t.src)}" alt="${escHtml(t.caption)}" style="width:100%;max-height:180px;object-fit:contain;border-radius:5px;background:#0f172a;display:block"><div style="font-size:10.5px;color:var(--xm-muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">🔍 ${escHtml(t.caption)}（点击放大）</div></button>`).join("")}</div>` : "";
+    return `<div class="cp-steps">${cardsHtml}${galleryHtml}</div>`;
   };
   const renderLiveTimeline = () => {
     const items = liveSteps.length > 0 ? liveSteps : [{ name: "读取实时上下文并规划步骤", status: "running" }];
@@ -863,6 +889,16 @@ function mountCopilot(ctx) {
         }
       });
     });
+    box.querySelectorAll("[data-cp-zoom-src]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const src = btn.dataset.cpZoomSrc ?? "";
+        const title = btn.dataset.cpZoomTitle ?? "桌面截图预览";
+        if (!src) return;
+        $2("cp-img-title").textContent = title;
+        $2("cp-img-full").src = src;
+        $2("cp-img-modal").style.display = "flex";
+      });
+    });
     box.querySelectorAll("[data-act-msg]").forEach((btn) => {
       btn.addEventListener("click", () => {
         var _a2;
@@ -918,6 +954,11 @@ function mountCopilot(ctx) {
       const res = await call2("mediamtx.start");
       show2(res);
       void handleSend("/status");
+    } else if (act.kind === "cua-connect") {
+      const res = await call2("cua.connect");
+      show2(res);
+      void loadTools();
+      void handleSend("/cua");
     } else if (act.kind === "open-cfg") {
       openSettingsModal("model");
     } else if (act.kind === "open-mem") {
@@ -950,6 +991,7 @@ function mountCopilot(ctx) {
 ${lines.join("\n")}`;
   };
   const tryRuleEngine = async (raw) => {
+    var _a2, _b;
     const q = raw.trim();
     const low = q.toLowerCase();
     if (low === "/clear") {
@@ -1089,6 +1131,40 @@ ${lines.join("\n")}`;
         steps: [{ name: "tools.list", result: { count: tools.length } }],
         actions: [{ label: "⚙ 打开模型与工具设置", kind: "open-cfg", value: "" }],
         suggestions: ["/status", "/mcp"]
+      };
+    }
+    if (low === "/cua" || /^桌面控制|cua\s*状态$/i.test(q)) {
+      const t0 = Date.now();
+      const st = await call2("cua.status").catch(() => null);
+      const connected = Boolean(st == null ? void 0 : st.connected);
+      const installed = Boolean(st == null ? void 0 : st.installed);
+      const toolList = Array.isArray(st == null ? void 0 : st.tools) ? st.tools : [];
+      const lines = [
+        "### Cua Driver 桌面控制状态",
+        `- **连接状态**：${connected ? `已连接（PID ${(st == null ? void 0 : st.pid) ?? "—"} · 桥接 ${toolList.length} 个工具）` : (st == null ? void 0 : st.reconnecting) ? "断线自动重连中…" : installed ? "已检测到本机程序（未连接）" : "本机未安装 cua-driver"}`,
+        ...(st == null ? void 0 : st.binary) ? [`- **程序路径**：\`${st.binary}\``] : [],
+        `- **策略**：启动自动连接 ${((_a2 = st == null ? void 0 : st.config) == null ? void 0 : _a2.autoConnect) ? "开" : "关"} · 断线自动重连 ${((_b = st == null ? void 0 : st.config) == null ? void 0 : _b.autoReconnect) !== false ? "开" : "关"}`,
+        ...(st == null ? void 0 : st.lastError) ? [`- **上次错误**：${st.lastError}`] : []
+      ];
+      const actions = connected ? [
+        ...CUA_QUICK_SCENARIOS.slice(0, 3).map((sc, idx) => ({
+          label: sc.label,
+          kind: "prompt",
+          value: sc.prompt,
+          primary: idx === 0
+        })),
+        { label: "🧩 打开插件市场管理", kind: "view", value: "market" }
+      ] : [
+        ...installed ? [{ label: "⚡ 一键连接 Cua Driver", kind: "cua-connect", value: "", primary: true }] : [],
+        { label: "🧩 前往插件市场配置", kind: "view", value: "market", primary: !installed }
+      ];
+      return {
+        content: lines.join("\n"),
+        mode: "rule",
+        elapsedMs: Date.now() - t0,
+        steps: [{ name: "cua.status", result: st ?? {} }],
+        actions,
+        suggestions: ["/tools", "/status"]
       };
     }
     if (low === "/mcp") {
@@ -1668,6 +1744,12 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
   $2("cp-modal").addEventListener("click", (e) => {
     if (e.target === $2("cp-modal")) $2("cp-modal").style.display = "none";
   });
+  $2("cp-img-close").addEventListener("click", () => {
+    $2("cp-img-modal").style.display = "none";
+  });
+  $2("cp-img-modal").addEventListener("click", (e) => {
+    if (e.target === $2("cp-img-modal")) $2("cp-img-modal").style.display = "none";
+  });
   host.querySelectorAll(".cp-tab").forEach((btn) => {
     btn.addEventListener("click", () => switchModalTab(btn.dataset.tab ?? "model"));
   });
@@ -1813,7 +1895,8 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
       e.preventDefault();
       toggle();
     } else if (e.key === "Escape") {
-      if ($2("cp-modal").style.display !== "none") $2("cp-modal").style.display = "none";
+      if ($2("cp-img-modal").style.display !== "none") $2("cp-img-modal").style.display = "none";
+      else if ($2("cp-modal").style.display !== "none") $2("cp-modal").style.display = "none";
       else if (modelPickerOpen) {
         modelPickerOpen = false;
         renderModelPicker();
@@ -2499,4 +2582,3 @@ window.addEventListener("hashchange", () => {
   const wanted = location.hash.slice(1);
   if (panels.some((p) => p.def.id === wanted)) activate(wanted);
 });
-//# sourceMappingURL=main-_GVbCyp-.js.map

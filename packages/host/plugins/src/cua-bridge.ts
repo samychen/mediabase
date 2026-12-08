@@ -4,9 +4,9 @@
 // Human-in-the-loop write-operation approval (`mutates: true` for interactive actions).
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { accessSync, constants, existsSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import type { RegistryService, RegistryTool, ToolArgs } from '@mediabase/protocol'
 import type { DshAdapterLogger } from './dsh-adapter.js'
 
@@ -17,13 +17,28 @@ export interface CuaToolInfo {
   mutates: boolean
 }
 
+export interface CuaBridgeConfig {
+  autoConnect: boolean
+  autoReconnect: boolean
+  binary?: string
+}
+
 export interface CuaStatus {
   installed: boolean
   binary: string | null
   connected: boolean
+  reconnecting: boolean
+  reconnectAttempts: number
   pid: number | null
   tools: CuaToolInfo[]
+  config: CuaBridgeConfig
   lastError?: string
+}
+
+export interface CuaBridgeOptions {
+  configFile?: string
+  reconnectBaseDelayMs?: number
+  maxReconnectAttempts?: number
 }
 
 interface McpToolDef {
@@ -80,28 +95,117 @@ export function classifyCuaMutates(rawName: string): boolean {
 export class CuaDriverBridge {
   private readonly registry: RegistryService
   private readonly log: DshAdapterLogger
+  private readonly configFile: string | undefined
+  private readonly reconnectBaseDelayMs: number
+  private readonly maxReconnectAttempts: number
   private child: ChildProcessWithoutNullStreams | null = null
   private connectedBinary: string | null = null
+  private lastConnectOpts: { binary?: string; args?: string[]; timeoutMs?: number } = {}
   private nextId = 1
   private pending = new Map<number, PendingRpc>()
   private disposers: Array<() => void> = []
   private mountedTools: CuaToolInfo[] = []
   private lastError = ''
   private stdoutBuf = ''
+  private manualDisconnect = false
+  private reconnecting = false
+  private reconnectAttempts = 0
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private cfg: CuaBridgeConfig = { autoConnect: false, autoReconnect: true }
 
-  constructor(registry: RegistryService, log: DshAdapterLogger) {
+  constructor(registry: RegistryService, log: DshAdapterLogger, opts: CuaBridgeOptions = {}) {
     this.registry = registry
     this.log = log
+    this.configFile = opts.configFile
+    this.reconnectBaseDelayMs = opts.reconnectBaseDelayMs ?? 1500
+    this.maxReconnectAttempts = opts.maxReconnectAttempts ?? 3
+    this.loadConfig()
+  }
+
+  private loadConfig(): void {
+    if (!this.configFile || !existsSync(this.configFile)) return
+    try {
+      const parsed = JSON.parse(readFileSync(this.configFile, 'utf8')) as Partial<CuaBridgeConfig>
+      this.cfg = {
+        autoConnect: parsed.autoConnect === true,
+        autoReconnect: parsed.autoReconnect !== false,
+        ...(typeof parsed.binary === 'string' && parsed.binary.trim() ? { binary: parsed.binary.trim() } : {}),
+      }
+    } catch { /* ignore malformed config */ }
+  }
+
+  private saveConfig(): void {
+    if (!this.configFile) return
+    try {
+      mkdirSync(dirname(this.configFile), { recursive: true })
+      writeFileSync(this.configFile, JSON.stringify(this.cfg, null, 2), 'utf8')
+    } catch { /* ignore write errors */ }
+  }
+
+  getConfig(): CuaBridgeConfig {
+    return { ...this.cfg }
+  }
+
+  setConfig(patch: Partial<CuaBridgeConfig>): CuaBridgeConfig {
+    const nextBinary = patch.binary !== undefined ? patch.binary.trim() : this.cfg.binary
+    this.cfg = {
+      autoConnect: patch.autoConnect !== undefined ? Boolean(patch.autoConnect) : this.cfg.autoConnect,
+      autoReconnect: patch.autoReconnect !== undefined ? Boolean(patch.autoReconnect) : this.cfg.autoReconnect,
+      ...(nextBinary ? { binary: nextBinary } : {}),
+    }
+    if (!this.cfg.autoReconnect) this.cancelReconnect()
+    this.saveConfig()
+    return this.getConfig()
+  }
+
+  private cancelReconnect(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+    this.reconnecting = false
+  }
+
+  private scheduleReconnect(): void {
+    if (this.manualDisconnect || !this.cfg.autoReconnect) return
+    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
+      this.reconnecting = false
+      return
+    }
+    if (this.reconnectTimer) return
+    const attempt = this.reconnectAttempts + 1
+    const delayMs = this.reconnectBaseDelayMs * Math.pow(2, this.reconnectAttempts)
+    this.reconnecting = true
+    this.reconnectAttempts = attempt
+    this.log.info(`cua-driver 意外断开，将在 ${delayMs}ms 后自动重连 (${attempt}/${this.maxReconnectAttempts})`)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      if (this.manualDisconnect || !this.cfg.autoReconnect) {
+        this.reconnecting = false
+        return
+      }
+      void this.connect(this.lastConnectOpts).catch((e) => {
+        this.log.warn(`cua-driver 自动重连第 ${attempt} 次失败`, { error: e instanceof Error ? e.message : String(e) })
+        if (!this.manualDisconnect && this.cfg.autoReconnect && this.reconnectAttempts < this.maxReconnectAttempts) {
+          this.scheduleReconnect()
+        } else {
+          this.reconnecting = false
+        }
+      })
+    }, delayMs)
   }
 
   status(): CuaStatus {
-    const detected = this.connectedBinary ?? findCuaDriverBinary()
+    const detected = this.connectedBinary ?? findCuaDriverBinary(this.cfg.binary)
     return {
       installed: Boolean(detected),
       binary: detected,
       connected: Boolean(this.child && !this.child.killed && this.child.exitCode === null),
+      reconnecting: this.reconnecting,
+      reconnectAttempts: this.reconnectAttempts,
       pid: this.child?.pid ?? null,
       tools: [...this.mountedTools],
+      config: this.getConfig(),
       ...(this.lastError ? { lastError: this.lastError } : {}),
     }
   }
@@ -180,10 +284,13 @@ export class CuaDriverBridge {
     if (this.child && !this.child.killed && this.child.exitCode === null) {
       return this.status()
     }
-    this.disconnect()
+    this.cancelReconnect()
+    this.cleanupProcessOnly()
+    this.manualDisconnect = false
     this.lastError = ''
+    this.lastConnectOpts = { ...opts }
 
-    const binary = findCuaDriverBinary(opts.binary)
+    const binary = findCuaDriverBinary(opts.binary ?? this.cfg.binary)
     if (!binary) {
       this.lastError = '未找到 cua-driver 可执行文件（请先运行安装脚本并授予 macOS 辅助功能与录屏权限）'
       throw new Error(this.lastError)
@@ -216,6 +323,7 @@ export class CuaDriverBridge {
       stderrTail = (stderrTail + chunk).slice(-800)
     })
 
+    let handshakeDone = false
     child.on('exit', (code, signal) => {
       if (this.child === child) {
         this.child = null
@@ -225,6 +333,9 @@ export class CuaDriverBridge {
           this.lastError = stderrTail.trim() || `cua-driver 异常退出 (code=${code})`
         }
         this.log.info('cua-driver MCP 已断开', { code, signal })
+        if (handshakeDone && !this.manualDisconnect && this.cfg.autoReconnect) {
+          this.scheduleReconnect()
+        }
       }
     })
 
@@ -267,6 +378,9 @@ export class CuaDriverBridge {
         this.disposers.push(dispose)
         this.mountedTools.push({ name: finalName, rawName, description, mutates })
       }
+      handshakeDone = true
+      this.reconnecting = false
+      this.reconnectAttempts = 0
       this.log.info(`cua-driver MCP 已连接并桥接 ${this.mountedTools.length} 个桌面工具`, {
         binary,
         tools: this.mountedTools.map((t) => t.name),
@@ -275,20 +389,27 @@ export class CuaDriverBridge {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       this.lastError = stderrTail.trim() ? `${msg} (${stderrTail.trim().slice(0, 200)})` : msg
-      this.disconnect()
+      this.cleanupProcessOnly()
       throw new Error(this.lastError)
     }
   }
 
-  disconnect(): boolean {
+  private cleanupProcessOnly(): boolean {
     const wasConnected = Boolean(this.child)
     this.clearTools()
-    this.rejectAllPending('cua-driver 已手动断开')
+    this.rejectAllPending('cua-driver 已断开')
     if (this.child) {
       const proc = this.child
       this.child = null
       try { proc.kill('SIGTERM') } catch { /* ignore */ }
     }
     return wasConnected
+  }
+
+  disconnect(): boolean {
+    this.manualDisconnect = true
+    this.cancelReconnect()
+    this.reconnectAttempts = 0
+    return this.cleanupProcessOnly()
   }
 }

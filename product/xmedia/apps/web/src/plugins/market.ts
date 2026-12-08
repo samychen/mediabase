@@ -1,5 +1,6 @@
 // market.ts — xmedia Plugin Market & Runtime Plugin Manager panel (Format 1 Catalog + npm + Cordis hot-load).
 import { escHtml, renderMarkdown } from './lib/agent-md.js'
+import { CUA_QUICK_SCENARIOS } from './lib/step-media.js'
 import type { UiPanelDef } from '../types.ts'
 
 interface MarketPluginItem {
@@ -76,8 +77,11 @@ interface CuaStatusView {
   installed: boolean
   binary: string | null
   connected: boolean
+  reconnecting: boolean
+  reconnectAttempts: number
   pid: number | null
   tools: Array<{ name: string; rawName: string; description: string; mutates: boolean }>
+  config: { autoConnect: boolean; autoReconnect: boolean; binary?: string }
   lastError?: string
 }
 
@@ -133,7 +137,7 @@ const plugin: UiPanelDef = {
     let sourceHealth: Array<{ id: string; name: string; ok: boolean; count: number; error?: string }> = []
     let installed: InstalledPlugin[] = []
     let runtimePlugins: RuntimePlugin[] = []
-    let cuaStatus: CuaStatusView = { installed: false, binary: null, connected: false, pid: null, tools: [] }
+    let cuaStatus: CuaStatusView = { installed: false, binary: null, connected: false, reconnecting: false, reconnectAttempts: 0, pid: null, tools: [], config: { autoConnect: false, autoReconnect: true } }
     let cuaBusy = false
     let pluginsDir = ''
     let sources: MarketSource[] = []
@@ -588,6 +592,19 @@ const plugin: UiPanelDef = {
       const body = $('mk-cua-body')
       const btn = $<HTMLButtonElement>('mk-cua-toggle')
       btn.disabled = cuaBusy
+      const cfgBar = `
+        <div class="row" style="gap:14px;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid #eef1f5;font-size:12px">
+          <label class="row" style="gap:5px;cursor:pointer">
+            <input id="mk-cua-auto-connect" type="checkbox" ${cuaStatus.config.autoConnect ? 'checked' : ''}>
+            <span>启动宿主时自动连接</span>
+          </label>
+          <label class="row" style="gap:5px;cursor:pointer">
+            <input id="mk-cua-auto-reconnect" type="checkbox" ${cuaStatus.config.autoReconnect ? 'checked' : ''}>
+            <span>异常退出自动重连</span>
+          </label>
+          ${cuaStatus.reconnecting ? `<span class="badge pause">🔄 自动重连中（第 ${cuaStatus.reconnectAttempts} 次）</span>` : ''}
+        </div>
+      `
       if (cuaStatus.connected) {
         btn.textContent = cuaBusy ? '断开中…' : '断开连接'
         btn.className = 'btn'
@@ -605,9 +622,20 @@ const plugin: UiPanelDef = {
             <button id="mk-cua-try" class="btn cp-diag-btn">✨ Copilot 试用</button>
           </div>
           ${toolsHtml}
+          <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center">
+            <span class="label" style="font-size:11px">快捷场景：</span>
+            ${CUA_QUICK_SCENARIOS.map((sc) => `<button type="button" class="btn" style="padding:3px 9px;font-size:11.5px" data-cua-scene="${escHtml(sc.id)}">${escHtml(sc.label)}</button>`).join('')}
+          </div>
+          ${cfgBar}
         `
         body.querySelector<HTMLButtonElement>('#mk-cua-try')?.addEventListener('click', () => {
           ctx.askCopilot?.(`请直接调用 xmedia MCP 工具 \`${firstTool}\` 检查当前本机桌面状态（不要使用 shell/grep 搜索代码仓库）。`, true)
+        })
+        body.querySelectorAll<HTMLButtonElement>('[data-cua-scene]').forEach((sBtn) => {
+          sBtn.addEventListener('click', () => {
+            const sc = CUA_QUICK_SCENARIOS.find((x) => x.id === sBtn.dataset.cuaScene)
+            if (sc) ctx.askCopilot?.(sc.prompt, true)
+          })
         })
       } else if (cuaStatus.installed) {
         btn.textContent = cuaBusy ? '连接中…' : '⚡ 连接 Cua Driver'
@@ -619,6 +647,7 @@ const plugin: UiPanelDef = {
             <span>点击右侧「连接 Cua Driver」通过 stdio MCP 挂入 Copilot 与 /mcp。</span>
           </div>
           ${cuaStatus.lastError ? `<div style="color:var(--xm-danger);margin-top:4px">上次错误：${escHtml(cuaStatus.lastError)}</div>` : ''}
+          ${cfgBar}
         `
       } else {
         btn.textContent = cuaBusy ? '连接中…' : '尝试连接'
@@ -626,8 +655,25 @@ const plugin: UiPanelDef = {
         body.innerHTML = `
           <div>尚未在本机检测到 <code>cua-driver</code>。在本机终端运行 <code>/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)"</code> 并执行 <code>cua-driver permissions grant</code> 授权后，点击「刷新检测」即可一键接入。</div>
           ${cuaStatus.lastError ? `<div style="color:var(--xm-danger);margin-top:4px">${escHtml(cuaStatus.lastError)}</div>` : ''}
+          ${cfgBar}
         `
       }
+
+      const updateCfg = async (patch: { autoConnect?: boolean; autoReconnect?: boolean }): Promise<void> => {
+        const res = await call<CuaStatusView>('cua.config', patch)
+        if (res?.error) {
+          showBanner(`更新 Cua Driver 策略失败：${res.error.message ?? JSON.stringify(res.error)}`, true)
+        } else {
+          showBanner('✓ 已更新 Cua Driver 自动连接/重连策略')
+          await loadCuaStatus()
+        }
+      }
+      body.querySelector<HTMLInputElement>('#mk-cua-auto-connect')?.addEventListener('change', (e) => {
+        void updateCfg({ autoConnect: (e.target as HTMLInputElement).checked })
+      })
+      body.querySelector<HTMLInputElement>('#mk-cua-auto-reconnect')?.addEventListener('change', (e) => {
+        void updateCfg({ autoReconnect: (e.target as HTMLInputElement).checked })
+      })
     }
 
     const loadCuaStatus = async (): Promise<void> => {
@@ -637,8 +683,15 @@ const plugin: UiPanelDef = {
           installed: Boolean(res.installed),
           binary: res.binary ?? null,
           connected: Boolean(res.connected),
+          reconnecting: Boolean(res.reconnecting),
+          reconnectAttempts: typeof res.reconnectAttempts === 'number' ? res.reconnectAttempts : 0,
           pid: typeof res.pid === 'number' ? res.pid : null,
           tools: Array.isArray(res.tools) ? res.tools : [],
+          config: {
+            autoConnect: Boolean(res.config?.autoConnect),
+            autoReconnect: res.config?.autoReconnect !== false,
+            ...(res.config?.binary ? { binary: res.config.binary } : {}),
+          },
           ...(res.lastError ? { lastError: res.lastError } : {}),
         }
       }

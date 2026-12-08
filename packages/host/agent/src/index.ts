@@ -105,6 +105,36 @@ interface ChatChoice {
   finish_reason?: string
 }
 
+/** Replace large inline base64 image payloads before feeding tool results to text-only LLMs. */
+export function redactImagesForModel(value: unknown, depth = 0): unknown {
+  if (depth > 8 || value === null || value === undefined) return value
+  if (typeof value === 'string') {
+    if (value.startsWith('data:image/') && value.length > 512) {
+      const mime = value.slice(5, value.indexOf(';')) || 'image'
+      return `[${mime} dataUrl omitted (${Math.round(value.length / 1024)}KB) — rendered inline in UI]`
+    }
+    return value
+  }
+  if (Array.isArray(value)) return value.map((item) => redactImagesForModel(item, depth + 1))
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>
+    if (obj.type === 'image' && typeof obj.data === 'string' && obj.data.length > 512) {
+      const mime = typeof obj.mimeType === 'string' ? obj.mimeType : 'image/png'
+      return { ...obj, data: `[${mime} base64 omitted (${Math.round(obj.data.length / 1024)}KB) — rendered inline in UI]` }
+    }
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(obj)) {
+      if ((k === 'screenshot' || k === 'image_base64' || k === 'base64') && typeof v === 'string' && v.length > 512) {
+        out[k] = `[image base64 omitted (${Math.round(v.length / 1024)}KB) — rendered inline in UI]`
+      } else {
+        out[k] = redactImagesForModel(v, depth + 1)
+      }
+    }
+    return out
+  }
+  return value
+}
+
 /** Keep the model's context bounded: a too-large tool result becomes a marker. */
 function budget(content: string, maxChars: number): string {
   if (content.length <= maxChars) return content
@@ -592,7 +622,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
               role: 'tool',
               tool_call_id: call.id,
               content: budget(
-                JSON.stringify(step.error !== undefined ? { error: step.error } : step.result),
+                JSON.stringify(step.error !== undefined ? { error: step.error } : redactImagesForModel(step.result)),
                 config.maxToolChars ?? 24_000,
               ),
             })

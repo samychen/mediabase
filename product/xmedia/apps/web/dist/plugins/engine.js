@@ -42,4 +42,3 @@ const plugin = {
 export {
   plugin as default
 };
-//# sourceMappingURL=engine.js.map

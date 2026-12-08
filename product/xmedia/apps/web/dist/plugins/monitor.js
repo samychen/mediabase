@@ -123,4 +123,3 @@ const plugin = {
 export {
   plugin as default
 };
-//# sourceMappingURL=monitor.js.map

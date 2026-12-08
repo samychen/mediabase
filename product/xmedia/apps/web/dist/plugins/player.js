@@ -196,4 +196,3 @@ const plugin = {
 export {
   plugin as default
 };
-//# sourceMappingURL=player.js.map

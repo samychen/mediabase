@@ -28,4 +28,3 @@ export {
   chainOffsetMs,
   chainTotalMs
 };
-//# sourceMappingURL=chain.js.map

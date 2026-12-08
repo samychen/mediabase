@@ -117,4 +117,3 @@ export {
   slotWindow,
   syncRange
 };
-//# sourceMappingURL=sync-math.js.map

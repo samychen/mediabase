@@ -1606,4 +1606,3 @@ HLS   ${viewers.hls ?? ""}`;
 export {
   plugin as default
 };
-//# sourceMappingURL=live.js.map

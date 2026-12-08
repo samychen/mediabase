@@ -453,7 +453,9 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
   const market = new PluginMarketStore(appHome)
   const toolRegistry = ctx.get('tools') as RegistryService | undefined
   const dshAdapter = toolRegistry ? new DshToolAdapter(toolRegistry, log, ctx.api) : null
-  const cuaBridge = toolRegistry ? new CuaDriverBridge(toolRegistry, log) : null
+  const cuaBridge = toolRegistry
+    ? new CuaDriverBridge(toolRegistry, log, { configFile: join(appHome, 'cua-bridge.json') })
+    : null
   const loaded = new Map<string, LoadedPlugin>()
   const state = new Map<string, 'loaded' | 'unloaded' | 'error'>()
 
@@ -497,6 +499,11 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
         log.warn(`自启动 DSH 插件失败: ${rec.id}`, { error: e instanceof Error ? e.message : String(e) })
       })
     }
+  }
+  if (cuaBridge && cuaBridge.getConfig().autoConnect && cuaBridge.status().installed) {
+    void Promise.resolve().then(() => cuaBridge.connect()).catch((e) => {
+      log.warn('宿主启动时自动连接 Cua Driver 失败', { error: e instanceof Error ? e.message : String(e) })
+    })
   }
   /**
    * Live introspection for sandboxed plugins. Deliberately derived from the
@@ -1059,9 +1066,37 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
     }),
     ctx.api.register({
       name: 'cua.status',
-      description: '查询本机 Cua Driver 安装状态、MCP 连接状态与已桥接的桌面控制工具',
+      description: '查询本机 Cua Driver 安装状态、MCP 连接状态、自动重连配置与已桥接的桌面控制工具',
       params: z.object({}),
-      handler: () => cuaBridge?.status() ?? { installed: false, binary: null, connected: false, pid: null, tools: [] },
+      handler: () => cuaBridge?.status() ?? {
+        installed: false,
+        binary: null,
+        connected: false,
+        reconnecting: false,
+        reconnectAttempts: 0,
+        pid: null,
+        tools: [],
+        config: { autoConnect: false, autoReconnect: true },
+      },
+    }),
+    ctx.api.register({
+      name: 'cua.config',
+      description: '更新 Cua Driver 自动连接与断线自动重连配置（持久化于宿主磁盘）',
+      mutates: true,
+      params: z.object({
+        autoConnect: z.boolean().description('宿主启动时是否自动连接 cua-driver'),
+        autoReconnect: z.boolean().description('cua-driver 进程意外退出时是否指数退避自动重连'),
+        binary: z.string().description('可选自定义 cua-driver 可执行文件路径'),
+      }),
+      handler: (p) => {
+        if (!cuaBridge) throw new RpcError(RpcCode.UNAVAILABLE, 'tools 服务未就绪，无法配置 Cua Driver')
+        cuaBridge.setConfig({
+          ...(p.autoConnect !== undefined ? { autoConnect: p.autoConnect } : {}),
+          ...(p.autoReconnect !== undefined ? { autoReconnect: p.autoReconnect } : {}),
+          ...(p.binary !== undefined ? { binary: p.binary } : {}),
+        })
+        return cuaBridge.status()
+      },
     }),
     ctx.api.register({
       name: 'cua.connect',
@@ -1096,7 +1131,7 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
     api: [
       'plugins.list', 'plugins.load', 'plugins.unload', 'plugins.reload', 'plugins.probe', 'plugins.call', 'plugins.sandboxStatus',
       'plugins.market.search', 'plugins.market.detail', 'plugins.market.sources', 'plugins.market.clients', 'plugins.market.installed', 'plugins.market.install', 'plugins.market.uninstall', 'plugins.market.toggle',
-      'cua.status', 'cua.connect', 'cua.disconnect',
+      'cua.status', 'cua.config', 'cua.connect', 'cua.disconnect',
     ],
   })
 

@@ -342,4 +342,3 @@ const plugin = {
 export {
   plugin as default
 };
-//# sourceMappingURL=config.js.map

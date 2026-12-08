@@ -609,4 +609,3 @@ const plugin = {
 export {
   plugin as default
 };
-//# sourceMappingURL=sync.js.map

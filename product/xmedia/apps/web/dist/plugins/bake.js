@@ -126,4 +126,3 @@ const plugin = {
 export {
   plugin as default
 };
-//# sourceMappingURL=bake.js.map

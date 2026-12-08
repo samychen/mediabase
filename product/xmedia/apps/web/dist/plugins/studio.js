@@ -49,4 +49,3 @@ const plugin = {
 export {
   plugin as default
 };
-//# sourceMappingURL=studio.js.map

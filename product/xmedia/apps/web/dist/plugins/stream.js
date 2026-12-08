@@ -943,4 +943,3 @@ ${rows.join("\n")}` : "";
 export {
   plugin as default
 };
-//# sourceMappingURL=stream.js.map
