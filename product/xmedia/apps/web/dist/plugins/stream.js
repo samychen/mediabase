@@ -182,7 +182,7 @@ const plugin = {
       <div class="panel">
         <h2>录制回放与管理</h2>
         <div class="row" style="margin-bottom: 8px;gap:8px;flex-wrap:wrap">
-          <select id="rec-path" style="font:inherit;padding:6px 8px;border:1px solid var(--xm-border);border-radius:8px;background:#fff;flex:1 1 260px"><option value="">— 选择有录像的路径 —</option></select>
+          <select id="rec-path" style="font:inherit;padding:6px 8px;border:1px solid var(--xm-border);border-radius:8px;background:var(--xm-panel);color:var(--xm-text);flex:1 1 260px"><option value="">— 选择有录像的路径 —</option></select>
           <button id="rec-refresh" class="btn">刷新</button>
           <button id="rec-clear" class="btn" title="删除所有路径下的全部录像段，不可恢复">清空全部录像</button>
           <button id="export-csv" class="btn">导出 CSV</button>

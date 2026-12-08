@@ -32,7 +32,7 @@ const plugin: UiPanelDef = {
       <div class="panel">
         <h2>服务器注册表</h2>
         <div class="row" style="margin-bottom: 8px">
-          <select id="cf-active" style="font: inherit; padding: 6px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: #fff; flex: 1 1 320px"></select>
+          <select id="cf-active" style="font: inherit; padding: 6px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: var(--xm-panel); color: var(--xm-text); flex: 1 1 320px"></select>
         </div>
         <table class="jobs" id="cf-servers"><tbody></tbody></table>
         <div class="row" style="margin-top: 10px">

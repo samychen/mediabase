@@ -522,7 +522,7 @@ function mountCopilot(ctx) {
         <div id="cp-tab-memory" class="cp-tab-body" style="display:none">
           <p class="hint" style="margin:0 0 8px">长期记忆保存在本机宿主磁盘（<code id="cp-mem-file">~/.xmedia/agent-memory.json</code>），跨会话自动注入给 AI，LLM 也可自主读写。</p>
           <div class="row" style="margin-bottom:10px;gap:6px">
-            <select id="cp-mem-cat" style="padding:7px 8px;border:1px solid var(--xm-border);border-radius:8px;font-size:12px;background:#fff">
+            <select id="cp-mem-cat" style="padding:7px 8px;border:1px solid var(--xm-border);border-radius:8px;font-size:12px;background:var(--xm-panel);color:var(--xm-text)">
               <option value="preference">偏好</option>
               <option value="environment">环境</option>
               <option value="note">经验</option>
@@ -2561,7 +2561,7 @@ const WORKBENCHES = [
     id: "wb-system",
     title: "系统与扩展",
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
-    panelIds: ["market", "config", "engine"]
+    panelIds: ["market", "mtxconfig", "engine"]
   }
 ];
 const wsProtocol = location.protocol === "https:" ? "wss" : "ws";

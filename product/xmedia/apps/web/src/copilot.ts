@@ -625,7 +625,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
         <div id="cp-tab-memory" class="cp-tab-body" style="display:none">
           <p class="hint" style="margin:0 0 8px">长期记忆保存在本机宿主磁盘（<code id="cp-mem-file">~/.xmedia/agent-memory.json</code>），跨会话自动注入给 AI，LLM 也可自主读写。</p>
           <div class="row" style="margin-bottom:10px;gap:6px">
-            <select id="cp-mem-cat" style="padding:7px 8px;border:1px solid var(--xm-border);border-radius:8px;font-size:12px;background:#fff">
+            <select id="cp-mem-cat" style="padding:7px 8px;border:1px solid var(--xm-border);border-radius:8px;font-size:12px;background:var(--xm-panel);color:var(--xm-text)">
               <option value="preference">偏好</option>
               <option value="environment">环境</option>
               <option value="note">经验</option>

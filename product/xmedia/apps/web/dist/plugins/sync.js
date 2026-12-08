@@ -49,7 +49,7 @@ const plugin = {
           本面板接入的转推任务在格子移除/清空时停止；已存在的 MediaMTX 路径不会被停掉。</p>
         <div class="row" style="margin-bottom: 10px">
           <span class="label" title="顺序：各路从自己第 1 段一起播（默认，适合先后推流）；墙钟：按真实录像时刻对齐（适合同时开播）">对齐</span>
-          <select id="sy-align" style="font: inherit; padding: 6px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: #fff">
+          <select id="sy-align" style="font: inherit; padding: 6px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: var(--xm-panel); color: var(--xm-text)">
             <option value="chain" selected>顺序（各路从头一起播）</option>
             <option value="wall">墙钟（按录像时刻）</option>
           </select>
@@ -58,7 +58,7 @@ const plugin = {
           <span id="sy-clock" class="label" style="font-family: var(--xm-mono)">—</span>
           <span id="sy-count" class="badge pause" title="同一墙钟时间线上对齐的录像路数">已接入 0 路</span>
           <span class="label">布局</span>
-          <select id="sy-layout" style="font: inherit; padding: 6px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: #fff">
+          <select id="sy-layout" style="font: inherit; padding: 6px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: var(--xm-panel); color: var(--xm-text)">
             <option value="4" selected>4 窗</option>
             <option value="9">9 窗</option>
           </select>
