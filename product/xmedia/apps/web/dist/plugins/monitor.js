@@ -1,4 +1,5 @@
 import { s as shortPath } from "../assets/_lib-uv4cCvQz.js";
+import { d as deriveOutputPath } from "../assets/live-diagnose-xBp1gFD7.js";
 const plugin = {
   id: "monitor",
   title: "转码监控",
@@ -18,9 +19,10 @@ const plugin = {
         <h2>新建离线转码</h2>
         <div class="row">
           <span class="label">输入</span>
-          <input id="job-input" class="grow" size="40" placeholder="/path/to/source.mp4">
+          <input id="job-input" class="grow" size="36" placeholder="/path/to/source.mp4">
+          <button id="job-pick" class="btn" type="button" title="选择本地音视频文件">📁 选择文件</button>
           <span class="label">输出</span>
-          <input id="job-output" class="grow" size="40" placeholder="/path/to/out.mp4（绝对路径，容器随扩展名）">
+          <input id="job-output" class="grow" size="36" placeholder="/path/to/out.mp4（留空自动推导）">
         </div>
         <div class="row" style="margin-top: 8px">
           <span class="label">视频编码</span>
@@ -54,13 +56,14 @@ const plugin = {
       const action = phase === "pause" ? "继续" : "暂停";
       const stopBtn = phase === "run" || phase === "pause" ? `<button class="btn" data-act="stop" data-id="${job.jobId}">停止</button>` : "";
       const diagBtn = phase === "fail" ? `<button class="btn cp-diag-btn" data-act="diag" data-id="${job.jobId}" data-in="${(job.input || "").replace(/"/g, "&quot;")}" data-out="${(job.output || "").replace(/"/g, "&quot;")}" data-err="${String(job.error || "转码失败").replace(/"/g, "&quot;")}">✨ 诊断</button>` : "";
+      const pushBtn = phase === "done" && job.output && !/^(rtmp|rtsp|http)/i.test(job.output) ? `<button class="btn" data-act="push" data-out="${job.output.replace(/"/g, "&quot;")}" title="将转码成片送到直播台推流">📺 去推流</button>` : "";
       return `<tr>
         <td title="${job.jobId}">${job.jobId.slice(0, 8)}</td>
         <td class="path">${shortPath(job.input || "—")} → ${shortPath(job.output || "—")}</td>
         <td><div class="bar ${phase === "pause" ? "paused" : ""}"><i style="width:${job.progress}%"></i></div> ${job.progress}%</td>
         <td><span class="badge ${phase}">${badge}</span></td>
         <td>${(job.elapsedMs / 1e3).toFixed(1)}s</td>
-        <td>${stopBtn}${phase === "run" || phase === "pause" ? `<button class="btn" data-act="pause" data-id="${job.jobId}">${action}</button>` : ""}${diagBtn}</td>
+        <td>${stopBtn}${phase === "run" || phase === "pause" ? `<button class="btn" data-act="pause" data-id="${job.jobId}">${action}</button>` : ""}${pushBtn}${diagBtn}</td>
       </tr>`;
     };
     const renderJobs = (jobs) => {
@@ -86,6 +89,14 @@ const plugin = {
       if (!btn) return;
       const jobId = btn.dataset.id;
       const act = btn.dataset.act;
+      if (act === "push") {
+        const target2 = btn.dataset.out || "";
+        if (target2) {
+          ctx.activate("live");
+          setTimeout(() => ctx.emit("xmedia:use-input", { input: target2 }), 50);
+        }
+        return;
+      }
       if (act === "diag") {
         (_a = ctx.askCopilot) == null ? void 0 : _a.call(ctx, `离线转码任务失败，请帮我排查原因：
 - 任务 ID：${jobId ?? "—"}
@@ -98,9 +109,19 @@ const plugin = {
       show(await call(verb, { jobId }));
       void refreshJobs();
     });
+    $id("job-pick").addEventListener("click", async () => {
+      const res = await call("xmedia.files.pick");
+      if (res == null ? void 0 : res.path) {
+        $id("job-input").value = res.path;
+        const outEl = $id("job-output");
+        if (!outEl.value.trim()) outEl.value = deriveOutputPath(res.path, ".transcoded.mp4");
+      }
+    });
     $id("job-submit").addEventListener("click", async () => {
       const input = $id("job-input").value.trim();
-      const output = $id("job-output").value.trim();
+      const outEl = $id("job-output");
+      const output = outEl.value.trim() || deriveOutputPath(input, ".transcoded.mp4");
+      if (output && !outEl.value.trim()) outEl.value = output;
       if (!input || !output) {
         show({ error: "离线转码需要输入与输出绝对路径" });
         return;

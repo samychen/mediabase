@@ -1,3 +1,4 @@
+import { deriveOutputPath } from './lib/live-diagnose.js'
 import type { UiPanelDef } from '../types.ts'
 
 interface BakeStatus {
@@ -40,7 +41,8 @@ const plugin: UiPanelDef = {
         <h2>烘焙任务</h2>
         <div class="row">
           <span class="label">页面</span>
-          <input id="bake-html" class="grow" size="44" placeholder="/path/to/page.html 或 file:///…（file:// 页面需内联脚本）">
+          <input id="bake-html" class="grow" size="40" placeholder="/path/to/page.html 或 file:///…（file:// 页面需内联脚本）">
+          <button id="bake-pick" class="btn" type="button" title="选择本地 HTML 页面">📁 选择页面</button>
         </div>
         <div class="row" style="margin-top: 8px">
           <span class="label">输出</span>
@@ -104,9 +106,20 @@ const plugin: UiPanelDef = {
       return value
     }
 
+    $id('bake-pick').addEventListener('click', async () => {
+      const res = await call<{ path?: string }>('xmedia.files.pick')
+      if (res?.path) {
+        $id<HTMLInputElement>('bake-html').value = res.path
+        const outEl = $id<HTMLInputElement>('bake-out')
+        if (!outEl.value.trim()) outEl.value = deriveOutputPath(res.path, '.mp4')
+      }
+    })
+
     $id('bake-start').addEventListener('click', async () => {
       const htmlPath = $id<HTMLInputElement>('bake-html').value.trim()
-      const output = $id<HTMLInputElement>('bake-out').value.trim()
+      const outEl = $id<HTMLInputElement>('bake-out')
+      const output = outEl.value.trim() || deriveOutputPath(htmlPath, '.mp4')
+      if (output && !outEl.value.trim()) outEl.value = output
       if (!htmlPath || !output) { show({ error: '烘焙需要页面路径与输出绝对路径' }); return }
       const params: Record<string, unknown> = { htmlPath, output }
       const num = (id: string): number | undefined => {

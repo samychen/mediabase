@@ -1,5 +1,12 @@
 import type { UiPanelDef } from '../types.ts'
 
+interface EngineHealth {
+  running?: boolean
+  pid?: number
+  uptimeMs?: number
+  [key: string]: unknown
+}
+
 const plugin: UiPanelDef = {
   id: 'engine',
   title: '引擎与指标',
@@ -16,8 +23,18 @@ const plugin: UiPanelDef = {
       </header>
 
       <div class="panel">
-        <h2>引擎监督状态</h2>
-        <pre id="state">连接中…</pre>
+        <div class="panel-head">
+          <h2>引擎监督状态</h2>
+          <div class="row" style="gap:8px">
+            <span id="eng-badge" class="badge pause">检测中…</span>
+            <span id="eng-meta" class="label"></span>
+            <button id="eng-refresh" class="btn" type="button">🔄 刷新</button>
+          </div>
+        </div>
+        <details>
+          <summary class="label" style="cursor:pointer">原始健康详情 JSON</summary>
+          <pre id="state" style="margin-top:8px">连接中…</pre>
+        </details>
       </div>
 
       <div class="panel">
@@ -27,16 +44,27 @@ const plugin: UiPanelDef = {
 
     const refresh = async (): Promise<void> => {
       const stateEl = el.querySelector('#state')
-      if (!stateEl) return
+      const badge = el.querySelector('#eng-badge')
+      const meta = el.querySelector('#eng-meta')
+      if (!stateEl || !badge || !meta) return
       try {
         const res = await fetch('/api/health')
-        const health = (await res.json()) as { xmedia?: unknown }
-        stateEl.textContent = JSON.stringify(health.xmedia ?? { offline: true }, null, 2)
+        const health = (await res.json()) as { xmedia?: EngineHealth }
+        const xm = health.xmedia
+        const ok = xm?.running === true
+        badge.className = `badge ${ok ? 'done' : 'fail'}`
+        badge.textContent = ok ? '运行中' : '未运行'
+        meta.textContent = ok && xm?.pid ? `PID ${xm.pid}` : '宿主已响应，引擎离线'
+        stateEl.textContent = JSON.stringify(xm ?? { offline: true }, null, 2)
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
+        badge.className = 'badge fail'
+        badge.textContent = '不可达'
+        meta.textContent = msg.slice(0, 80)
         stateEl.textContent = `health 不可用: ${msg}`
       }
     }
+    el.querySelector('#eng-refresh')?.addEventListener('click', () => { void refresh() })
     void refresh()
     setInterval(() => { void refresh() }, 10_000)
   },

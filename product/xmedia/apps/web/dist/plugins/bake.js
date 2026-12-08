@@ -1,3 +1,4 @@
+import { d as deriveOutputPath } from "../assets/live-diagnose-xBp1gFD7.js";
 const plugin = {
   id: "bake",
   title: "HTML 烘焙",
@@ -21,7 +22,8 @@ const plugin = {
         <h2>烘焙任务</h2>
         <div class="row">
           <span class="label">页面</span>
-          <input id="bake-html" class="grow" size="44" placeholder="/path/to/page.html 或 file:///…（file:// 页面需内联脚本）">
+          <input id="bake-html" class="grow" size="40" placeholder="/path/to/page.html 或 file:///…（file:// 页面需内联脚本）">
+          <button id="bake-pick" class="btn" type="button" title="选择本地 HTML 页面">📁 选择页面</button>
         </div>
         <div class="row" style="margin-top: 8px">
           <span class="label">输出</span>
@@ -83,9 +85,19 @@ const plugin = {
       }
       return value;
     };
+    $id("bake-pick").addEventListener("click", async () => {
+      const res = await call("xmedia.files.pick");
+      if (res == null ? void 0 : res.path) {
+        $id("bake-html").value = res.path;
+        const outEl = $id("bake-out");
+        if (!outEl.value.trim()) outEl.value = deriveOutputPath(res.path, ".mp4");
+      }
+    });
     $id("bake-start").addEventListener("click", async () => {
       const htmlPath = $id("bake-html").value.trim();
-      const output = $id("bake-out").value.trim();
+      const outEl = $id("bake-out");
+      const output = outEl.value.trim() || deriveOutputPath(htmlPath, ".mp4");
+      if (output && !outEl.value.trim()) outEl.value = output;
       if (!htmlPath || !output) {
         show({ error: "烘焙需要页面路径与输出绝对路径" });
         return;
