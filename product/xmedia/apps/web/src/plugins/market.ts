@@ -72,6 +72,15 @@ interface RuntimePlugin {
   state: 'loaded' | 'unloaded' | 'error'
 }
 
+interface CuaStatusView {
+  installed: boolean
+  binary: string | null
+  connected: boolean
+  pid: number | null
+  tools: Array<{ name: string; rawName: string; description: string; mutates: boolean }>
+  lastError?: string
+}
+
 function compatBadge(c: MarketPluginItem['compatibility']): string {
   if (c === 'xmedia-native') return '<span class="badge done">xmedia 原生</span>'
   if (c === 'dsh-tool') return '<span class="badge run">DSH 工具</span>'
@@ -124,6 +133,8 @@ const plugin: UiPanelDef = {
     let sourceHealth: Array<{ id: string; name: string; ok: boolean; count: number; error?: string }> = []
     let installed: InstalledPlugin[] = []
     let runtimePlugins: RuntimePlugin[] = []
+    let cuaStatus: CuaStatusView = { installed: false, binary: null, connected: false, pid: null, tools: [] }
+    let cuaBusy = false
     let pluginsDir = ''
     let sources: MarketSource[] = []
 
@@ -179,6 +190,16 @@ const plugin: UiPanelDef = {
       </div>
 
       <div id="mk-view-installed" style="display:none">
+        <div class="panel">
+          <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+            <h2 style="margin:0">🖥️ Cua Driver 桌面控制桥接（stdio MCP）</h2>
+            <div class="row" style="gap:6px">
+              <button id="mk-cua-refresh" class="btn" style="padding:4px 10px;font-size:12px">刷新检测</button>
+              <button id="mk-cua-toggle" class="btn primary" style="padding:4px 12px;font-size:12px">连接 Cua Driver</button>
+            </div>
+          </div>
+          <div id="mk-cua-body" class="hint" style="margin:0">正在检测本机 cua-driver…</div>
+        </div>
         <div class="panel">
           <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">
             <h2 style="margin:0">市场已安装插件</h2>
@@ -563,10 +584,72 @@ const plugin: UiPanelDef = {
       }
     }
 
+    const renderCuaCard = (): void => {
+      const body = $('mk-cua-body')
+      const btn = $<HTMLButtonElement>('mk-cua-toggle')
+      btn.disabled = cuaBusy
+      if (cuaStatus.connected) {
+        btn.textContent = cuaBusy ? '断开中…' : '断开连接'
+        btn.className = 'btn'
+        const toolsHtml = cuaStatus.tools.length > 0
+          ? `<div class="row" style="gap:4px;margin-top:8px;flex-wrap:wrap">${cuaStatus.tools.map((t) => `<code style="font-size:11px;padding:1px 6px;border-radius:4px;background:${t.mutates ? 'var(--xm-warn-soft)' : 'var(--xm-accent-soft)'};color:${t.mutates ? 'var(--xm-warn)' : 'var(--xm-accent-strong)'}" title="${escHtml(t.description)}">${escHtml(t.name)}${t.mutates ? ' 🛡' : ''}</code>`).join('')}</div>`
+          : ''
+        const firstTool = cuaStatus.tools[0]?.name ?? 'cua.list_apps'
+        body.innerHTML = `
+          <div class="row" style="justify-content:space-between;align-items:center;gap:8px">
+            <div class="row" style="gap:6px;align-items:center">
+              <span class="badge done">已连接 · PID ${cuaStatus.pid ?? '—'}</span>
+              <code style="font-size:11.5px">${escHtml(cuaStatus.binary ?? 'cua-driver')}</code>
+              <span>已桥接 ${cuaStatus.tools.length} 个桌面工具（带 🛡 标记的交互动作自动触发 Copilot 写操作审批）</span>
+            </div>
+            <button id="mk-cua-try" class="btn cp-diag-btn">✨ Copilot 试用</button>
+          </div>
+          ${toolsHtml}
+        `
+        body.querySelector<HTMLButtonElement>('#mk-cua-try')?.addEventListener('click', () => {
+          ctx.askCopilot?.(`请直接调用 xmedia MCP 工具 \`${firstTool}\` 检查当前本机桌面状态（不要使用 shell/grep 搜索代码仓库）。`, true)
+        })
+      } else if (cuaStatus.installed) {
+        btn.textContent = cuaBusy ? '连接中…' : '⚡ 连接 Cua Driver'
+        btn.className = 'btn primary'
+        body.innerHTML = `
+          <div class="row" style="gap:6px;align-items:center">
+            <span class="badge run">已检测到本机程序</span>
+            <code style="font-size:11.5px">${escHtml(cuaStatus.binary ?? 'cua-driver')}</code>
+            <span>点击右侧「连接 Cua Driver」通过 stdio MCP 挂入 Copilot 与 /mcp。</span>
+          </div>
+          ${cuaStatus.lastError ? `<div style="color:var(--xm-danger);margin-top:4px">上次错误：${escHtml(cuaStatus.lastError)}</div>` : ''}
+        `
+      } else {
+        btn.textContent = cuaBusy ? '连接中…' : '尝试连接'
+        btn.className = 'btn'
+        body.innerHTML = `
+          <div>尚未在本机检测到 <code>cua-driver</code>。在本机终端运行 <code>/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)"</code> 并执行 <code>cua-driver permissions grant</code> 授权后，点击「刷新检测」即可一键接入。</div>
+          ${cuaStatus.lastError ? `<div style="color:var(--xm-danger);margin-top:4px">${escHtml(cuaStatus.lastError)}</div>` : ''}
+        `
+      }
+    }
+
+    const loadCuaStatus = async (): Promise<void> => {
+      const res = await call<CuaStatusView>('cua.status').catch(() => null)
+      if (res && !res.error) {
+        cuaStatus = {
+          installed: Boolean(res.installed),
+          binary: res.binary ?? null,
+          connected: Boolean(res.connected),
+          pid: typeof res.pid === 'number' ? res.pid : null,
+          tools: Array.isArray(res.tools) ? res.tools : [],
+          ...(res.lastError ? { lastError: res.lastError } : {}),
+        }
+      }
+      renderCuaCard()
+    }
+
     const loadInstalled = async (): Promise<void> => {
       const [instRes, rtRes] = await Promise.all([
         call<{ items?: InstalledPlugin[]; pluginsDir?: string }>('plugins.market.installed').catch(() => null),
         call<RuntimePlugin[]>('plugins.list').catch(() => null),
+        loadCuaStatus(),
       ])
       installed = Array.isArray(instRes?.items) ? instRes.items : []
       pluginsDir = typeof instRes?.pluginsDir === 'string' ? instRes.pluginsDir : ''
@@ -671,6 +754,27 @@ const plugin: UiPanelDef = {
       if (e.key === 'Enter') $('mk-quick-install').click()
     })
     $('mk-rt-refresh').addEventListener('click', () => { void loadInstalled() })
+    $('mk-cua-refresh').addEventListener('click', () => { void loadCuaStatus() })
+    $('mk-cua-toggle').addEventListener('click', async () => {
+      if (cuaBusy) return
+      cuaBusy = true
+      renderCuaCard()
+      try {
+        if (cuaStatus.connected) {
+          const res = await call('cua.disconnect')
+          show(res)
+          showBanner('✓ 已断开 Cua Driver MCP 连接并卸载 cua.* 工具')
+        } else {
+          const res = await call<CuaStatusView>('cua.connect')
+          show(res)
+          if (res?.error) showBanner(`连接 Cua Driver 失败：${res.error.message ?? JSON.stringify(res.error)}`, true)
+          else showBanner(`✓ Cua Driver 已连接，共桥接 ${Array.isArray(res?.tools) ? res.tools.length : 0} 个桌面工具`)
+        }
+      } finally {
+        cuaBusy = false
+        await loadCuaStatus()
+      }
+    })
     $('mk-src-add').addEventListener('click', async () => {
       const nameInp = $<HTMLInputElement>('mk-src-name')
       const urlInp = $<HTMLInputElement>('mk-src-url')

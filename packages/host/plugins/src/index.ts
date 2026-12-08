@@ -24,11 +24,13 @@ import type {
 import { SandboxedPlugin, type SandboxOptions } from './sandbox-host.ts'
 import { PluginMarketStore, type InstalledPluginRecord } from './market.js'
 import { DshToolAdapter, resolvePluginClientEntry } from './dsh-adapter.js'
+import { CuaDriverBridge } from './cua-bridge.js'
 import { parse, z, type Schema } from '@mediabase/schema'
 import { RpcCode, RpcError } from '@mediabase/rpc'
 import type { ApiHttpResponse } from '@mediabase/api'
 export * from './market.js'
 export * from './dsh-adapter.js'
+export * from './cua-bridge.js'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -451,6 +453,7 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
   const market = new PluginMarketStore(appHome)
   const toolRegistry = ctx.get('tools') as RegistryService | undefined
   const dshAdapter = toolRegistry ? new DshToolAdapter(toolRegistry, log, ctx.api) : null
+  const cuaBridge = toolRegistry ? new CuaDriverBridge(toolRegistry, log) : null
   const loaded = new Map<string, LoadedPlugin>()
   const state = new Map<string, 'loaded' | 'unloaded' | 'error'>()
 
@@ -1054,20 +1057,51 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
         return { plugin: rec, runtimeState, adaptedTools }
       },
     }),
+    ctx.api.register({
+      name: 'cua.status',
+      description: '查询本机 Cua Driver 安装状态、MCP 连接状态与已桥接的桌面控制工具',
+      params: z.object({}),
+      handler: () => cuaBridge?.status() ?? { installed: false, binary: null, connected: false, pid: null, tools: [] },
+    }),
+    ctx.api.register({
+      name: 'cua.connect',
+      description: '通过 stdio MCP 连接本机 cua-driver，将其桌面控制工具桥接到 ctx.tools（交互类动作默认需写操作审批）',
+      mutates: true,
+      params: z.object({
+        binary: z.string().description('可选 cua-driver 可执行文件路径'),
+      }),
+      handler: async (p) => {
+        if (!cuaBridge) throw new RpcError(RpcCode.UNAVAILABLE, 'tools 服务未就绪，无法桥接 Cua Driver')
+        try {
+          return await cuaBridge.connect({ ...(p.binary ? { binary: p.binary } : {}) })
+        } catch (e) {
+          throw new RpcError(RpcCode.UNAVAILABLE, e instanceof Error ? e.message : String(e))
+        }
+      },
+    }),
+    ctx.api.register({
+      name: 'cua.disconnect',
+      description: '断开 Cua Driver MCP 连接并卸载已桥接的 cua.* 工具',
+      mutates: true,
+      params: z.object({}),
+      handler: () => ({ disconnected: cuaBridge?.disconnect() ?? false, status: cuaBridge?.status() ?? null }),
+    }),
   ]
 
   ctx.capabilities.register({
     id: 'plugins',
     title: '运行时插件管理与市场',
-    description: '在运行时 load/unload/reload Cordis 插件，并提供 DSH/npm 插件市场搜索、安全下载与权限扫描',
+    description: '在运行时 load/unload/reload Cordis 插件，并提供 DSH/npm 插件市场搜索、安全下载、权限扫描与 Cua Driver MCP 桥接',
     services: ['plugins'],
     api: [
       'plugins.list', 'plugins.load', 'plugins.unload', 'plugins.reload', 'plugins.probe', 'plugins.call', 'plugins.sandboxStatus',
       'plugins.market.search', 'plugins.market.detail', 'plugins.market.sources', 'plugins.market.clients', 'plugins.market.installed', 'plugins.market.install', 'plugins.market.uninstall', 'plugins.market.toggle',
+      'cua.status', 'cua.connect', 'cua.disconnect',
     ],
   })
 
   ctx.effect(() => () => {
+    cuaBridge?.disconnect()
     dshAdapter?.unmountAll()
     disposers.forEach((d) => d())
   }, `${name}: api`)
