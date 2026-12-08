@@ -1,7 +1,10 @@
 // dsh-client.ts — Browser compatibility adapter for DSH `dsh.client` plugins
-// (mounts `shell.overlay` and `conversation.input.right` slots into xmedia's web shell).
+// (mounts `shell.overlay` and `conversation.input.right` slots into xmedia's web shell
+// using lazy-loaded official React 18 + react-dom/client so there is zero首屏 overhead
+// when no DSH client plugins are enabled).
 
-import ReactShim, { isValidElement, jsx, jsxDEV, jsxs, renderToContainer, type Child } from './dsh-react-shim.ts'
+import type * as ReactNS from 'react'
+import type * as ReactDomClientNS from 'react-dom/client'
 import type { XMediaContext } from './types.ts'
 
 interface ClientPluginInfo {
@@ -28,6 +31,50 @@ interface MountedSlotEntry {
   dispose: () => void
 }
 
+interface ReactRuntimeBundle {
+  React: typeof ReactNS
+  jsxRuntime: Record<string, unknown>
+  ReactDOM: Record<string, unknown>
+  ReactDOMClient: typeof ReactDomClientNS
+  ErrorBoundary: ReactNS.ComponentClass<{ pluginId: string; slotName: string; children?: ReactNS.ReactNode }>
+}
+
+let reactRuntimePromise: Promise<ReactRuntimeBundle> | null = null
+
+function loadReactRuntime(): Promise<ReactRuntimeBundle> {
+  if (reactRuntimePromise) return reactRuntimePromise
+  reactRuntimePromise = Promise.all([
+    import('react'),
+    import('react/jsx-runtime'),
+    import('react-dom'),
+    import('react-dom/client'),
+  ]).then(([reactMod, jsxMod, reactDomMod, reactDomClientMod]) => {
+    const React = ((reactMod as { default?: typeof ReactNS }).default ?? reactMod) as typeof ReactNS
+    const ReactDOM = ((reactDomMod as { default?: Record<string, unknown> }).default ?? reactDomMod) as Record<string, unknown>
+    const ReactDOMClient = ((reactDomClientMod as { default?: typeof ReactDomClientNS }).default ?? reactDomClientMod) as typeof ReactDomClientNS
+    const jsxRuntime = jsxMod as unknown as Record<string, unknown>
+
+    class SlotErrorBoundary extends React.Component<
+      { pluginId: string; slotName: string; children?: ReactNS.ReactNode },
+      { hasError: boolean }
+    > {
+      override state = { hasError: false }
+      static getDerivedStateFromError(): { hasError: boolean } {
+        return { hasError: true }
+      }
+      override componentDidCatch(err: unknown): void {
+        console.warn(`[xmedia dsh-client] 插槽 ${this.props.slotName} (${this.props.pluginId}) 渲染异常:`, err)
+      }
+      override render(): ReactNS.ReactNode {
+        return this.state.hasError ? null : this.props.children ?? null
+      }
+    }
+
+    return { React, jsxRuntime, ReactDOM, ReactDOMClient, ErrorBoundary: SlotErrorBoundary }
+  })
+  return reactRuntimePromise
+}
+
 const activePluginCleanups: Array<() => void> = []
 const mountedSlots: MountedSlotEntry[] = []
 
@@ -47,7 +94,7 @@ function getSlotTarget(slotName: string): HTMLElement | null {
   return null
 }
 
-function mountSlotContent(pluginId: string, slotName: string, def: unknown): () => void {
+function mountSlotContent(rt: ReactRuntimeBundle, pluginId: string, slotName: string, def: unknown): () => void {
   const target = getSlotTarget(slotName)
   if (!target) return () => {}
 
@@ -60,8 +107,9 @@ function mountSlotContent(pluginId: string, slotName: string, def: unknown): () 
   }
   target.appendChild(container)
 
-  let innerDispose: (() => void) | null = null
-  const spec = (def && typeof def === 'object' && !isValidElement(def) && !(def instanceof Node))
+  const { React, ReactDOMClient, ErrorBoundary } = rt
+  let reactRoot: ReactDomClientNS.Root | null = null
+  const spec = (def && typeof def === 'object' && !React.isValidElement(def) && !(def instanceof Node))
     ? (def as SlotDef)
     : null
 
@@ -70,11 +118,18 @@ function mountSlotContent(pluginId: string, slotName: string, def: unknown): () 
     : def
 
   try {
-    if (isValidElement(candidate)) {
-      innerDispose = renderToContainer(candidate as Child, container)
+    if (React.isValidElement(candidate)) {
+      reactRoot = ReactDOMClient.createRoot(container)
+      reactRoot.render(React.createElement(ErrorBoundary, { pluginId, slotName }, candidate))
     } else if (typeof candidate === 'function') {
-      // DSH slot entries are React function/class components (may invoke custom hooks like useRuntime()).
-      innerDispose = renderToContainer(ReactShim.createElement(candidate as never, {}), container)
+      reactRoot = ReactDOMClient.createRoot(container)
+      reactRoot.render(
+        React.createElement(
+          ErrorBoundary,
+          { pluginId, slotName },
+          React.createElement(candidate as ReactNS.ComponentType<Record<string, unknown>>, {}),
+        ),
+      )
     } else if (candidate instanceof Node) {
       container.appendChild(candidate)
     } else if (typeof candidate === 'string') {
@@ -85,7 +140,8 @@ function mountSlotContent(pluginId: string, slotName: string, def: unknown): () 
   }
 
   const dispose = () => {
-    try { innerDispose?.() } catch { /* ignore */ }
+    try { reactRoot?.unmount() } catch { /* ignore */ }
+    reactRoot = null
     container.remove()
   }
   mountedSlots.push({ pluginId, slotName, container, dispose })
@@ -120,35 +176,12 @@ function ensureModuleLoaderGlobal(): void {
   }
 }
 
-function createRequireShim(pkgName: string) {
+function createRequireShim(rt: ReactRuntimeBundle, pkgName: string) {
   const reqFn = ((specifier: string): unknown => {
-    if (specifier === 'react') return ReactShim
-    if (specifier === 'react/jsx-runtime' || specifier === 'react/jsx-dev-runtime') {
-      return { Fragment: ReactShim.Fragment, jsx, jsxs, jsxDEV }
-    }
-    if (specifier === 'react-dom') {
-      return {
-        render: (el: Child, container: HTMLElement) => renderToContainer(el, container),
-        createPortal: (children: Child) => children,
-      }
-    }
-    if (specifier === 'react-dom/client') {
-      return {
-        createRoot: (container: HTMLElement) => {
-          let dispose: (() => void) | null = null
-          return {
-            render: (el: Child) => {
-              dispose?.()
-              dispose = renderToContainer(el, container)
-            },
-            unmount: () => {
-              dispose?.()
-              dispose = null
-            },
-          }
-        },
-      }
-    }
+    if (specifier === 'react') return rt.React
+    if (specifier === 'react/jsx-runtime' || specifier === 'react/jsx-dev-runtime') return rt.jsxRuntime
+    if (specifier === 'react-dom') return rt.ReactDOM
+    if (specifier === 'react-dom/client') return rt.ReactDOMClient
     if (materializedModules.has(specifier)) return materializedModules.get(specifier)
     const factory = registeredFactories.get(specifier)
     if (factory) {
@@ -164,7 +197,12 @@ function createRequireShim(pkgName: string) {
   return reqFn
 }
 
-async function loadAndExecuteClientBundle(info: ClientPluginInfo, shellCtx: XMediaContext, query: string): Promise<() => void> {
+async function loadAndExecuteClientBundle(
+  rt: ReactRuntimeBundle,
+  info: ClientPluginInfo,
+  shellCtx: XMediaContext,
+  query: string,
+): Promise<() => void> {
   const url = `${info.url}${query}${query ? '&' : '?'}t=${Date.now()}`
   const res = await fetch(url)
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -177,7 +215,7 @@ async function loadAndExecuteClientBundle(info: ClientPluginInfo, shellCtx: XMed
         ? slotNameOrSpec
         : String(slotNameOrSpec?.name ?? slotNameOrSpec?.slot ?? slotNameOrSpec?.target ?? 'shell.overlay')
       const def = maybeComponent !== undefined ? maybeComponent : slotNameOrSpec
-      const d = mountSlotContent(info.id, slotName, def)
+      const d = mountSlotContent(rt, info.id, slotName, def)
       disposers.push(d)
       console.info(`[xmedia dsh-client] 已挂载插槽 ${slotName} (${info.packageName})`)
       return d
@@ -245,7 +283,7 @@ async function loadAndExecuteClientBundle(info: ClientPluginInfo, shellCtx: XMed
   clientCtx.logger = clientCtx.log
 
   ensureModuleLoaderGlobal()
-  const requireFn = createRequireShim(info.packageName)
+  const requireFn = createRequireShim(rt, info.packageName)
   const captured: Array<{ id: string; factory: ModuleFactory }> = []
 
   // 1. Classic / CJS / DSH __ModuleLoader__.load({ id, factory }) evaluation
@@ -259,9 +297,9 @@ async function loadAndExecuteClientBundle(info: ClientPluginInfo, shellCtx: XMed
         req: (s: string) => unknown,
         mod: { exports: Record<string, unknown> },
         exp: Record<string, unknown>,
-        react: typeof ReactShim,
+        react: typeof ReactNS,
       ) => unknown
-      const ret = fn(requireFn, module, module.exports, ReactShim)
+      const ret = fn(requireFn, module, module.exports, rt.React)
       if (captured.length > 0) {
         const mainEntry = captured.find((c) => c.id === info.packageName) ?? captured[captured.length - 1]!
         const fMod = { exports: {} as Record<string, unknown> }
@@ -332,10 +370,12 @@ export async function reloadDshClients(shellCtx: XMediaContext): Promise<void> {
   const clients = Array.isArray(res?.clients) ? res.clients : []
   if (clients.length === 0) return
 
+  // Lazy-load official React 18 only when at least one DSH client plugin is active.
+  const rt = await loadReactRuntime()
   getOverlayRoot()
   await Promise.allSettled(clients.map(async (info) => {
     try {
-      const cleanup = await loadAndExecuteClientBundle(info, shellCtx, query)
+      const cleanup = await loadAndExecuteClientBundle(rt, info, shellCtx, query)
       activePluginCleanups.push(cleanup)
     } catch (e) {
       console.warn(`[xmedia dsh-client] 加载 ${info.packageName} 前端失败:`, e)
