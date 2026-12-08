@@ -26,6 +26,7 @@
     "gen:config-catalog": "tsx scripts/gen-config-catalog.ts",
     "build:xmedia:engine": "node product/xmedia/scripts/build-engine.mjs",
     "build:xmedia:web": "pnpm --filter @xmedia/web run build && node product/xmedia/scripts/sync-whep.mjs",
+    "create:xmedia:plugin": "node product/xmedia/scripts/create-plugin.mjs",
     "host:xmedia": "pnpm run build:xmedia:web && tsx product/xmedia/apps/cli/src/index.ts",
     "sync:whep": "node product/xmedia/scripts/sync-whep.mjs",
     "gen:protocol": "node product/xmedia/scripts/gen-protocol.mjs product/xmedia/protocol/contract.json product/xmedia/engine/src/xmedia_protocol.h",

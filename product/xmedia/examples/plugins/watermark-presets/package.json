@@ -1,0 +1,13 @@
+{
+  "name": "xmedia-plugin-watermark-presets",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "官方 xmedia-native 运行时插件示例：提供快捷水印预设管理与推流异常巡检告警，支持 Cordis 热重载。",
+  "keywords": ["xmedia-plugin", "mediabase-plugin", "watermark", "preset", "stream-alert"],
+  "main": "./index.mjs",
+  "mediabase": {
+    "entry": "./index.mjs"
+  },
+  "license": "MIT"
+}

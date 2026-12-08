@@ -416,7 +416,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
   let liveSteps: Array<{ name: string; status: 'running' | 'wait' | 'done' | 'error'; error?: string }> = []
   let pendingApproval: { approvalId: string; name: string; description?: string; args?: Record<string, unknown>; busy?: boolean } | null = null
   let tools: ToolView[] = []
-  let llmSettings = { base: '', model: '', key: '' }
+  let llmSettings = { base: '', model: '', key: '', vision: 'auto' }
   let scannedCatalog: ModelScanCatalog = { workbuddy: [...WORKBUDDY_DEFAULT_MODELS], opencode: [...OPENCODE_DEFAULT_MODELS], endpoint: [], sources: [], scannedAt: 0 }
   let scanningModels = false
   let modelPickerOpen = false
@@ -602,6 +602,14 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
           <div id="cp-key-field" class="cp-field">
             <label>访问密钥（留空保持原密钥不变）</label>
             <input id="cp-key" type="password" placeholder="请填写该服务商的 API Key">
+          </div>
+          <div class="cp-field">
+            <label>多模态看图（Cua 截图喂给视觉模型）</label>
+            <select id="cp-vision">
+              <option value="auto">自动识别（推荐：视觉模型传 image_url，纯文本模型自动省略）</option>
+              <option value="on">强制开启（总是传 image_url，不支持时自动降级）</option>
+              <option value="off">关闭（仅前端内联预览，省 Token）</option>
+            </select>
           </div>
           <div class="cp-field">
             <label>单轮最大工具调用步数 (1-12)</label>
@@ -1696,12 +1704,14 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
           base: typeof res['llm.base'] === 'string' ? res['llm.base'] : '',
           model: typeof res['llm.model'] === 'string' ? res['llm.model'] : '',
           key: typeof res['llm.key'] === 'string' ? res['llm.key'] : '',
+          vision: typeof res['llm.vision'] === 'string' && res['llm.vision'] ? res['llm.vision'] : 'auto',
         }
       }
     } catch { /* ignore */ }
     const pid = detectProviderFor(llmSettings.base, llmSettings.model)
     $<HTMLSelectElement>('cp-provider').value = pid
     $<HTMLInputElement>('cp-base').value = llmSettings.base
+    $<HTMLSelectElement>('cp-vision').value = llmSettings.vision || 'auto'
     renderModelSelect(pid, llmSettings.model)
     $<HTMLInputElement>('cp-key').value = ''
     $<HTMLInputElement>('cp-key').placeholder = llmSettings.key ? '已配置密钥（留空保持不变）' : '本地回环免密钥；云端请填写密钥'
@@ -1739,6 +1749,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
     const model = clearAll ? '' : $<HTMLInputElement>('cp-model').value.trim()
     const rawKey = clearAll ? '' : $<HTMLInputElement>('cp-key').value.trim()
     const nextKey = clearAll ? '' : (rawKey || (isLocalUrl(base) ? '' : llmSettings.key))
+    const vision = clearAll ? 'auto' : ($<HTMLSelectElement>('cp-vision').value || 'auto')
     maxSteps = Math.max(1, Math.min(12, parseInt($<HTMLInputElement>('cp-steps').value, 10) || 8))
     localStorage.setItem(STORAGE_STEPS, String(maxSteps))
 
@@ -1749,16 +1760,18 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
       const r1 = await call('settings.set', { key: 'llm.base', value: base })
       const r2 = await call('settings.set', { key: 'llm.model', value: model })
       const r3 = await call('settings.set', { key: 'llm.key', value: nextKey })
-      const err = r1?.error ?? r2?.error ?? r3?.error
+      const r4 = await call('settings.set', { key: 'llm.vision', value: vision })
+      const err = r1?.error ?? r2?.error ?? r3?.error ?? r4?.error
       if (err) {
         msgEl.textContent = `保存失败：${err.message ?? JSON.stringify(err)}`
         msgEl.style.color = 'var(--xm-danger)'
         return
       }
-      llmSettings = { base, model, key: nextKey }
+      llmSettings = { base, model, key: nextKey, vision }
       if (clearAll) {
         $<HTMLInputElement>('cp-base').value = ''
         $<HTMLInputElement>('cp-model').value = ''
+        $<HTMLSelectElement>('cp-vision').value = 'auto'
       }
       $<HTMLInputElement>('cp-key').value = ''
       updateModePill()
@@ -1823,6 +1836,10 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
         }
       }
       if (!upgraded) liveSteps.push({ name: p.name, status: 'running' })
+      renderMessages()
+    } else if (p?.phase === 'vision-attached') {
+      const cnt = typeof (p as { count?: number }).count === 'number' ? (p as { count: number }).count : 1
+      liveSteps.push({ name: `🖼 已向多模态模型传入 ${cnt} 张截图`, status: 'done' })
       renderMessages()
     } else if (p?.phase === 'tool-done' && p.name) {
       if (pendingApproval?.name === p.name) pendingApproval = null

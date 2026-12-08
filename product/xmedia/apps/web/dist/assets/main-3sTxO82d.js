@@ -319,7 +319,7 @@ function mountCopilot(ctx) {
   let liveSteps = [];
   let pendingApproval = null;
   let tools = [];
-  let llmSettings = { base: "", model: "", key: "" };
+  let llmSettings = { base: "", model: "", key: "", vision: "auto" };
   let scannedCatalog = { workbuddy: [...WORKBUDDY_DEFAULT_MODELS], opencode: [...OPENCODE_DEFAULT_MODELS], endpoint: [], sources: [], scannedAt: 0 };
   let scanningModels = false;
   let modelPickerOpen = false;
@@ -499,6 +499,14 @@ function mountCopilot(ctx) {
           <div id="cp-key-field" class="cp-field">
             <label>访问密钥（留空保持原密钥不变）</label>
             <input id="cp-key" type="password" placeholder="请填写该服务商的 API Key">
+          </div>
+          <div class="cp-field">
+            <label>多模态看图（Cua 截图喂给视觉模型）</label>
+            <select id="cp-vision">
+              <option value="auto">自动识别（推荐：视觉模型传 image_url，纯文本模型自动省略）</option>
+              <option value="on">强制开启（总是传 image_url，不支持时自动降级）</option>
+              <option value="off">关闭（仅前端内联预览，省 Token）</option>
+            </select>
           </div>
           <div class="cp-field">
             <label>单轮最大工具调用步数 (1-12)</label>
@@ -1529,7 +1537,8 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
         llmSettings = {
           base: typeof res["llm.base"] === "string" ? res["llm.base"] : "",
           model: typeof res["llm.model"] === "string" ? res["llm.model"] : "",
-          key: typeof res["llm.key"] === "string" ? res["llm.key"] : ""
+          key: typeof res["llm.key"] === "string" ? res["llm.key"] : "",
+          vision: typeof res["llm.vision"] === "string" && res["llm.vision"] ? res["llm.vision"] : "auto"
         };
       }
     } catch {
@@ -1537,6 +1546,7 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     const pid = detectProviderFor(llmSettings.base, llmSettings.model);
     $2("cp-provider").value = pid;
     $2("cp-base").value = llmSettings.base;
+    $2("cp-vision").value = llmSettings.vision || "auto";
     renderModelSelect(pid, llmSettings.model);
     $2("cp-key").value = "";
     $2("cp-key").placeholder = llmSettings.key ? "已配置密钥（留空保持不变）" : "本地回环免密钥；云端请填写密钥";
@@ -1572,6 +1582,7 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     const model = clearAll ? "" : $2("cp-model").value.trim();
     const rawKey = clearAll ? "" : $2("cp-key").value.trim();
     const nextKey = clearAll ? "" : rawKey || (isLocalUrl(base) ? "" : llmSettings.key);
+    const vision = clearAll ? "auto" : $2("cp-vision").value || "auto";
     maxSteps = Math.max(1, Math.min(12, parseInt($2("cp-steps").value, 10) || 8));
     localStorage.setItem(STORAGE_STEPS, String(maxSteps));
     const msgEl = $2("cp-cfg-msg");
@@ -1581,16 +1592,18 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
       const r1 = await call2("settings.set", { key: "llm.base", value: base });
       const r2 = await call2("settings.set", { key: "llm.model", value: model });
       const r3 = await call2("settings.set", { key: "llm.key", value: nextKey });
-      const err = (r1 == null ? void 0 : r1.error) ?? (r2 == null ? void 0 : r2.error) ?? (r3 == null ? void 0 : r3.error);
+      const r4 = await call2("settings.set", { key: "llm.vision", value: vision });
+      const err = (r1 == null ? void 0 : r1.error) ?? (r2 == null ? void 0 : r2.error) ?? (r3 == null ? void 0 : r3.error) ?? (r4 == null ? void 0 : r4.error);
       if (err) {
         msgEl.textContent = `保存失败：${err.message ?? JSON.stringify(err)}`;
         msgEl.style.color = "var(--xm-danger)";
         return;
       }
-      llmSettings = { base, model, key: nextKey };
+      llmSettings = { base, model, key: nextKey, vision };
       if (clearAll) {
         $2("cp-base").value = "";
         $2("cp-model").value = "";
+        $2("cp-vision").value = "auto";
       }
       $2("cp-key").value = "";
       updateModePill();
@@ -1650,6 +1663,10 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
         }
       }
       if (!upgraded) liveSteps.push({ name: p.name, status: "running" });
+      renderMessages();
+    } else if ((p == null ? void 0 : p.phase) === "vision-attached") {
+      const cnt = typeof p.count === "number" ? p.count : 1;
+      liveSteps.push({ name: `🖼 已向多模态模型传入 ${cnt} 张截图`, status: "done" });
       renderMessages();
     } else if ((p == null ? void 0 : p.phase) === "tool-done" && p.name) {
       if ((pendingApproval == null ? void 0 : pendingApproval.name) === p.name) pendingApproval = null;

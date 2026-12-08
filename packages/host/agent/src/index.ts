@@ -30,10 +30,21 @@ import { AgentStore } from './store.js'
 import { scanAllModels, scanOpenCodeFreeModels, scanWorkBuddyModels } from './scanner.js'
 import { detectLocalClis, parseCliScheme, runCliBackend, type DetectedCli } from './cli-backend.js'
 import { ApprovalGate, shouldRequireApproval } from './approval.js'
+import {
+  buildVisionObservationMessage,
+  extractToolImagesForVision,
+  isVisionUnsupportedError,
+  shouldAttachVisionImages,
+  stripVisionMessages,
+  type ChatContentPart,
+  type VisionImagePart,
+  type VisionMode,
+} from './vision.js'
 import { parse, z, type Schema } from '@mediabase/schema'
 export * from './scanner.js'
 export * from './cli-backend.js'
 export * from './approval.js'
+export * from './vision.js'
 import { RpcCode, RpcError, describeRpcError } from '@mediabase/rpc'
 import { wireNames } from '@mediabase/tools'
 import type {} from '@mediabase/tools'
@@ -95,7 +106,7 @@ const HISTORY_TURNS = 20
 
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
-  content: string | null
+  content: string | ChatContentPart[] | null
   tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>
   tool_call_id?: string
 }
@@ -150,7 +161,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
   const store = new AgentStore(appHome ?? join(homedir(), '.mediabase'))
   log.debug('agent 就绪', { baseUrl: config.baseUrl, model: config.model, key: config.apiKey !== '', stream: config.stream, memoryFile: store.memoryFile })
 
-  interface ActiveLLM { baseUrl: string; apiKey: string; model: string }
+  interface ActiveLLM { baseUrl: string; apiKey: string; model: string; vision: VisionMode }
 
   /** The error mapping shared by both request shapes. */
   function httpError(res: Response, detail: string): RpcError {
@@ -387,8 +398,8 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
   }
 
   async function resolveLLM(overrideBase?: string, overrideModel?: string): Promise<ActiveLLM> {
-    const [storedKey, storedBase, storedModel] = await Promise.all([
-      settings.get('llm.key'), settings.get('llm.base'), settings.get('llm.model'),
+    const [storedKey, storedBase, storedModel, storedVision] = await Promise.all([
+      settings.get('llm.key'), settings.get('llm.base'), settings.get('llm.model'), settings.get('llm.vision'),
     ])
     const s = (v: unknown): string => (typeof v === 'string' ? v : '')
     const model = (overrideModel?.trim() || s(storedModel) || config.model).trim()
@@ -396,10 +407,13 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
     if (!baseUrl && model && model !== config.model) {
       baseUrl = await lookupScannedBaseUrl(model)
     }
+    const rawVision = s(storedVision).trim().toLowerCase()
+    const vision: VisionMode = rawVision === 'on' || rawVision === 'off' ? rawVision : 'auto'
     return {
       apiKey: s(storedKey) || config.apiKey,
       baseUrl: baseUrl || config.baseUrl,
       model,
+      vision,
     }
   }
 
@@ -530,6 +544,8 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
 
       let answer = ''
       let ok = false
+      let visionEnabled = shouldAttachVisionImages(llm.model, o.vision ?? llm.vision)
+      let visionAttached = false
       try {
         for (let round = 0; round < maxSteps; round++) {
           if (ac.signal.aborted) {
@@ -537,16 +553,31 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
             break
           }
           let reply: ChatMessage
+          const requestReply = (): Promise<ChatMessage> => (
+            config.stream
+              ? chatStream(messages, llm, wire, run, ac.signal)
+              : chatOnce(messages, llm, wire, ac.signal)
+          )
           try {
-            reply = config.stream
-              ? await chatStream(messages, llm, wire, run, ac.signal)
-              : await chatOnce(messages, llm, wire, ac.signal)
+            reply = await requestReply()
           } catch (e) {
             if (ac.signal.aborted) {
               answer = '已取消本轮智能体执行。'
               break
             }
-            throw e
+            const status = e instanceof RpcError && typeof (e.data as { status?: unknown } | undefined)?.status === 'number'
+              ? (e.data as { status: number }).status
+              : 0
+            if (visionAttached && isVisionUnsupportedError(status, e instanceof Error ? e.message : String(e))) {
+              log.warn(`模型 ${llm.model} 端点不支持 image_url，自动降级为纯文本重试`, { status })
+              visionEnabled = false
+              visionAttached = false
+              const downgraded = stripVisionMessages(messages)
+              messages.splice(0, messages.length, ...downgraded)
+              reply = await requestReply()
+            } else {
+              throw e
+            }
           }
           if (ac.signal.aborted) {
             answer = '已取消本轮智能体执行。'
@@ -554,10 +585,12 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
           }
           if (!reply.tool_calls || reply.tool_calls.length === 0) {
             ok = true
-            answer = reply.content ?? '(模型未返回文本)'
+            answer = typeof reply.content === 'string' ? reply.content : '(模型未返回文本)'
             break
           }
           messages.push({ role: 'assistant', content: reply.content ?? null, tool_calls: reply.tool_calls })
+          const roundImages: VisionImagePart[] = []
+          const imageToolNames: string[] = []
           for (const call of reply.tool_calls) {
             if (ac.signal.aborted) break
             const view = byWire.get(call.function.name)
@@ -618,6 +651,13 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
               ...(step.error !== undefined ? { error: step.error } : {}),
             })
             steps.push(step)
+            if (visionEnabled && step.error === undefined && roundImages.length < 3) {
+              const extracted = extractToolImagesForVision(step.result, { maxImages: 3 - roundImages.length })
+              if (extracted.length > 0) {
+                roundImages.push(...extracted)
+                imageToolNames.push(view.name)
+              }
+            }
             messages.push({
               role: 'tool',
               tool_call_id: call.id,
@@ -625,6 +665,17 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
                 JSON.stringify(step.error !== undefined ? { error: step.error } : redactImagesForModel(step.result)),
                 config.maxToolChars ?? 24_000,
               ),
+            })
+          }
+          if (visionEnabled && roundImages.length > 0) {
+            messages.push(buildVisionObservationMessage(imageToolNames, roundImages))
+            visionAttached = true
+            ctx.events.emit('agent.progress', {
+              run,
+              phase: 'vision-attached',
+              name: imageToolNames.join(', '),
+              count: roundImages.length,
+              model: llm.model,
             })
           }
           surface = registry.list()
@@ -654,6 +705,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         maxSteps: z.number().description('最大步数(默认 6)'),
         systemPrompt: z.string().description('可选系统提示词(领域角色与操作规范)'),
         approveMutations: z.boolean().description('对写操作工具(mutates:true)在执行前暂停并请求用户确认'),
+        vision: z.union([z.boolean(), z.string()]).description('多模态看图模式：auto(默认自动识别视觉模型) / on / off / boolean'),
         history: z.array(z.object({
           role: z.string().description('user 或 assistant'),
           content: z.string(),
@@ -664,6 +716,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         ...(p.maxSteps !== undefined ? { maxSteps: p.maxSteps } : {}),
         ...(p.systemPrompt !== undefined ? { systemPrompt: p.systemPrompt } : {}),
         ...(p.approveMutations !== undefined ? { approveMutations: p.approveMutations } : {}),
+        ...(p.vision !== undefined ? { vision: p.vision as boolean | VisionMode } : {}),
         ...(p.history !== undefined && p.history.length > 0 ? { history: p.history as AgentTurn[] } : {}),
       }),
     }),
