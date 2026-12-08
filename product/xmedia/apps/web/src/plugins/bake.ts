@@ -47,6 +47,7 @@ const plugin: UiPanelDef = {
           <input id="bake-out" class="grow" size="44" placeholder="/path/to/out.mp4（绝对路径）">
           <button id="bake-start" class="btn primary">开始烘焙</button>
           <button id="bake-cancel" class="btn">取消</button>
+          <button id="bake-send-live" class="btn primary" type="button" style="display:none" title="自动填充成片路径并跳转到实时转码推流台">📺 一键送到直播台推流</button>
         </div>
         <div class="row" style="margin-top: 8px">
           <span class="label">时长(s)</span><input id="bake-seconds" size="6" value="2">
@@ -63,6 +64,7 @@ const plugin: UiPanelDef = {
     const $id = <T extends HTMLElement = HTMLElement>(id: string): T => el.querySelector('#' + id)!
     let bakeJobId: string | null = null
     let bakeTimer: ReturnType<typeof setInterval> | null = null
+    let lastOutputPath = ''
 
     const renderBakeState = (value: BakeStatus | null | undefined): void => {
       const node = $id('bake-state')
@@ -93,6 +95,8 @@ const plugin: UiPanelDef = {
       renderBakeState(value)
       if (value && !value.error && value.done && value.ok && value.url) {
         attachBakeVideo(value.url)
+        lastOutputPath = (typeof value.output === 'string' && value.output.trim()) || $id<HTMLInputElement>('bake-out').value.trim()
+        $id('bake-send-live').style.display = lastOutputPath ? '' : 'none'
         if (bakeTimer !== null) { clearInterval(bakeTimer); bakeTimer = null }
       } else if (value && !value.error && value.done && bakeTimer !== null) {
         clearInterval(bakeTimer); bakeTimer = null
@@ -123,6 +127,8 @@ const plugin: UiPanelDef = {
       show(result)
       if (result && !result.error && result.jobId) {
         bakeJobId = result.jobId
+        lastOutputPath = ''
+        $id('bake-send-live').style.display = 'none'
         $id('bake-video').style.display = 'none'
         renderBakeState({ ...result, url: '' })
         if (bakeTimer === null) bakeTimer = setInterval(() => { void refreshBake() }, 1000)
@@ -134,6 +140,13 @@ const plugin: UiPanelDef = {
       const result = await call('xmedia.bake.cancel', { jobId: bakeJobId })
       show(result)
       void refreshBake()
+    })
+
+    $id('bake-send-live').addEventListener('click', () => {
+      const target = lastOutputPath || $id<HTMLInputElement>('bake-out').value.trim()
+      if (!target) { show({ error: '暂无可推流的成片路径' }); return }
+      ctx.activate('live')
+      setTimeout(() => ctx.emit('xmedia:use-input', { input: target }), 50)
     })
   },
 }

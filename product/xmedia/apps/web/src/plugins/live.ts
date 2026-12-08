@@ -603,21 +603,12 @@ const plugin: UiPanelDef = {
     const renderHTML = (c: LiveConfig): string => `
       <header class="view-head">
         <h1>实时转码推流</h1>
-        <p>云厂商级一键开播：预设/ABR/水印/鉴权/监控全内置。媒体字节不经过 Host，xmedia-kit 直推 MediaMTX，浏览器 WHEP/HLS 直连。</p>
+        <p>选源 → 选预设 → 一键开播（自动拉起 MediaMTX）。编码器、水印、鉴权等参数已收纳至下方高级设置。</p>
       </header>
 
       <div class="panel" style="margin-bottom:12px">
-        <div class="row" style="align-items:center;gap:8px">
-          <span id="mtx-badge" class="badge pause" title="MediaMTX 流服务状态">流服务检测中…</span>
-          <button id="mtx-start" class="btn primary" style="display:none">启动流服务</button>
-          <button id="mtx-check" class="btn">检测状态</button>
-          <span id="mtx-detail" class="label"></span>
-        </div>
-      </div>
-
-      <div class="panel">
         <div class="row" style="gap:12px;align-items:flex-end;flex-wrap:wrap">
-          <div style="flex:1 1 320px;min-width:280px">
+          <div style="flex:1 1 320px;min-width:260px">
             <label class="label">输入源</label>
             <div class="row" style="gap:6px;flex-wrap:nowrap">
               <input id="input" class="grow" style="min-width:0" size="46" list="live-presets" placeholder="本地文件、https://… 或 FFmpeg 设备 URI (avfoundation/x11grab/gdigrab)" value="${c.input}">
@@ -631,10 +622,6 @@ const plugin: UiPanelDef = {
               </datalist>
             </div>
           </div>
-          <div style="flex:0 0 160px;min-width:140px">
-            <label class="label">流路径</label>
-            <input id="path" style="min-width:0;width:100%" size="18" placeholder="留空自动生成（多路必填不同）" value="${c.path}">
-          </div>
           <div style="flex:0 0 auto;display:flex;align-items:center;gap:6px">
             <label class="label" style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">
               <input id="loop" type="checkbox" ${c.loop ? 'checked' : ''}>循环推流
@@ -645,7 +632,20 @@ const plugin: UiPanelDef = {
           </div>
         </div>
 
-        <div class="row" style="margin-top:12px;align-items:center;gap:10px;flex-wrap:wrap">
+        <div class="row" style="margin-top:10px;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="label">快捷预设</span>
+          <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '720p' && !c.loop ? 'active' : ''}" data-quick-preset="smooth">🚀 直播流畅 (720p)</button>
+          <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '1080p' && c.record.enabled ? 'active' : ''}" data-quick-preset="hd-rec">🎬 高清录制 (1080p)</button>
+          <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '480p' && c.loop ? 'active' : ''}" data-quick-preset="loop-test">🔁 循环压测 (480p)</button>
+          <span style="margin-left:auto;display:inline-flex;align-items:center;gap:6px">
+            <span id="mtx-badge" class="badge pause" title="MediaMTX 流服务状态">流服务检测中…</span>
+            <button id="mtx-start" class="btn" style="display:none;padding:3px 10px;font-size:12px">启动流服务</button>
+            <button id="mtx-check" class="btn" style="padding:3px 10px;font-size:12px">检测</button>
+          </span>
+        </div>
+        <div id="mtx-detail" class="label" style="margin-top:4px;font-size:11.5px"></div>
+
+        <div class="row" style="margin-top:10px;align-items:center;gap:10px;flex-wrap:wrap">
           <span id="live-badge" class="badge cancel">未开播</span>
           <div class="bar" style="width:180px;flex:1 1 180px"><i id="live-progress"></i></div>
           <span id="live-metric" class="label"></span>
@@ -655,11 +655,31 @@ const plugin: UiPanelDef = {
           <div id="player-state" class="hint" style="margin:0;flex:1 1 240px">点「开播」后将自动等待首帧并接通画面</div>
           <button id="live-ai-diag" class="cp-diag-btn" type="button" style="display:none" title="让 AI Copilot 自动检查流服务与推流日志">✨ 问 AI 诊断</button>
         </div>
+        <div id="live-fix-bar" class="xm-fix-bar"></div>
       </div>
 
-      <details class="panel" open>
-        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">⚙ 转码配置（预设 / ABR阶梯 / 自定义）</summary>
-        <div id="transcode-panel" style="margin-top:12px"></div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>实时画面</h2>
+          <div class="row" style="gap:6px">
+            <button id="live-vision-diag" class="cp-diag-btn" type="button" title="让 AI Copilot 截屏查看当前画面并排查黑屏/卡顿/异常">🔍 AI 看图诊断画面</button>
+          </div>
+        </div>
+        <video id="video" controls autoplay playsinline muted style="width:100%;aspect-ratio:16/9;background:#000;border-radius:10px"></video>
+        <details style="margin-top:10px">
+          <summary class="label" style="cursor:pointer">观看地址（展开可复制）</summary>
+          <div id="urls" style="margin-top:8px;font-family:var(--xm-mono);font-size:11.5px;color:var(--xm-muted);word-break:break-all">观看地址读取中…</div>
+          <button id="copy" class="btn" style="margin-top:8px">复制 WHEP 地址</button>
+        </details>
+      </div>
+
+      <details class="panel">
+        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">⚙ 高级设置：转码配置与流路径（预设 / ABR阶梯 / 自定义）</summary>
+        <div class="row" style="margin-top:12px;margin-bottom:10px;gap:8px;align-items:center">
+          <label class="label" for="path">自定义流路径</label>
+          <input id="path" style="min-width:220px" size="24" placeholder="留空自动生成（多路必填不同）" value="${c.path}">
+        </div>
+        <div id="transcode-panel"></div>
       </details>
 
       <details class="panel">
@@ -682,7 +702,7 @@ const plugin: UiPanelDef = {
         <div id="retry-panel" style="margin-top:12px"></div>
       </details>
 
-      <details class="panel" id="charts-wrap" open>
+      <details class="panel" id="charts-wrap">
         <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">📊 实时监控大盘</summary>
         <div class="row" style="gap:12px;align-items:center;margin-top:12px;flex-wrap:wrap">
           <label class="row" style="gap:6px;align-items:center"><input id="mon-enabled" type="checkbox" ${c.monitor.enabled ? 'checked' : ''}> 启用实时监控</label>
@@ -697,16 +717,6 @@ const plugin: UiPanelDef = {
           <thead><tr><th>任务 ID</th><th>路径</th><th>模式</th><th>状态</th><th>进度</th><th>码率/分辨率</th><th>操作</th></tr></thead>
           <tbody id="pool-body"><tr><td colspan="7">读取中…</td></tr></tbody>
         </table>
-      </div>
-
-      <div class="panel">
-        <h2>实时画面</h2>
-        <video id="video" controls autoplay playsinline muted style="width:100%;aspect-ratio:16/9;background:#000;border-radius:10px"></video>
-        <details style="margin-top:10px">
-          <summary class="label" style="cursor:pointer">观看地址（展开可复制）</summary>
-          <div id="urls" style="margin-top:8px;font-family:var(--xm-mono);font-size:11.5px;color:var(--xm-muted);word-break:break-all">观看地址读取中…</div>
-          <button id="copy" class="btn" style="margin-top:8px">复制 WHEP 地址</button>
-        </details>
       </div>
 
       <details class="panel">
@@ -726,12 +736,74 @@ const plugin: UiPanelDef = {
     renderRecordPanel(cfg)
     renderRetryPanel(cfg)
 
+    const diagnoseLiveError = (raw: string): { summary: string; actions: Array<{ id: string; label: string }> } | null => {
+      if (/SourceOpenFailed|connection refused|ECONNREFUSED|流服务未运行|流服务不可达|流服务启动失败/i.test(raw)) {
+        return {
+          summary: '原因：流媒体服务未就绪或输入源打不开（SourceOpenFailed）。',
+          actions: [{ id: 'restart-mtx', label: '⚡ 拉起流服务并重推' }],
+        }
+      }
+      if (/no stream|404|无可用流|播完|推流已结束/i.test(raw)) {
+        return {
+          summary: '原因：当前流路径暂无数据（片源已播完或首帧未到达）。',
+          actions: [
+            { id: 'enable-loop-go', label: '🔁 开启循环并重推' },
+            { id: 'retry-go', label: '▶ 重新开播' },
+          ],
+        }
+      }
+      if (/codecs? not supported|WHEP|WebRTC|ICE|SDP/i.test(raw)) {
+        return {
+          summary: '原因：浏览器 WebRTC(WHEP) 编码协商或连接受阻。',
+          actions: [{ id: 'switch-hls', label: '📺 切到 HLS 播放' }],
+        }
+      }
+      if (/迟迟未出现画面|黑屏|>12s|timeout/i.test(raw)) {
+        return {
+          summary: '原因：流已建连但迟迟未出帧（可能是 UDP 受限或编码关键帧异常）。',
+          actions: [
+            { id: 'switch-hls', label: '📺 切到 HLS 播放' },
+            { id: 'ai-vision', label: '🔍 AI 看图诊断' },
+          ],
+        }
+      }
+      return null
+    }
+
+    const renderFixBar = (text: string, isError: boolean): void => {
+      const bar = el.querySelector<HTMLElement>('#live-fix-bar')
+      if (!bar) return
+      if (!isError) {
+        bar.classList.remove('show')
+        bar.innerHTML = ''
+        return
+      }
+      const diag = diagnoseLiveError(text)
+      if (!diag) {
+        bar.classList.remove('show')
+        bar.innerHTML = ''
+        return
+      }
+      bar.innerHTML = `<span>${diag.summary}</span>` +
+        diag.actions.map((a) => `<button type="button" class="btn" data-live-fix="${a.id}">${a.label}</button>`).join('')
+      bar.classList.add('show')
+    }
+
     const note = (text: string, isError: boolean): void => {
       playbackError = isError ? text : ''
       const elState = el.querySelector<HTMLElement>('#player-state')
       if (elState) { elState.textContent = text; elState.style.color = isError ? 'var(--xm-danger)' : '' }
       const diagBtn = el.querySelector<HTMLElement>('#live-ai-diag')
       if (diagBtn) diagBtn.style.display = isError ? '' : 'none'
+      renderFixBar(text, isError)
+    }
+    const askVisionDiagnose = (): void => {
+      const curPath = el.querySelector<HTMLInputElement>('#path')?.value?.trim() || viewers?.path || '未指定'
+      const curInput = el.querySelector<HTMLInputElement>('#input')?.value?.trim() || '未指定'
+      ctx.askCopilot?.(`请先用 Cua 截图查看当前直播台视频画面，帮我视觉排查是否存在黑屏、绿屏、花屏、卡顿或报错提示，并结合流服务与推流状态给出修复建议：
+- 当前状态：${playbackError || el.querySelector('#player-state')?.textContent || '未知'}
+- 流路径：${curPath}
+- 输入源：${curInput}`, true)
     }
     el.querySelector<HTMLButtonElement>('#live-ai-diag')?.addEventListener('click', () => {
       if (!playbackError) return
@@ -741,6 +813,31 @@ const plugin: UiPanelDef = {
 - 报错信息：${playbackError}
 - 流路径：${curPath}
 - 输入源：${curInput}`, true)
+    })
+    el.querySelector<HTMLButtonElement>('#live-vision-diag')?.addEventListener('click', askVisionDiagnose)
+    el.querySelector<HTMLElement>('#live-fix-bar')?.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-live-fix]')
+      const action = btn?.dataset.liveFix
+      if (!action) return
+      if (action === 'restart-mtx') {
+        void (async () => {
+          await call('mediamtx.start')
+          await goLive()
+        })()
+      } else if (action === 'enable-loop-go') {
+        const loopEl = $<HTMLInputElement>('loop')
+        loopEl.checked = true
+        cfg.loop = true
+        loopIntent = true
+        saveConfig(cfg)
+        void goLive()
+      } else if (action === 'retry-go') {
+        void goLive()
+      } else if (action === 'switch-hls') {
+        watchHls()
+      } else if (action === 'ai-vision') {
+        askVisionDiagnose()
+      }
     })
 
     const freshVideo = (): HTMLVideoElement => {
@@ -1585,8 +1682,59 @@ const plugin: UiPanelDef = {
       }
     })
 
+    const syncQuickPresetChips = (activeKey: string): void => {
+      el.querySelectorAll<HTMLButtonElement>('button[data-quick-preset]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.quickPreset === activeKey)
+      })
+    }
+    el.querySelectorAll<HTMLButtonElement>('button[data-quick-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.quickPreset ?? ''
+        cfg.transcodeMode = 'preset'
+        if (key === 'smooth') {
+          cfg.selectedPreset = '720p'
+          cfg = applyPreset(cfg, '720p')
+          cfg.loop = false
+          cfg.record.enabled = false
+        } else if (key === 'hd-rec') {
+          cfg.selectedPreset = '1080p'
+          cfg = applyPreset(cfg, '1080p')
+          cfg.loop = false
+          cfg.record.enabled = true
+        } else if (key === 'loop-test') {
+          cfg.selectedPreset = '480p'
+          cfg = applyPreset(cfg, '480p')
+          cfg.loop = true
+          cfg.record.enabled = false
+        }
+        loopIntent = cfg.loop
+        $<HTMLInputElement>('loop').checked = cfg.loop
+        const recChk = el.querySelector<HTMLInputElement>('#rec-enabled')
+        if (recChk) recChk.checked = cfg.record.enabled
+        saveConfig(cfg)
+        renderTranscodePanel(cfg)
+        syncCustomInputs()
+        syncQuickPresetChips(key)
+        note(`已应用快捷预设：${btn.textContent?.trim() ?? key}`, false)
+      })
+    })
+
     ctx.on<{ path?: string }>('xmedia:watch', ({ path }) => {
       if (path) void watch(path)
+    })
+
+    ctx.on<{ input?: string; path?: string; autoStart?: boolean }>('xmedia:use-input', ({ input, path, autoStart }) => {
+      if (typeof input === 'string' && input.trim() !== '') {
+        cfg.input = input.trim()
+        $<HTMLInputElement>('input').value = cfg.input
+      }
+      if (typeof path === 'string' && path.trim() !== '') {
+        cfg.path = path.trim()
+        $<HTMLInputElement>('path').value = cfg.path
+      }
+      saveConfig(cfg)
+      note(`已载入输入源：${cfg.input}，点「▶ 开播」即可推流`, false)
+      if (autoStart) void goLive()
     })
 
     toggleWatermarkPanel()

@@ -39,6 +39,53 @@
     --dsw-alias-accent-soft: var(--xm-accent-soft);
     color-scheme: light;
   }
+  [data-theme="dark"] {
+    --xm-bg: #0f1117;
+    --xm-panel: #161922;
+    --xm-panel-soft: #1c202b;
+    --xm-border: #2a3040;
+    --xm-text: #e6eaf2;
+    --xm-muted: #98a2b3;
+    --xm-faint: #6c768a;
+    --xm-accent: #6c9bff;
+    --xm-accent-strong: #8ab0ff;
+    --xm-accent-soft: rgba(108, 155, 255, 0.16);
+    --xm-ok: #3fb950;
+    --xm-ok-soft: rgba(63, 185, 80, 0.16);
+    --xm-warn: #e3b341;
+    --xm-warn-soft: rgba(227, 179, 65, 0.16);
+    --xm-danger: #f85149;
+    --xm-danger-soft: rgba(248, 81, 73, 0.16);
+    --xm-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
+    color-scheme: dark;
+  }
+  [data-theme="dark"] input,
+  [data-theme="dark"] select,
+  [data-theme="dark"] .btn,
+  [data-theme="dark"] .cp-input-box,
+  [data-theme="dark"] .cp-field select,
+  [data-theme="dark"] .cp-step-card pre {
+    background: var(--xm-panel-soft);
+    color: var(--xm-text);
+    border-color: var(--xm-border);
+  }
+  [data-theme="dark"] .btn:hover { background: #242a38; border-color: #3d465b; }
+  [data-theme="dark"] .btn.primary { background: var(--xm-accent); border-color: var(--xm-accent); color: #0c1220; }
+  [data-theme="dark"] .btn.primary:hover { background: var(--xm-accent-strong); }
+  [data-theme="dark"] .nav-item:hover,
+  [data-theme="dark"] .cp-thread-btn:hover,
+  [data-theme="dark"] .cp-icon-btn:hover,
+  [data-theme="dark"] .cp-mini-btn:hover { background: rgba(255, 255, 255, 0.06); }
+  [data-theme="dark"] table.jobs td { border-bottom-color: var(--xm-border); }
+  [data-theme="dark"] .bar,
+  [data-theme="dark"] .badge.cancel,
+  [data-theme="dark"] .cp-pill { background: #262c3a; }
+  [data-theme="dark"] .cp-msg-foot,
+  [data-theme="dark"] .cp-mem-row { border-color: var(--xm-border); }
+  [data-theme="dark"] .cp-diag-btn { border-color: rgba(108, 155, 255, 0.36); }
+  [data-theme="dark"] .cp-diag-btn:hover { background: rgba(108, 155, 255, 0.25); }
+  [data-theme="dark"] .cp-approval-head code,
+  [data-theme="dark"] .cp-approval-args { background: rgba(0, 0, 0, 0.35); }
 
   #xm-shell-overlay {
     position: fixed; inset: 0; pointer-events: none; z-index: 55; overflow: hidden;
@@ -114,6 +161,28 @@
     font-size: 11px; color: var(--xm-muted); cursor: pointer; user-select: none;
   }
   .side-toggle input { margin: 0; }
+  .side-theme-btn {
+    border: 1px solid var(--xm-border); border-radius: 7px; background: var(--xm-panel-soft);
+    color: var(--xm-text); font-size: 11px; padding: 2px 7px; cursor: pointer; white-space: nowrap;
+  }
+  .side-theme-btn:hover { border-color: var(--xm-accent); color: var(--xm-accent-strong); }
+  .xm-chip {
+    display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px;
+    border: 1px solid var(--xm-border); border-radius: 99px; background: var(--xm-panel-soft);
+    color: var(--xm-text); font-size: 12px; cursor: pointer; transition: border-color 120ms ease, background 120ms ease;
+  }
+  .xm-chip:hover { border-color: var(--xm-accent); color: var(--xm-accent-strong); }
+  .xm-chip.active { background: var(--xm-accent-soft); border-color: var(--xm-accent); color: var(--xm-accent-strong); font-weight: 600; }
+  .xm-fix-bar {
+    display: none; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-top: 8px; padding: 8px 11px; border-radius: 9px;
+    background: var(--xm-danger-soft); border: 1px solid rgba(207, 34, 46, 0.28);
+    color: var(--xm-danger); font-size: 12px;
+  }
+  .xm-fix-bar.show { display: flex; }
+  .xm-fix-bar .btn { padding: 3px 10px; font-size: 11.5px; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 12px; flex-wrap: wrap; }
+  .panel-head h2 { margin: 0; }
   body:not(.dev-mode) .console { display: none; }
   .xm-err-toast {
     position: fixed; left: calc(var(--xm-side-w) + 20px); bottom: 18px; z-index: 35;
@@ -509,7 +578,7 @@
   }
   .cp-mp-cfg:hover { background: #20242d; color: #eef0f4; }
 </style>
-  <script type="module" crossorigin src="./assets/main-BiKVwBTs.js"></script>
+  <script type="module" crossorigin src="./assets/main-DEKsoz-1.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/step-media-Dx7OQF8Y.js">
 </head>
 <body>
@@ -524,6 +593,7 @@
     <div><span class="dot" id="side-dot"></span><span id="side-engine">引擎状态读取中…</span></div>
     <div class="side-tools">
       <label class="side-toggle" title="显示底部 RPC 原始调用日志抽屉"><input id="dev-mode-toggle" type="checkbox"><span>开发者模式</span></label>
+      <button id="theme-toggle" class="side-theme-btn" type="button" title="切换深色/浅色主题">🌙 深色</button>
     </div>
   </div>
 </aside>

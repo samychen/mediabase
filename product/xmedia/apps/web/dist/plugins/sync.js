@@ -30,6 +30,14 @@ const plugin = {
       </header>
 
       <div class="panel">
+        <div class="panel-head">
+          <h2>多机位同步墙</h2>
+          <div class="row" style="gap:6px">
+            <button id="sy-to-player" class="btn" type="button" title="切换到单路深度回放">🎬 切到单路深度回放</button>
+            <button id="sy-to-live" class="btn" type="button" title="返回实时转码推流画面">📺 返回实时画面</button>
+            <button id="sy-vision-diag" class="cp-diag-btn" type="button" title="让 AI Copilot 截屏排查多机位同步墙异常">🔍 AI 看图诊断画面</button>
+          </div>
+        </div>
         <div class="row" style="margin-bottom: 10px">
           <span class="label" title="流直链如 https://…flv / https://…m3u8；编码器转推到 MediaMTX 后浏览器 WHEP 直连。只填路径名则直接加入已有 MediaMTX 路径">外部流</span>
           <input id="sy-ext-url" class="grow" placeholder="流直链（如 B 站直播源 .flv/.m3u8）或已有 MediaMTX 路径名" style="font-family: var(--xm-mono)">
@@ -534,6 +542,14 @@ const plugin = {
       }
       renderGrid();
       reflow();
+    });
+    $id("sy-to-player").addEventListener("click", () => ctx.activate("player"));
+    $id("sy-to-live").addEventListener("click", () => ctx.activate("live"));
+    $id("sy-vision-diag").addEventListener("click", () => {
+      var _a;
+      const activeCount = visibleSlots().length;
+      (_a = ctx.askCopilot) == null ? void 0 : _a.call(ctx, `请用 Cua 截图查看当前「多机位同步墙」画面，检查各格视频是否正常出帧、有无黑屏或缓冲超时：
+- 当前已接入路数：${activeCount} 路（布局 ${layout} 窗，对齐模式：${align}）`, true);
     });
     const extMsg = (text, isError = false) => {
       const node = $id("sy-ext-msg");

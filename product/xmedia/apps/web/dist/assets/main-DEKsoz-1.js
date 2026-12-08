@@ -2,7 +2,7 @@ const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["./index-w1zvJ4z-.js","
 var __defProp = Object.defineProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
-var _a, _b, _c, _d;
+var _a, _b, _c, _d, _e;
 import { e as escHtml, s as sanitizeStepResultForDisplay, r as renderMarkdown, a as extractStepImages, C as CUA_QUICK_SCENARIOS } from "./step-media-Dx7OQF8Y.js";
 (function polyfill() {
   const relList = document.createElement("link").relList;
@@ -272,7 +272,7 @@ function saveLocalThreads(threads, activeId2) {
   }
 }
 function readPageContext(ctx) {
-  var _a2, _b2, _c2, _d2, _e, _f;
+  var _a2, _b2, _c2, _d2, _e2, _f;
   const viewId = ((_a2 = ctx.activeView) == null ? void 0 : _a2.call(ctx)) ?? "live";
   const viewTitle = VIEW_TITLES[viewId] ?? viewId;
   const pathInput = document.querySelector("#view-live #path");
@@ -285,7 +285,7 @@ function readPageContext(ctx) {
   const path = viewId === "stream" && (recSelect == null ? void 0 : recSelect.value) ? recSelect.value : ((_b2 = pathInput == null ? void 0 : pathInput.value) == null ? void 0 : _b2.trim()) || void 0;
   const inputFile = ((_c2 = fileInput == null ? void 0 : fileInput.value) == null ? void 0 : _c2.trim()) || void 0;
   const loop = loopInput ? loopInput.checked : void 0;
-  const errText = viewId === "live" && liveErr && liveErr.style.color ? (_d2 = liveErr.textContent) == null ? void 0 : _d2.trim() : viewId === "player" && ((_e = playerFail == null ? void 0 : playerFail.textContent) == null ? void 0 : _e.trim()) ? playerFail.textContent.trim() : void 0;
+  const errText = viewId === "live" && liveErr && liveErr.style.color ? (_d2 = liveErr.textContent) == null ? void 0 : _d2.trim() : viewId === "player" && ((_e2 = playerFail == null ? void 0 : playerFail.textContent) == null ? void 0 : _e2.trim()) ? playerFail.textContent.trim() : void 0;
   const chip = (_f = consoleChipEl == null ? void 0 : consoleChipEl.textContent) == null ? void 0 : _f.trim();
   const consoleChip = chip && chip !== "—" ? chip.slice(0, 120) : void 0;
   return {
@@ -1774,13 +1774,13 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     void scanModels(true);
   });
   $2("cp-provider").addEventListener("change", (e) => {
-    var _a2, _b2, _c2, _d2, _e;
+    var _a2, _b2, _c2, _d2, _e2;
     const pid = e.target.value;
     const preset = PROVIDER_PRESETS.find((p) => p.id === pid);
     const defaultModel = pid === "workbuddy" ? ((_a2 = scannedCatalog.workbuddy[0]) == null ? void 0 : _a2.id) ?? ((_b2 = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _b2.id) ?? "" : pid === "opencode" ? ((_c2 = scannedCatalog.opencode[0]) == null ? void 0 : _c2.id) ?? "" : ((_d2 = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _d2.id) ?? "";
     renderModelSelect(pid, defaultModel);
     const sel = $2("cp-model-sel");
-    const optUrl = ((_e = sel.selectedOptions[0]) == null ? void 0 : _e.dataset.baseUrl) ?? "";
+    const optUrl = ((_e2 = sel.selectedOptions[0]) == null ? void 0 : _e2.dataset.baseUrl) ?? "";
     $2("cp-base").value = optUrl;
     $2("cp-key").placeholder = (preset == null ? void 0 : preset.keyRequired) === false ? "免密钥（可留空或按需填写个人 Key）" : llmSettings.key ? "已配置密钥（留空保持不变）" : "请填写该服务商的 API Key";
   });
@@ -2537,6 +2537,7 @@ function mountDshClients(shellCtx2) {
 }
 const $ = (id) => document.getElementById(id);
 const STORAGE_DEV_MODE = "xmedia:shell:devMode:v1";
+const STORAGE_THEME = "xmedia:shell:theme:v1";
 const WORKBENCHES = [
   {
     id: "wb-live",
@@ -2598,6 +2599,7 @@ const call = (method, params = {}) => new Promise((resolve) => {
 });
 let lastConsoleError = "";
 let devMode = localStorage.getItem(STORAGE_DEV_MODE) === "1";
+let theme = localStorage.getItem(STORAGE_THEME) === "dark" ? "dark" : "light";
 let errToastTimer = null;
 const applyDevMode = () => {
   document.body.classList.toggle("dev-mode", devMode);
@@ -2605,11 +2607,22 @@ const applyDevMode = () => {
   if (toggle) toggle.checked = devMode;
   localStorage.setItem(STORAGE_DEV_MODE, devMode ? "1" : "0");
 };
+const applyTheme = () => {
+  document.documentElement.dataset.theme = theme;
+  const btn = document.getElementById("theme-toggle");
+  if (btn) btn.textContent = theme === "dark" ? "☀ 浅色" : "🌙 深色";
+  localStorage.setItem(STORAGE_THEME, theme);
+};
 (_a = document.getElementById("dev-mode-toggle")) == null ? void 0 : _a.addEventListener("change", (e) => {
   devMode = e.target.checked;
   applyDevMode();
 });
+(_b = document.getElementById("theme-toggle")) == null ? void 0 : _b.addEventListener("click", () => {
+  theme = theme === "dark" ? "light" : "dark";
+  applyTheme();
+});
 applyDevMode();
+applyTheme();
 const hideErrToast = () => {
   var _a2;
   (_a2 = document.getElementById("xm-err-toast")) == null ? void 0 : _a2.classList.remove("show");
@@ -2662,9 +2675,9 @@ const triggerAiDiagnose = (e) => {
 ${lastConsoleError}
 \`\`\``, true);
 };
-(_b = document.getElementById("console-ai-btn")) == null ? void 0 : _b.addEventListener("click", triggerAiDiagnose);
-(_c = document.getElementById("xm-err-ai-btn")) == null ? void 0 : _c.addEventListener("click", triggerAiDiagnose);
-(_d = document.getElementById("xm-err-close-btn")) == null ? void 0 : _d.addEventListener("click", hideErrToast);
+(_c = document.getElementById("console-ai-btn")) == null ? void 0 : _c.addEventListener("click", triggerAiDiagnose);
+(_d = document.getElementById("xm-err-ai-btn")) == null ? void 0 : _d.addEventListener("click", triggerAiDiagnose);
+(_e = document.getElementById("xm-err-close-btn")) == null ? void 0 : _e.addEventListener("click", hideErrToast);
 const panels = [];
 const listeners = /* @__PURE__ */ new Set();
 const lastPanelByWorkbench = /* @__PURE__ */ new Map();

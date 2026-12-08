@@ -30,7 +30,14 @@ const plugin: UiPanelDef = {
       </header>
 
       <div class="panel">
-        <h2>舞台</h2>
+        <div class="panel-head">
+          <h2>单路深度回放</h2>
+          <div class="row" style="gap:6px">
+            <button id="pl-to-sync" class="btn" type="button" title="切到多机位同步墙（若当前已加载录像链将自动带入）">⊞ 切到多机位同步墙</button>
+            <button id="pl-to-live" class="btn" type="button" title="返回实时转码推流画面">📺 返回实时画面</button>
+            <button id="pl-vision-diag" class="cp-diag-btn" type="button" title="让 AI Copilot 截屏排查回放黑屏/卡顿">🔍 AI 看图诊断画面</button>
+          </div>
+        </div>
         <div class="row" style="margin-bottom: 10px">
           <button id="pl-stop" class="btn" style="display:none">停止</button>
           <span id="pl-state" class="badge run" style="display:none"></span>
@@ -169,6 +176,18 @@ const plugin: UiPanelDef = {
       chain = null
       setState('idle')
       renderChrome()
+    })
+    $id('pl-to-sync').addEventListener('click', () => {
+      if (chain !== null && chain.playlist.length > 0) {
+        ctx.emit('xmedia:sync-add', { slot: { path: chain.label, entries: chain.playlist } })
+      }
+      ctx.activate('sync')
+    })
+    $id('pl-to-live').addEventListener('click', () => ctx.activate('live'))
+    $id('pl-vision-diag').addEventListener('click', () => {
+      ctx.askCopilot?.(`请用 Cua 截图查看当前「录像回放」舞台画面，排查是否存在黑屏、解码失败或无法拖动问题：
+- 当前状态：${stateEl.textContent || '空闲'}
+- 当前录像链：${chain ? `${chain.label}（${chain.playlist.length} 段）` : '未加载'}`, true)
     })
 
     scrub.addEventListener('input', () => {
