@@ -2,7 +2,7 @@ const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["./index-w1zvJ4z-.js","
 var __defProp = Object.defineProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
-var _a;
+var _a, _b, _c, _d;
 import { e as escHtml, s as sanitizeStepResultForDisplay, r as renderMarkdown, a as extractStepImages, C as CUA_QUICK_SCENARIOS } from "./step-media-Dx7OQF8Y.js";
 (function polyfill() {
   const relList = document.createElement("link").relList;
@@ -272,7 +272,7 @@ function saveLocalThreads(threads, activeId2) {
   }
 }
 function readPageContext(ctx) {
-  var _a2, _b, _c, _d, _e, _f;
+  var _a2, _b2, _c2, _d2, _e, _f;
   const viewId = ((_a2 = ctx.activeView) == null ? void 0 : _a2.call(ctx)) ?? "live";
   const viewTitle = VIEW_TITLES[viewId] ?? viewId;
   const pathInput = document.querySelector("#view-live #path");
@@ -282,10 +282,10 @@ function readPageContext(ctx) {
   const liveErr = document.querySelector("#view-live #player-state");
   const playerFail = document.querySelector("#view-player .badge.fail");
   const consoleChipEl = document.querySelector("#console-chip");
-  const path = viewId === "stream" && (recSelect == null ? void 0 : recSelect.value) ? recSelect.value : ((_b = pathInput == null ? void 0 : pathInput.value) == null ? void 0 : _b.trim()) || void 0;
-  const inputFile = ((_c = fileInput == null ? void 0 : fileInput.value) == null ? void 0 : _c.trim()) || void 0;
+  const path = viewId === "stream" && (recSelect == null ? void 0 : recSelect.value) ? recSelect.value : ((_b2 = pathInput == null ? void 0 : pathInput.value) == null ? void 0 : _b2.trim()) || void 0;
+  const inputFile = ((_c2 = fileInput == null ? void 0 : fileInput.value) == null ? void 0 : _c2.trim()) || void 0;
   const loop = loopInput ? loopInput.checked : void 0;
-  const errText = viewId === "live" && liveErr && liveErr.style.color ? (_d = liveErr.textContent) == null ? void 0 : _d.trim() : viewId === "player" && ((_e = playerFail == null ? void 0 : playerFail.textContent) == null ? void 0 : _e.trim()) ? playerFail.textContent.trim() : void 0;
+  const errText = viewId === "live" && liveErr && liveErr.style.color ? (_d2 = liveErr.textContent) == null ? void 0 : _d2.trim() : viewId === "player" && ((_e = playerFail == null ? void 0 : playerFail.textContent) == null ? void 0 : _e.trim()) ? playerFail.textContent.trim() : void 0;
   const chip = (_f = consoleChipEl == null ? void 0 : consoleChipEl.textContent) == null ? void 0 : _f.trim();
   const consoleChip = chip && chip !== "—" ? chip.slice(0, 120) : void 0;
   return {
@@ -597,7 +597,7 @@ function mountCopilot(ctx) {
     $2("cp-model-pick-name").textContent = displayName || "内置引擎 · 选模型";
   };
   const renderModelPicker = () => {
-    var _a2, _b;
+    var _a2, _b2;
     const pop = $2("cp-model-pop");
     if (!modelPickerOpen) {
       pop.style.display = "none";
@@ -677,7 +677,7 @@ function mountCopilot(ctx) {
       e.stopPropagation();
       void scanModels(true);
     });
-    (_b = pop.querySelector("#cp-mp-cfg")) == null ? void 0 : _b.addEventListener("click", () => {
+    (_b2 = pop.querySelector("#cp-mp-cfg")) == null ? void 0 : _b2.addEventListener("click", () => {
       modelPickerOpen = false;
       renderModelPicker();
       openSettingsModal("model");
@@ -938,13 +938,13 @@ function mountCopilot(ctx) {
     });
     box.querySelectorAll("[data-retry-msg]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        var _a2, _b;
+        var _a2, _b2;
         if (running) return;
         const thCur = currentThread();
         const lastUser = [...thCur.messages].reverse().find((x) => x.role === "user");
         if (!lastUser) return;
         if (((_a2 = thCur.messages[thCur.messages.length - 1]) == null ? void 0 : _a2.role) === "assistant") thCur.messages.pop();
-        if (((_b = thCur.messages[thCur.messages.length - 1]) == null ? void 0 : _b.id) === lastUser.id) thCur.messages.pop();
+        if (((_b2 = thCur.messages[thCur.messages.length - 1]) == null ? void 0 : _b2.id) === lastUser.id) thCur.messages.pop();
         void handleSend(lastUser.content);
       });
     });
@@ -999,7 +999,7 @@ function mountCopilot(ctx) {
 ${lines.join("\n")}`;
   };
   const tryRuleEngine = async (raw) => {
-    var _a2, _b;
+    var _a2, _b2;
     const q = raw.trim();
     const low = q.toLowerCase();
     if (low === "/clear") {
@@ -1151,7 +1151,7 @@ ${lines.join("\n")}`;
         "### Cua Driver 桌面控制状态",
         `- **连接状态**：${connected ? `已连接（PID ${(st == null ? void 0 : st.pid) ?? "—"} · 桥接 ${toolList.length} 个工具）` : (st == null ? void 0 : st.reconnecting) ? "断线自动重连中…" : installed ? "已检测到本机程序（未连接）" : "本机未安装 cua-driver"}`,
         ...(st == null ? void 0 : st.binary) ? [`- **程序路径**：\`${st.binary}\``] : [],
-        `- **策略**：启动自动连接 ${((_a2 = st == null ? void 0 : st.config) == null ? void 0 : _a2.autoConnect) ? "开" : "关"} · 断线自动重连 ${((_b = st == null ? void 0 : st.config) == null ? void 0 : _b.autoReconnect) !== false ? "开" : "关"}`,
+        `- **策略**：启动自动连接 ${((_a2 = st == null ? void 0 : st.config) == null ? void 0 : _a2.autoConnect) ? "开" : "关"} · 断线自动重连 ${((_b2 = st == null ? void 0 : st.config) == null ? void 0 : _b2.autoReconnect) !== false ? "开" : "关"}`,
         ...(st == null ? void 0 : st.lastError) ? [`- **上次错误**：${st.lastError}`] : []
       ];
       const actions = connected ? [
@@ -1641,7 +1641,7 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     renderMessages();
   });
   ctx.on("agent.progress", (p) => {
-    var _a2, _b;
+    var _a2, _b2;
     if (!running || !streamingMsgId) return;
     if ((p == null ? void 0 : p.phase) === "approval-required" && p.approvalId && p.name) {
       pendingApproval = {
@@ -1656,7 +1656,7 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
       if ((pendingApproval == null ? void 0 : pendingApproval.name) === p.name) pendingApproval = null;
       let upgraded = false;
       for (let i = liveSteps.length - 1; i >= 0; i--) {
-        if (((_a2 = liveSteps[i]) == null ? void 0 : _a2.name) === p.name && ((_b = liveSteps[i]) == null ? void 0 : _b.status) === "wait") {
+        if (((_a2 = liveSteps[i]) == null ? void 0 : _a2.name) === p.name && ((_b2 = liveSteps[i]) == null ? void 0 : _b2.status) === "wait") {
           liveSteps[i] = { name: p.name, status: "running" };
           upgraded = true;
           break;
@@ -1774,10 +1774,10 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     void scanModels(true);
   });
   $2("cp-provider").addEventListener("change", (e) => {
-    var _a2, _b, _c, _d, _e;
+    var _a2, _b2, _c2, _d2, _e;
     const pid = e.target.value;
     const preset = PROVIDER_PRESETS.find((p) => p.id === pid);
-    const defaultModel = pid === "workbuddy" ? ((_a2 = scannedCatalog.workbuddy[0]) == null ? void 0 : _a2.id) ?? ((_b = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _b.id) ?? "" : pid === "opencode" ? ((_c = scannedCatalog.opencode[0]) == null ? void 0 : _c.id) ?? "" : ((_d = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _d.id) ?? "";
+    const defaultModel = pid === "workbuddy" ? ((_a2 = scannedCatalog.workbuddy[0]) == null ? void 0 : _a2.id) ?? ((_b2 = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _b2.id) ?? "" : pid === "opencode" ? ((_c2 = scannedCatalog.opencode[0]) == null ? void 0 : _c2.id) ?? "" : ((_d2 = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _d2.id) ?? "";
     renderModelSelect(pid, defaultModel);
     const sel = $2("cp-model-sel");
     const optUrl = ((_e = sel.selectedOptions[0]) == null ? void 0 : _e.dataset.baseUrl) ?? "";
@@ -2536,6 +2536,33 @@ function mountDshClients(shellCtx2) {
   return reload;
 }
 const $ = (id) => document.getElementById(id);
+const STORAGE_DEV_MODE = "xmedia:shell:devMode:v1";
+const WORKBENCHES = [
+  {
+    id: "wb-live",
+    title: "直播与推流台",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>',
+    panelIds: ["live", "monitor", "stream"]
+  },
+  {
+    id: "wb-playback",
+    title: "录像与同步回放",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
+    panelIds: ["player", "sync"]
+  },
+  {
+    id: "wb-create",
+    title: "创作工坊",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>',
+    panelIds: ["studio", "bake"]
+  },
+  {
+    id: "wb-system",
+    title: "系统与扩展",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    panelIds: ["market", "config", "engine"]
+  }
+];
 const wsProtocol = location.protocol === "https:" ? "wss" : "ws";
 const token = new URLSearchParams(location.search).get("token");
 const query = token ? `?token=${encodeURIComponent(token)}` : "";
@@ -2570,6 +2597,37 @@ const call = (method, params = {}) => new Promise((resolve) => {
   else queued.push({ id, method, params });
 });
 let lastConsoleError = "";
+let devMode = localStorage.getItem(STORAGE_DEV_MODE) === "1";
+let errToastTimer = null;
+const applyDevMode = () => {
+  document.body.classList.toggle("dev-mode", devMode);
+  const toggle = document.getElementById("dev-mode-toggle");
+  if (toggle) toggle.checked = devMode;
+  localStorage.setItem(STORAGE_DEV_MODE, devMode ? "1" : "0");
+};
+(_a = document.getElementById("dev-mode-toggle")) == null ? void 0 : _a.addEventListener("change", (e) => {
+  devMode = e.target.checked;
+  applyDevMode();
+});
+applyDevMode();
+const hideErrToast = () => {
+  var _a2;
+  (_a2 = document.getElementById("xm-err-toast")) == null ? void 0 : _a2.classList.remove("show");
+  if (errToastTimer !== null) {
+    clearTimeout(errToastTimer);
+    errToastTimer = null;
+  }
+};
+const showErrToast = (msg) => {
+  if (devMode) return;
+  const toast = document.getElementById("xm-err-toast");
+  const textEl = document.getElementById("xm-err-toast-text");
+  if (!toast || !textEl) return;
+  textEl.textContent = `调用异常：${msg.slice(0, 96)}`;
+  toast.classList.add("show");
+  if (errToastTimer !== null) clearTimeout(errToastTimer);
+  errToastTimer = setTimeout(hideErrToast, 8e3);
+};
 const show = (value) => {
   $("out").textContent = JSON.stringify(value, null, 2);
   const detail = document.getElementById("out-detail");
@@ -2583,30 +2641,38 @@ const show = (value) => {
     chip.textContent = "✗ " + msg.slice(0, 80);
     chip.style.color = "var(--xm-danger)";
     if (diagBtn) diagBtn.style.display = "";
+    showErrToast(msg);
   } else {
     lastConsoleError = "";
     chip.textContent = "✓ " + JSON.stringify(value).slice(0, 80);
     chip.style.color = "var(--xm-faint)";
     if (diagBtn) diagBtn.style.display = "none";
+    hideErrToast();
   }
 };
 $("console-toggle").addEventListener("click", () => {
   $("console").classList.toggle("open");
 });
-(_a = document.getElementById("console-ai-btn")) == null ? void 0 : _a.addEventListener("click", (e) => {
+const triggerAiDiagnose = (e) => {
   e.stopPropagation();
   if (!lastConsoleError) return;
+  hideErrToast();
   copilot == null ? void 0 : copilot.ask(`请帮我排查这个调用报错并给出解决步骤：
 \`\`\`
 ${lastConsoleError}
 \`\`\``, true);
-});
+};
+(_b = document.getElementById("console-ai-btn")) == null ? void 0 : _b.addEventListener("click", triggerAiDiagnose);
+(_c = document.getElementById("xm-err-ai-btn")) == null ? void 0 : _c.addEventListener("click", triggerAiDiagnose);
+(_d = document.getElementById("xm-err-close-btn")) == null ? void 0 : _d.addEventListener("click", hideErrToast);
 const panels = [];
 const listeners = /* @__PURE__ */ new Set();
+const lastPanelByWorkbench = /* @__PURE__ */ new Map();
 let activeId = null;
 let copilot = null;
 const notify = () => listeners.forEach((l) => l());
 const sortedPanels = () => [...panels].sort((a, b) => (a.def.order ?? a.def.seq ?? 0) - (b.def.order ?? b.def.seq ?? 0));
+const workbenchForPanel = (panelId) => panelId ? WORKBENCHES.find((wb) => wb.panelIds.includes(panelId)) : void 0;
 const ui = {
   register(def) {
     if (typeof (def == null ? void 0 : def.id) !== "string" || typeof (def == null ? void 0 : def.mount) !== "function") {
@@ -2641,32 +2707,81 @@ const ui = {
     };
   }
 };
+function renderWorkbenchTabs() {
+  const bar = $("wb-tabs");
+  const wb = workbenchForPanel(activeId);
+  if (!wb) {
+    bar.style.display = "none";
+    bar.innerHTML = "";
+    return;
+  }
+  const members = wb.panelIds.map((pid) => panels.find((p) => p.def.id === pid)).filter((p) => Boolean(p));
+  if (members.length <= 1) {
+    bar.style.display = "none";
+    bar.innerHTML = "";
+    return;
+  }
+  bar.style.display = "";
+  bar.innerHTML = "";
+  for (const m of members) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "wb-tab" + (m.def.id === activeId ? " active" : "");
+    btn.dataset.view = m.def.id;
+    btn.innerHTML = `${m.def.icon ?? ""}<span>${m.def.title}</span>`;
+    btn.addEventListener("click", () => activate(m.def.id));
+    bar.appendChild(btn);
+  }
+}
 function renderNav() {
   const nav = $("nav");
   nav.innerHTML = "";
-  const groupsSeen = /* @__PURE__ */ new Map();
-  for (const p of sortedPanels()) {
-    const group = p.def.group ?? "面板";
-    if (!groupsSeen.has(group)) {
-      groupsSeen.set(group, true);
-      const g = document.createElement("div");
-      g.className = "nav-group";
-      g.textContent = group;
-      nav.appendChild(g);
-    }
+  const activeWb = workbenchForPanel(activeId);
+  const gMain = document.createElement("div");
+  gMain.className = "nav-group";
+  gMain.textContent = "工作台";
+  nav.appendChild(gMain);
+  const claimed = /* @__PURE__ */ new Set();
+  for (const wb of WORKBENCHES) {
+    const available = wb.panelIds.filter((pid) => panels.some((p) => p.def.id === pid));
+    if (available.length === 0) continue;
+    available.forEach((pid) => claimed.add(pid));
     const btn = document.createElement("button");
-    btn.className = "nav-item" + (p.def.id === activeId ? " active" : "");
-    btn.dataset.view = p.def.id;
-    btn.title = p.def.title;
-    btn.innerHTML = `${p.def.icon ?? ""}<span>${p.def.title}</span>`;
-    btn.addEventListener("click", () => activate(p.def.id));
+    btn.className = "nav-item" + ((activeWb == null ? void 0 : activeWb.id) === wb.id ? " active" : "");
+    btn.dataset.workbench = wb.id;
+    btn.title = wb.title;
+    btn.innerHTML = `${wb.icon}<span>${wb.title}</span>`;
+    btn.addEventListener("click", () => {
+      const remembered = lastPanelByWorkbench.get(wb.id);
+      const target = remembered && available.includes(remembered) ? remembered : available[0];
+      activate(target);
+    });
     nav.appendChild(btn);
   }
+  const extras = sortedPanels().filter((p) => !claimed.has(p.def.id));
+  if (extras.length > 0) {
+    const gExtra = document.createElement("div");
+    gExtra.className = "nav-group";
+    gExtra.textContent = "自定义面板";
+    nav.appendChild(gExtra);
+    for (const p of extras) {
+      const btn = document.createElement("button");
+      btn.className = "nav-item" + (p.def.id === activeId ? " active" : "");
+      btn.dataset.view = p.def.id;
+      btn.title = p.def.title;
+      btn.innerHTML = `${p.def.icon ?? ""}<span>${p.def.title}</span>`;
+      btn.addEventListener("click", () => activate(p.def.id));
+      nav.appendChild(btn);
+    }
+  }
+  renderWorkbenchTabs();
 }
 function activate(id) {
   const entry = panels.find((p) => p.def.id === id);
   if (!entry) return;
   activeId = id;
+  const wb = workbenchForPanel(id);
+  if (wb) lastPanelByWorkbench.set(wb.id, id);
   for (const p of panels) {
     p.el.classList.toggle("active", p.def.id === id);
   }
@@ -2679,9 +2794,7 @@ function activate(id) {
       entry.el.innerHTML = `<div class="panel"><h2>${entry.def.title}</h2><pre>插件挂载失败: ${msg}</pre></div>`;
     }
   }
-  for (const btn of $("nav").querySelectorAll(".nav-item")) {
-    btn.classList.toggle("active", btn.dataset.view === id);
-  }
+  renderNav();
   if (location.hash.slice(1) !== id) history.replaceState(null, "", "#" + id);
   copilot == null ? void 0 : copilot.refreshContext();
 }

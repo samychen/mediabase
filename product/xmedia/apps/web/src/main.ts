@@ -3,11 +3,46 @@ import { mountDshClients } from './dsh-client.ts'
 import type { RpcResult, UiPanelDef, UiRegistry, XMediaContext } from './types.ts'
 
 // ============================================================================
-// xmedia 壳（shell）：布局 + 插件 loader + 响应式面板 registry + 路由 + 调用抽屉 + AI Copilot。
+// xmedia 壳（shell）：4 个任务型工作台 + 顶部子标签 + 插件 loader + 响应式 registry + AI Copilot。
 // 页面本身不含任何业务视图 —— 所有视图都是插件。
 // ============================================================================
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!
+const STORAGE_DEV_MODE = 'xmedia:shell:devMode:v1'
+
+interface WorkbenchDef {
+  id: string
+  title: string
+  icon: string
+  panelIds: string[]
+}
+
+const WORKBENCHES: WorkbenchDef[] = [
+  {
+    id: 'wb-live',
+    title: '直播与推流台',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>',
+    panelIds: ['live', 'monitor', 'stream'],
+  },
+  {
+    id: 'wb-playback',
+    title: '录像与同步回放',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
+    panelIds: ['player', 'sync'],
+  },
+  {
+    id: 'wb-create',
+    title: '创作工坊',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>',
+    panelIds: ['studio', 'bake'],
+  },
+  {
+    id: 'wb-system',
+    title: '系统与扩展',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    panelIds: ['market', 'config', 'engine'],
+  },
+]
 
 // ---- WS 控制面（媒体字节从不走这里）：CONNECTING 时排队，绝不静默丢弃 ------
 const wsProtocol = location.protocol === 'https:' ? 'wss' : 'ws'
@@ -57,6 +92,37 @@ const call = <T = Record<string, unknown>>(
 })
 
 let lastConsoleError = ''
+let devMode = localStorage.getItem(STORAGE_DEV_MODE) === '1'
+let errToastTimer: ReturnType<typeof setTimeout> | null = null
+
+const applyDevMode = (): void => {
+  document.body.classList.toggle('dev-mode', devMode)
+  const toggle = document.getElementById('dev-mode-toggle') as HTMLInputElement | null
+  if (toggle) toggle.checked = devMode
+  localStorage.setItem(STORAGE_DEV_MODE, devMode ? '1' : '0')
+}
+
+document.getElementById('dev-mode-toggle')?.addEventListener('change', (e) => {
+  devMode = (e.target as HTMLInputElement).checked
+  applyDevMode()
+})
+applyDevMode()
+
+const hideErrToast = (): void => {
+  document.getElementById('xm-err-toast')?.classList.remove('show')
+  if (errToastTimer !== null) { clearTimeout(errToastTimer); errToastTimer = null }
+}
+
+const showErrToast = (msg: string): void => {
+  if (devMode) return
+  const toast = document.getElementById('xm-err-toast')
+  const textEl = document.getElementById('xm-err-toast-text')
+  if (!toast || !textEl) return
+  textEl.textContent = `调用异常：${msg.slice(0, 96)}`
+  toast.classList.add('show')
+  if (errToastTimer !== null) clearTimeout(errToastTimer)
+  errToastTimer = setTimeout(hideErrToast, 8000)
+}
 
 const show = (value: unknown): void => {
   $('out').textContent = JSON.stringify(value, null, 2)
@@ -71,11 +137,13 @@ const show = (value: unknown): void => {
     chip.textContent = '✗ ' + msg.slice(0, 80)
     chip.style.color = 'var(--xm-danger)'
     if (diagBtn) diagBtn.style.display = ''
+    showErrToast(msg)
   } else {
     lastConsoleError = ''
     chip.textContent = '✓ ' + JSON.stringify(value).slice(0, 80)
     chip.style.color = 'var(--xm-faint)'
     if (diagBtn) diagBtn.style.display = 'none'
+    hideErrToast()
   }
 }
 
@@ -83,11 +151,16 @@ $('console-toggle').addEventListener('click', () => {
   $('console').classList.toggle('open')
 })
 
-document.getElementById('console-ai-btn')?.addEventListener('click', (e) => {
+const triggerAiDiagnose = (e: Event): void => {
   e.stopPropagation()
   if (!lastConsoleError) return
+  hideErrToast()
   copilot?.ask(`请帮我排查这个调用报错并给出解决步骤：\n\`\`\`\n${lastConsoleError}\n\`\`\``, true)
-})
+}
+
+document.getElementById('console-ai-btn')?.addEventListener('click', triggerAiDiagnose)
+document.getElementById('xm-err-ai-btn')?.addEventListener('click', triggerAiDiagnose)
+document.getElementById('xm-err-close-btn')?.addEventListener('click', hideErrToast)
 
 // ---- 响应式面板 registry（对齐基座 ctx.ui：注册即可渲染，subscribe 可订阅）----
 interface PanelEntry {
@@ -98,12 +171,16 @@ interface PanelEntry {
 
 const panels: PanelEntry[] = []
 const listeners = new Set<() => void>()
+const lastPanelByWorkbench = new Map<string, string>()
 let activeId: string | null = null
 let copilot: CopilotController | null = null
 
 const notify = (): void => listeners.forEach((l) => l())
 const sortedPanels = (): PanelEntry[] =>
   [...panels].sort((a, b) => (a.def.order ?? a.def.seq ?? 0) - (b.def.order ?? b.def.seq ?? 0))
+
+const workbenchForPanel = (panelId: string | null): WorkbenchDef | undefined =>
+  panelId ? WORKBENCHES.find((wb) => wb.panelIds.includes(panelId)) : undefined
 
 const ui: UiRegistry = {
   register(def: UiPanelDef) {
@@ -137,33 +214,89 @@ const ui: UiRegistry = {
   },
 }
 
+function renderWorkbenchTabs(): void {
+  const bar = $('wb-tabs')
+  const wb = workbenchForPanel(activeId)
+  if (!wb) {
+    bar.style.display = 'none'
+    bar.innerHTML = ''
+    return
+  }
+  const members = wb.panelIds
+    .map((pid) => panels.find((p) => p.def.id === pid))
+    .filter((p): p is PanelEntry => Boolean(p))
+  if (members.length <= 1) {
+    bar.style.display = 'none'
+    bar.innerHTML = ''
+    return
+  }
+  bar.style.display = ''
+  bar.innerHTML = ''
+  for (const m of members) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'wb-tab' + (m.def.id === activeId ? ' active' : '')
+    btn.dataset.view = m.def.id
+    btn.innerHTML = `${m.def.icon ?? ''}<span>${m.def.title}</span>`
+    btn.addEventListener('click', () => activate(m.def.id))
+    bar.appendChild(btn)
+  }
+}
+
 function renderNav(): void {
   const nav = $('nav')
   nav.innerHTML = ''
-  const groupsSeen = new Map<string, boolean>()
-  for (const p of sortedPanels()) {
-    const group = p.def.group ?? '面板'
-    if (!groupsSeen.has(group)) {
-      groupsSeen.set(group, true)
-      const g = document.createElement('div')
-      g.className = 'nav-group'
-      g.textContent = group
-      nav.appendChild(g)
-    }
+  const activeWb = workbenchForPanel(activeId)
+
+  const gMain = document.createElement('div')
+  gMain.className = 'nav-group'
+  gMain.textContent = '工作台'
+  nav.appendChild(gMain)
+
+  const claimed = new Set<string>()
+  for (const wb of WORKBENCHES) {
+    const available = wb.panelIds.filter((pid) => panels.some((p) => p.def.id === pid))
+    if (available.length === 0) continue
+    available.forEach((pid) => claimed.add(pid))
     const btn = document.createElement('button')
-    btn.className = 'nav-item' + (p.def.id === activeId ? ' active' : '')
-    btn.dataset.view = p.def.id
-    btn.title = p.def.title
-    btn.innerHTML = `${p.def.icon ?? ''}<span>${p.def.title}</span>`
-    btn.addEventListener('click', () => activate(p.def.id))
+    btn.className = 'nav-item' + (activeWb?.id === wb.id ? ' active' : '')
+    btn.dataset.workbench = wb.id
+    btn.title = wb.title
+    btn.innerHTML = `${wb.icon}<span>${wb.title}</span>`
+    btn.addEventListener('click', () => {
+      const remembered = lastPanelByWorkbench.get(wb.id)
+      const target = (remembered && available.includes(remembered)) ? remembered : available[0]!
+      activate(target)
+    })
     nav.appendChild(btn)
   }
+
+  // Render any dynamically registered third-party panels outside the 4 core workbenches
+  const extras = sortedPanels().filter((p) => !claimed.has(p.def.id))
+  if (extras.length > 0) {
+    const gExtra = document.createElement('div')
+    gExtra.className = 'nav-group'
+    gExtra.textContent = '自定义面板'
+    nav.appendChild(gExtra)
+    for (const p of extras) {
+      const btn = document.createElement('button')
+      btn.className = 'nav-item' + (p.def.id === activeId ? ' active' : '')
+      btn.dataset.view = p.def.id
+      btn.title = p.def.title
+      btn.innerHTML = `${p.def.icon ?? ''}<span>${p.def.title}</span>`
+      btn.addEventListener('click', () => activate(p.def.id))
+      nav.appendChild(btn)
+    }
+  }
+  renderWorkbenchTabs()
 }
 
 function activate(id: string): void {
   const entry = panels.find((p) => p.def.id === id)
   if (!entry) return
   activeId = id
+  const wb = workbenchForPanel(id)
+  if (wb) lastPanelByWorkbench.set(wb.id, id)
   for (const p of panels) {
     p.el.classList.toggle('active', p.def.id === id)
   }
@@ -176,9 +309,7 @@ function activate(id: string): void {
       entry.el.innerHTML = `<div class="panel"><h2>${entry.def.title}</h2><pre>插件挂载失败: ${msg}</pre></div>`
     }
   }
-  for (const btn of $('nav').querySelectorAll<HTMLElement>('.nav-item')) {
-    btn.classList.toggle('active', btn.dataset.view === id)
-  }
+  renderNav()
   if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id)
   copilot?.refreshContext()
 }

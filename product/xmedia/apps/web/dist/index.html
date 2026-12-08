@@ -88,7 +88,42 @@
   .dot.bad { background: var(--xm-danger); }
 
   /* ---- 主内容区 ---- */
-  main { margin-left: var(--xm-side-w); padding: 26px 34px 120px; max-width: 1060px; transition: margin-right 180ms ease; }
+  main { margin-left: var(--xm-side-w); padding: 20px 30px 96px; max-width: 1320px; transition: margin-right 180ms ease; }
+  .wb-tabs {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    margin: 0 0 18px; padding-bottom: 12px; border-bottom: 1px solid var(--xm-border);
+  }
+  .wb-tab {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 13px; border: 1px solid transparent; border-radius: 9px;
+    background: transparent; color: var(--xm-muted); font-size: 13px; font-weight: 500;
+    cursor: pointer; transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+  .wb-tab:hover { background: var(--xm-panel); color: var(--xm-text); border-color: var(--xm-border); }
+  .wb-tab.active {
+    background: var(--xm-accent-soft); color: var(--xm-accent-strong);
+    border-color: rgba(86, 134, 254, 0.28); font-weight: 600;
+  }
+  .wb-tab svg { width: 14px; height: 14px; flex: none; }
+  .side-tools {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--xm-border);
+  }
+  .side-toggle {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11px; color: var(--xm-muted); cursor: pointer; user-select: none;
+  }
+  .side-toggle input { margin: 0; }
+  body:not(.dev-mode) .console { display: none; }
+  .xm-err-toast {
+    position: fixed; left: calc(var(--xm-side-w) + 20px); bottom: 18px; z-index: 35;
+    display: none; align-items: center; gap: 8px; max-width: 560px;
+    padding: 8px 12px; border-radius: 10px;
+    background: var(--xm-danger-soft); border: 1px solid rgba(207, 34, 46, 0.28);
+    color: var(--xm-danger); font-size: 12px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  }
+  .xm-err-toast.show { display: inline-flex; }
+  .xm-err-toast-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .view { display: none; }
   .view.active { display: block; animation: fade 160ms ease; }
   @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -206,7 +241,7 @@
   /* ---- 全局右侧 AI Copilot 抽屉 ---- */
   body.copilot-open main { margin-right: var(--xm-copilot-w); }
   body.copilot-open .console { right: var(--xm-copilot-w); }
-  @media (max-width: 1200px) {
+  @media (max-width: 1440px) {
     body.copilot-open main { margin-right: 0; }
     body.copilot-open .console { right: 0; }
   }
@@ -474,7 +509,7 @@
   }
   .cp-mp-cfg:hover { background: #20242d; color: #eef0f4; }
 </style>
-  <script type="module" crossorigin src="./assets/main-3sTxO82d.js"></script>
+  <script type="module" crossorigin src="./assets/main-BiKVwBTs.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/step-media-Dx7OQF8Y.js">
 </head>
 <body>
@@ -482,13 +517,26 @@
 <aside class="sidebar">
   <div class="brand">
     <div class="brand-mark">xm</div>
-    <div><b>xmedia</b><small>xmedia-kit 转码服务</small></div>
+    <div><b>xmedia</b><small>音视频工作台</small></div>
   </div>
   <nav class="nav" id="nav"></nav>
-  <div class="side-foot"><span class="dot" id="side-dot"></span><span id="side-engine">引擎状态读取中…</span></div>
+  <div class="side-foot">
+    <div><span class="dot" id="side-dot"></span><span id="side-engine">引擎状态读取中…</span></div>
+    <div class="side-tools">
+      <label class="side-toggle" title="显示底部 RPC 原始调用日志抽屉"><input id="dev-mode-toggle" type="checkbox"><span>开发者模式</span></label>
+    </div>
+  </div>
 </aside>
 
-<main id="main"></main>
+<main id="main">
+  <div class="wb-tabs" id="wb-tabs" style="display:none"></div>
+</main>
+
+<div class="xm-err-toast" id="xm-err-toast">
+  <span class="xm-err-toast-text" id="xm-err-toast-text"></span>
+  <button id="xm-err-ai-btn" class="cp-diag-btn" type="button">✨ 问 AI 诊断</button>
+  <button id="xm-err-close-btn" class="cp-icon-btn" type="button" style="width:22px;height:22px;font-size:12px" title="关闭">✕</button>
+</div>
 
 <!-- 调用结果抽屉（全局） -->
 <div class="console" id="console">

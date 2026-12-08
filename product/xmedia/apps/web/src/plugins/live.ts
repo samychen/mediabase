@@ -1263,8 +1263,39 @@ const plugin: UiPanelDef = {
       if (cfg.monitor.enabled) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
     }
 
+    const ensureMtxReady = async (): Promise<boolean> => {
+      const cur = await checkMtx()
+      if (cur?.online) return true
+      note('步骤 1/3：检测到 MediaMTX 流服务未启动，正在自动拉起…', false)
+      $('mtx-detail').textContent = '正在自动拉起流服务…'
+      try {
+        const res = await call<{ status?: MtxStatus }>('mediamtx.start')
+        const st = res?.status ?? null
+        renderMtx(st)
+        if (st?.online) {
+          await refreshViewers()
+          note('步骤 2/3：流服务已就绪，正在启动编码推流…', false)
+          return true
+        }
+        const errText = res?.error?.message ?? st?.error ?? 'MediaMTX 启动后未响应'
+        note(`自动启动流服务失败：${errText}`, true)
+        return false
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        note(`自动启动流服务异常：${msg}`, true)
+        return false
+      }
+    }
+
     const goLive = async (): Promise<void> => {
       syncLoopIntent()
+      const input = $<HTMLInputElement>('input').value.trim()
+      if (!input) {
+        note('请先选择本地视频文件或填写输入流地址', true)
+        show({ error: '请输入输入源' })
+        return
+      }
+      if (!(await ensureMtxReady())) return
       const mode = cfg.transcodeMode
       if (mode === 'abr') {
         const ladder = ABR_LADDERS[cfg.abrLadder] ?? ABR_LADDERS['live-standard']!
