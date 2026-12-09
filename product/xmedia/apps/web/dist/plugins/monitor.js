@@ -1,5 +1,5 @@
 import { s as shortPath } from "../assets/_lib-uv4cCvQz.js";
-import { d as deriveOutputPath } from "../assets/live-diagnose-xBp1gFD7.js";
+import { d as deriveOutputPath } from "../assets/live-diagnose-CtjIp3KG.js";
 const plugin = {
   id: "monitor",
   title: "转码监控",

@@ -1,6 +1,6 @@
 import { startWhep, nativeHlsSupported } from "../whep.js";
 import { i as isHlsSupported, s as startHls } from "../assets/hls-CrnxfxQA.js";
-import { a as diagnoseLiveError } from "../assets/live-diagnose-xBp1gFD7.js";
+import { a as diagnoseLiveError } from "../assets/live-diagnose-CtjIp3KG.js";
 import { M as MiniChart } from "../assets/mini-chart-CfyW60J7.js";
 import "../assets/hls-DEoHuuT4.js";
 const DEFAULT_OVERLAY_CONFIG = {
@@ -307,7 +307,9 @@ const plugin = {
     let currentJobKind = "publish";
     let currentMultiJobIds = [];
     let loopIntent = false;
+    let watchingBusy = false;
     let autoRepublishBusy = false;
+    let consecutiveAutoRepublishFailures = 0;
     let engineStale = false;
     let charts = {};
     let monLast = null;
@@ -854,7 +856,7 @@ const plugin = {
         bar.innerHTML = "";
         return;
       }
-      const diag = diagnoseLiveError(text);
+      const diag = diagnoseLiveError(text, { loopEnabled: loopIntent });
       if (!diag) {
         bar.classList.remove("show");
         bar.innerHTML = "";
@@ -1346,74 +1348,93 @@ HLS   ${viewers.hls ?? ""}`;
       }
       return { running: true, auto: true };
     }
-    async function watch(path) {
+    async function watch(path, isAutoRepublish = false) {
       const seq = ++watchSeq;
       const live = () => seq === watchSeq;
-      const external = typeof path === "string" && path !== "";
-      if (external) {
-        const v = await call("xmedia.publish.viewers", { path });
-        if (!v || v.error) {
-          note(`观看地址获取失败: ${JSON.stringify((v == null ? void 0 : v.error) ?? v)}`, true);
-          return;
-        }
-        viewers = v;
-        renderUrls();
-      }
-      if (!viewers) {
-        note("观看地址尚未就绪", true);
-        return;
-      }
-      stopViewer();
-      let ready = { running: true };
-      if (!external) {
-        ready = await ensurePublishing();
-        if (!ready.running) {
-          note(ready.reason ?? "未开播", true);
-          return;
-        }
-      }
-      note(`等待首帧并连接 WHEP… ${viewers.whep ?? ""}`, false);
-      const deadline = Date.now() + 12e3;
-      const startGrace = ready.auto ? Date.now() + 3e3 : 0;
-      let detail = "";
-      while (Date.now() < deadline && live()) {
-        try {
-          const handle = await startWhep(viewers.whep ?? "", $("video"), { audio: false });
-          if (!live()) {
-            void handle.close();
-            return;
+      watchingBusy = true;
+      try {
+        const external = typeof path === "string" && path !== "";
+        if (external) {
+          const v = await call("xmedia.publish.viewers", { path });
+          if (!v || v.error) {
+            note(`观看地址获取失败: ${JSON.stringify((v == null ? void 0 : v.error) ?? v)}`, true);
+            return false;
           }
-          whep = handle;
-          note(`直播中（低延迟，媒体直连 MediaMTX）· ${viewers.path ?? path ?? ""}${ready.auto ? " · 已自动重启发布" : ""}`, false);
-          const observed = handle;
-          void waitForFrames($("video"), 12e3, () => live() && whep === observed).then((ok) => {
-            if (ok || !live() || whep !== observed) return;
-            note("已连接但迟迟未出现画面（>12s）：请确认浏览器允许本地 WebRTC/UDP。", true);
-          });
-          return;
-        } catch (e) {
-          whep = null;
-          detail = e instanceof Error ? e.message : String(e);
-          if (!/no stream/i.test(detail)) break;
-          if (external) break;
-          const statusVerb = currentJobKind === "compose" ? "xmedia.compose.status" : "xmedia.publish.status";
-          const status = await call(statusVerb, jobParam());
-          if (!live()) return;
-          if ((!status || status.error || !status.running) && Date.now() >= startGrace) {
-            detail = "推流已结束（片源播完）";
-            break;
-          }
-          note(`等待首帧到达 MediaMTX… ${detail}`, false);
-          await wait(400);
+          viewers = v;
+          renderUrls();
         }
-      }
-      if (!live()) return;
-      const streamEnded = /推流已结束|播完/.test(detail);
-      if ((isHlsSupported() || nativeHlsSupported()) && !streamEnded) {
-        playHls(`${external ? "WHEP 失败" : "WHEP 无可用流"}：${detail} · 自动回退 HLS（hls.js / 原生）· ${viewers.hls ?? ""}`, false, true);
-      } else {
+        if (!viewers) {
+          note("观看地址尚未就绪", true);
+          return false;
+        }
+        stopViewer();
+        let ready = { running: true };
+        if (!external) {
+          ready = await ensurePublishing();
+          if (!ready.running) {
+            note(ready.reason ?? "未开播", true);
+            return false;
+          }
+        }
+        note(`等待首帧并连接 WHEP… ${viewers.whep ?? ""}`, false);
+        const deadline = Date.now() + 12e3;
+        const startGrace = ready.auto ? Date.now() + 3e3 : 0;
+        let detail = "";
+        while (Date.now() < deadline && live()) {
+          try {
+            const handle = await startWhep(viewers.whep ?? "", $("video"), { audio: false });
+            if (!live()) {
+              void handle.close();
+              return false;
+            }
+            whep = handle;
+            consecutiveAutoRepublishFailures = 0;
+            note(`直播中（低延迟，媒体直连 MediaMTX）· ${viewers.path ?? path ?? ""}${ready.auto ? " · 已自动重启发布" : ""}`, false);
+            const observed = handle;
+            void waitForFrames($("video"), 12e3, () => live() && whep === observed).then((ok) => {
+              if (ok || !live() || whep !== observed) return;
+              note("已连接但迟迟未出现画面（>12s）：请确认浏览器允许本地 WebRTC/UDP。", true);
+            });
+            return true;
+          } catch (e) {
+            whep = null;
+            detail = e instanceof Error ? e.message : String(e);
+            if (!/no stream/i.test(detail)) break;
+            if (external) break;
+            const statusVerb = currentJobKind === "compose" ? "xmedia.compose.status" : "xmedia.publish.status";
+            const status = await call(statusVerb, jobParam());
+            if (!live()) return false;
+            if ((!status || status.error || !status.running) && Date.now() >= startGrace) {
+              detail = "推流已结束（片源播完）";
+              break;
+            }
+            note(`等待首帧到达 MediaMTX… ${detail}`, false);
+            await wait(400);
+          }
+        }
+        if (!live()) return false;
+        const streamEnded = /推流已结束|播完/.test(detail);
+        if ((isHlsSupported() || nativeHlsSupported()) && !streamEnded) {
+          consecutiveAutoRepublishFailures = 0;
+          playHls(`${external ? "WHEP 失败" : "WHEP 无可用流"}：${detail} · 自动回退 HLS（hls.js / 原生）· ${viewers.hls ?? ""}`, false, true);
+          return true;
+        }
+        if (streamEnded && loopIntent && !external) {
+          consecutiveAutoRepublishFailures += 1;
+          if (isAutoRepublish || consecutiveAutoRepublishFailures >= 2) {
+            if (statusTimer !== null) {
+              clearInterval(statusTimer);
+              statusTimer = null;
+            }
+            note("片源过短或推流在首帧接通前已结束，已停止自动重推。请更换较长片源或检查输入源后重新「开播」。", true);
+            return false;
+          }
+        }
         const hint = external ? "该路径可能已断开。" : "片源播完后 MediaMTX 会移除该 path，请重新点「开播」。";
         note(`WHEP 无可用流/失败：${detail}。${hint}`, true);
+        return false;
+      } finally {
+        watchingBusy = false;
       }
     }
     const setBadge = (text, kind) => {
@@ -1482,7 +1503,7 @@ HLS   ${viewers.hls ?? ""}`;
             note("片源已播完（未开启循环推流）。如需反复播放，请勾选「循环推流」后重新开播。", false);
             return value;
           }
-          if (autoRepublishBusy) return value;
+          if (watchingBusy || autoRepublishBusy) return value;
           autoRepublishBusy = true;
           note("片源已播完，自动重新发布并重连画面…", false);
           if (whep) {
@@ -1491,7 +1512,7 @@ HLS   ${viewers.hls ?? ""}`;
           }
           void (async () => {
             try {
-              await watch();
+              await watch(void 0, true);
             } finally {
               autoRepublishBusy = false;
             }
@@ -1540,6 +1561,7 @@ HLS   ${viewers.hls ?? ""}`;
     };
     const goLive = async () => {
       syncLoopIntent();
+      consecutiveAutoRepublishFailures = 0;
       const input = $("input").value.trim();
       if (!input) {
         note("请先选择本地视频文件或填写输入流地址", true);
@@ -1584,6 +1606,7 @@ HLS   ${viewers.hls ?? ""}`;
     };
     const stopAll = async () => {
       watchSeq += 1;
+      consecutiveAutoRepublishFailures = 0;
       $("loop").checked = false;
       syncLoopIntent();
       stopViewer();

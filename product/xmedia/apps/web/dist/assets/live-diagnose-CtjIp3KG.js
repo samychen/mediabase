@@ -1,4 +1,4 @@
-function diagnoseLiveError(raw) {
+function diagnoseLiveError(raw, options) {
   if (!raw || typeof raw !== "string") return null;
   if (/SourceOpenFailed|connection refused|ECONNREFUSED|流服务未运行|流服务不可达|流服务启动失败/i.test(raw)) {
     return {
@@ -6,13 +6,20 @@ function diagnoseLiveError(raw) {
       actions: [{ id: "restart-mtx", label: "⚡ 拉起流服务并重推" }]
     };
   }
+  if (/已停止自动重推|片源过短/i.test(raw)) {
+    return {
+      summary: "原因：片源过短或推流在首帧接通前已结束，已停止自动循环重推。",
+      actions: [{ id: "retry-go", label: "▶ 重新开播" }]
+    };
+  }
   if (/no stream|404|无可用流|播完|推流已结束/i.test(raw)) {
+    const actions = (options == null ? void 0 : options.loopEnabled) ? [{ id: "retry-go", label: "▶ 重新开播" }] : [
+      { id: "enable-loop-go", label: "🔁 开启循环并重推" },
+      { id: "retry-go", label: "▶ 重新开播" }
+    ];
     return {
       summary: "原因：当前流路径暂无数据（片源已播完或首帧未到达）。",
-      actions: [
-        { id: "enable-loop-go", label: "🔁 开启循环并重推" },
-        { id: "retry-go", label: "▶ 重新开播" }
-      ]
+      actions
     };
   }
   if (/codecs? not supported|WHEP|WebRTC|ICE|SDP/i.test(raw)) {

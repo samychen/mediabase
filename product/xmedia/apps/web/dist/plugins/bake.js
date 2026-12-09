@@ -1,4 +1,4 @@
-import { d as deriveOutputPath } from "../assets/live-diagnose-xBp1gFD7.js";
+import { d as deriveOutputPath } from "../assets/live-diagnose-CtjIp3KG.js";
 const plugin = {
   id: "bake",
   title: "HTML 烘焙",
