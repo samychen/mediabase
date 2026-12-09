@@ -53,9 +53,6 @@
 #include "media/ffmpeg/av_includes.h"
 #include "media/ffmpeg/compat.h"
 #include "media/ffmpeg/video_convert.h"
-extern "C" {
-#include <libswscale/swscale.h>
-}
 #include "media/gl/gl_present.h"
 #include "media/gl/gl_scene.h"
 #include "media/media_export.h"
@@ -263,10 +260,7 @@ class BaseVideoReader {
   }
 
   void Close() {
-    if (sws_) {
-      sws_freeContext(sws_);
-      sws_ = nullptr;
-    }
+    converter_.Reset();
     if (raw_) av_frame_free(&raw_);
     if (pkt_) av_packet_free(&pkt_);
     if (dec_) avcodec_free_context(&dec_);
@@ -277,11 +271,10 @@ class BaseVideoReader {
  private:
   xmedia::base::scoped_refptr<VideoFrame> ConvertToVideoFrame(int64_t pts_ms, int64_t dur_ms) {
     if (raw_->width <= 0 || raw_->height <= 0 || raw_->format < 0) return nullptr;
-    sws_ = sws_getCachedContext(
-        sws_, raw_->width, raw_->height, static_cast<AVPixelFormat>(raw_->format),
-        target_w_, target_h_, AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
-    if (!sws_) {
-      std::fprintf(stderr, "xmedia-composer: sws_getCachedContext failed (%dx%d fmt=%d -> %dx%d)\n",
+    if (!converter_.Configure(raw_->width, raw_->height,
+                              static_cast<AVPixelFormat>(raw_->format),
+                              target_w_, target_h_, AV_PIX_FMT_YUV420P)) {
+      std::fprintf(stderr, "xmedia-composer: VideoConverter::Configure failed (%dx%d fmt=%d -> %dx%d)\n",
                    raw_->width, raw_->height, raw_->format, target_w_, target_h_);
       return nullptr;
     }
@@ -298,11 +291,9 @@ class BaseVideoReader {
     dst_ls[1] = out->stride(VideoFrame::kUPlane);
     dst[2] = out->mutable_data(VideoFrame::kVPlane).data();
     dst_ls[2] = out->stride(VideoFrame::kVPlane);
-    const int scaled_h = sws_scale(
-        sws_, raw_->data, raw_->linesize, 0, raw_->height, dst.data(), dst_ls.data());
-    if (scaled_h != target_h_) {
-      std::fprintf(stderr, "xmedia-composer: sws_scale failed (%dx%d -> %dx%d, got=%d)\n",
-                   raw_->width, raw_->height, target_w_, target_h_, scaled_h);
+    if (!converter_.Convert(*raw_, dst.data(), dst_ls.data())) {
+      std::fprintf(stderr, "xmedia-composer: VideoConverter::Convert failed (%dx%d -> %dx%d)\n",
+                   raw_->width, raw_->height, target_w_, target_h_);
       return nullptr;
     }
     return out;
@@ -317,7 +308,7 @@ class BaseVideoReader {
   AVPacket* pkt_ = nullptr;
   AVFrame* raw_ = nullptr;
   int video_stream_ = -1;
-  SwsContext* sws_ = nullptr;
+  ff::VideoConverter converter_;
 };
 
 }  // namespace
