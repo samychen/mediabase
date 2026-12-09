@@ -266,6 +266,66 @@ std::string BakeStatusJson(const BakeSnapshot& snap) {
   return os.str();
 }
 
+// ---------------------------------------------------------------------------
+// compose.* — live dual-layer compositor (base video z=0 + transparent CEF
+// HTML overlay z=10) running in an `xmedia-composer` child process.
+// The bridge keeps the child's stdin pipe open so `compose.overlay` can push
+// hot updates (OVERLAY_DATA / OVERLAY_ACTION / OVERLAY_VISIBLE / OVERLAY_URL)
+// without restarting the RTMP stream.
+struct ComposeSnapshot {
+  bool running = false;
+  bool done = false;
+  bool ok = false;
+  bool cancelled = false;
+  bool visible = true;
+  int64_t frames = 0;
+  std::string stage = "queued";
+  std::string input;
+  std::string overlay_url;
+  std::string output;
+  std::string format;
+  std::string error;
+  int64_t started_ms = 0;
+  int64_t finished_ms = 0;
+  int exit_code = -1;
+};
+
+struct ComposeJob {
+  std::mutex mutex;
+  ComposeSnapshot snap;
+  pid_t pid = -1;
+  int stdin_fd = -1;
+  int stderr_fd = -1;
+  std::string last_diag;
+  std::thread reader;
+};
+
+std::string ComposeStatusJson(const ComposeSnapshot& snap, bool sandboxed,
+                              const std::string& jobId = "") {
+  std::ostringstream os;
+  os << "{\"kind\":\"compose\""
+     << ",\"running\":" << (snap.running ? "true" : "false")
+     << ",\"done\":" << (snap.done ? "true" : "false")
+     << ",\"ok\":" << (snap.ok ? "true" : "false")
+     << ",\"cancelled\":" << (snap.cancelled ? "true" : "false")
+     << ",\"visible\":" << (snap.visible ? "true" : "false")
+     << ",\"frames\":" << snap.frames
+     << ",\"stage\":\"" << JsonEscape(snap.stage) << "\""
+     << ",\"input\":\"" << JsonEscape(snap.input) << "\""
+     << ",\"overlayUrl\":\"" << JsonEscape(snap.overlay_url) << "\""
+     << ",\"output\":\"" << JsonEscape(snap.output) << "\""
+     << ",\"format\":\"" << JsonEscape(snap.format) << "\""
+     << ",\"error\":\"" << JsonEscape(snap.error) << "\""
+     << ",\"exitCode\":" << snap.exit_code
+     << ",\"elapsedMs\":" << (snap.started_ms > 0
+          ? (snap.running ? NowMs() : snap.finished_ms) - snap.started_ms
+          : 0)
+     << ",\"sandboxed\":" << (sandboxed ? "true" : "false")
+     << ",\"jobId\":\"" << JsonEscape(jobId) << "\""
+     << "}";
+  return os.str();
+}
+
 // Minimal extraction of one STRING field from a flat JSON object. The host
 // validates optionsJson against a zod schema BEFORE it reaches the wire, so
 // this only has to understand the JSON the host emits (compact, one level).
@@ -399,6 +459,10 @@ class Bridge {
     if (verb == xmedia_protocol::kBakeStart.data()) return BakeStart(parts);
     if (verb == xmedia_protocol::kBakeStatus.data()) return BakeStatus(parts);
     if (verb == xmedia_protocol::kBakeCancel.data()) return BakeCancel(parts);
+    if (verb == xmedia_protocol::kComposeStart.data()) return ComposeStart(parts);
+    if (verb == xmedia_protocol::kComposeOverlay.data()) return ComposeOverlay(parts);
+    if (verb == xmedia_protocol::kComposeStatus.data()) return ComposeStatus(parts);
+    if (verb == xmedia_protocol::kComposeStop.data()) return ComposeStop(parts);
     return Err("UNKNOWN_COMMAND", verb);
   }
 
@@ -429,6 +493,44 @@ class Bridge {
     }
     std::lock_guard<std::mutex> lk(bakes_mutex_);
     for (const auto& [id, job] : bakes_) {
+      std::lock_guard<std::mutex> jlk(job->mutex);
+      if (job->snap.running && job->pid > 0) kill(job->pid, SIGKILL);
+    }
+  }
+
+  // quit: terminate live composer children cleanly (STOP -> SIGTERM -> SIGKILL).
+  void TerminateComposes() {
+    std::vector<pid_t> pids;
+    {
+      std::lock_guard<std::mutex> lk(composes_mutex_);
+      for (const auto& [id, job] : composes_) {
+        std::lock_guard<std::mutex> jlk(job->mutex);
+        if (job->stdin_fd >= 0) {
+          const char stop_cmd[] = "STOP\n";
+          const ssize_t ignored = ::write(job->stdin_fd, stop_cmd, sizeof(stop_cmd) - 1);
+          (void)ignored;
+          close(job->stdin_fd);
+          job->stdin_fd = -1;
+        }
+        if (job->snap.running && job->pid > 0) pids.push_back(job->pid);
+      }
+    }
+    for (const pid_t pid : pids) kill(pid, SIGTERM);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
+    for (;;) {
+      bool alive = false;
+      {
+        std::lock_guard<std::mutex> lk(composes_mutex_);
+        for (const auto& [id, job] : composes_) {
+          std::lock_guard<std::mutex> jlk(job->mutex);
+          if (job->snap.running) alive = true;
+        }
+      }
+      if (!alive || std::chrono::steady_clock::now() > deadline) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    std::lock_guard<std::mutex> lk(composes_mutex_);
+    for (const auto& [id, job] : composes_) {
       std::lock_guard<std::mutex> jlk(job->mutex);
       if (job->snap.running && job->pid > 0) kill(job->pid, SIGKILL);
     }
@@ -1026,6 +1128,351 @@ class Bridge {
     return it == bakes_.end() ? nullptr : it->second.get();
   }
 
+  // ------------------------------------------------------------------
+  // compose.* — spawn/control/stop the live xmedia-composer child.
+  // ------------------------------------------------------------------
+
+  ComposeJob* FindCompose(const std::string& jobId) {
+    std::lock_guard<std::mutex> lk(composes_mutex_);
+    auto it = composes_.find(jobId);
+    return it == composes_.end() ? nullptr : it->second.get();
+  }
+
+  std::string ComposeStatusOf(const std::string& jobId) {
+    ComposeJob* job = FindCompose(jobId);
+    if (job == nullptr) return Ok({ComposeStatusJson(ComposeSnapshot{}, g_sandboxed, jobId)});
+    std::lock_guard<std::mutex> l(job->mutex);
+    return Ok({ComposeStatusJson(job->snap, g_sandboxed, jobId)});
+  }
+
+  std::string ComposeStatus(const std::vector<std::string>& parts) {
+    return ComposeStatusOf(Col(parts, xmedia_protocol::ComposeStatusReq::kJobId, ""));
+  }
+
+  std::string ComposeStop(const std::vector<std::string>& parts) {
+    const std::string jobId = Col(parts, xmedia_protocol::ComposeStopReq::kJobId, "");
+    if (ComposeJob* job = FindCompose(jobId); job != nullptr) {
+      pid_t pid = -1;
+      {
+        std::lock_guard<std::mutex> l(job->mutex);
+        job->snap.cancelled = true;
+        pid = job->pid;
+        if (job->stdin_fd >= 0) {
+          const char stop_cmd[] = "STOP\n";
+          const ssize_t ignored = ::write(job->stdin_fd, stop_cmd, sizeof(stop_cmd) - 1);
+          (void)ignored;
+          close(job->stdin_fd);
+          job->stdin_fd = -1;
+        }
+      }
+      if (pid > 0) kill(pid, SIGTERM);
+    }
+    return ComposeStatusOf(jobId);
+  }
+
+  std::string ComposeOverlay(const std::vector<std::string>& parts) {
+    const std::string jobId = Col(parts, xmedia_protocol::ComposeOverlayReq::kJobId, "");
+    const std::string command = Col(parts, xmedia_protocol::ComposeOverlayReq::kCommand, "");
+    const std::string payload = Col(parts, xmedia_protocol::ComposeOverlayReq::kPayloadJson, "{}");
+    if (jobId.empty() || command.empty()) {
+      return Err("INVALID_PARAMS", "compose.overlay requires <jobId> <command> [payloadJson]");
+    }
+    ComposeJob* job = FindCompose(jobId);
+    if (job == nullptr) {
+      return Err("NOT_FOUND", "compose job not found: " + jobId);
+    }
+    std::string wire_line;
+    if (command == "data") {
+      wire_line = "OVERLAY_DATA\t" + ColumnSafe(payload) + "\n";
+    } else if (command == "action") {
+      wire_line = "OVERLAY_ACTION\t" + ColumnSafe(payload) + "\n";
+    } else if (command == "visible") {
+      const bool vis = (payload != "0" && payload != "false" && payload != "{\"visible\":false}");
+      wire_line = std::string("OVERLAY_VISIBLE\t") + (vis ? "1" : "0") + "\n";
+      std::lock_guard<std::mutex> l(job->mutex);
+      job->snap.visible = vis;
+    } else if (command == "url") {
+      const std::string next_url = JsonStringField(payload, "url");
+      const std::string target = next_url.empty() ? payload : next_url;
+      wire_line = "OVERLAY_URL\t" + ColumnSafe(target) + "\n";
+      std::lock_guard<std::mutex> l(job->mutex);
+      job->snap.overlay_url = target;
+    } else {
+      return Err("INVALID_PARAMS", "unknown compose.overlay command: " + command);
+    }
+    std::lock_guard<std::mutex> l(job->mutex);
+    if (!job->snap.running || job->stdin_fd < 0) {
+      return Err("INVALID_STATE", "compose job is not running: " + jobId);
+    }
+    const ssize_t n = ::write(job->stdin_fd, wire_line.data(), wire_line.size());
+    if (n < 0) {
+      return Err("ENGINE", "failed to write overlay command to composer stdin");
+    }
+    return Ok({ComposeStatusJson(job->snap, g_sandboxed, jobId)});
+  }
+
+  std::string ComposeStart(const std::vector<std::string>& parts) {
+    const std::string jobId = Col(parts, xmedia_protocol::ComposeStartReq::kJobId, "");
+    const std::string input = Col(parts, xmedia_protocol::ComposeStartReq::kInput, "");
+    const std::string overlay_url = Col(parts, xmedia_protocol::ComposeStartReq::kOverlayUrl, "");
+    const std::string output = Col(parts, xmedia_protocol::ComposeStartReq::kOutput, "");
+    const std::string format = Col(parts, xmedia_protocol::ComposeStartReq::kFormat, "");
+    const std::string options_json = Col(parts, xmedia_protocol::ComposeStartReq::kOptionsJson, "{}");
+
+    if (jobId.empty() || input.empty() || overlay_url.empty() || output.empty()) {
+      return Err("INVALID_PARAMS",
+                 "compose.start requires <jobId> <input> <overlayUrl> <output> [format] [optionsJson]");
+    }
+    if (IsNetworkUrl(output) && format.empty()) {
+      return Err("INVALID_PARAMS", "a network compose output needs an explicit format (flv for rtmp)");
+    }
+    {
+      std::lock_guard<std::mutex> lk(composes_mutex_);
+      if (composes_.count(jobId)) return Err("BUSY", "compose job already exists: " + jobId);
+    }
+
+    std::string composer_bin = JsonStringField(options_json, "composerBin");
+    if (composer_bin.empty()) {
+      const std::string dir = DirOf(g_argv0.empty() ? output : g_argv0);
+      const std::string apple_bundle =
+          dir + "/xmedia-composer.app/Contents/MacOS/xmedia-composer";
+      if (access(apple_bundle.c_str(), X_OK) == 0) {
+        composer_bin = apple_bundle;
+      } else {
+        const std::string flat = dir + "/xmedia-composer";
+        if (access(flat.c_str(), X_OK) == 0) composer_bin = flat;
+      }
+    }
+    if (composer_bin.empty() || access(composer_bin.c_str(), X_OK) != 0) {
+      return Err("UNAVAILABLE",
+                 "composer binary not found or not executable "
+                 "(build the engine with XMEDIA_BUILD_CEF=1)");
+    }
+
+    std::vector<std::string> argv;
+    argv.push_back(composer_bin);
+    argv.push_back("--input");
+    argv.push_back(input);
+    argv.push_back("--overlay-url");
+    argv.push_back(ToCefUrl(overlay_url));
+    argv.push_back("--out");
+    argv.push_back(output);
+    if (!format.empty()) {
+      argv.push_back("--format");
+      argv.push_back(format);
+    }
+    const int width = static_cast<int>(JsonNumberField(options_json, "width", 1280));
+    const int height = static_cast<int>(JsonNumberField(options_json, "height", 720));
+    const int fps = static_cast<int>(JsonNumberField(options_json, "fps", 30));
+    const int gop = static_cast<int>(JsonNumberField(options_json, "gop", 25));
+    const std::string codec = JsonStringField(options_json, "videoCodec");
+    const std::string data_json = JsonStringField(options_json, "data");
+    const bool visible = JsonBoolField(options_json, "visible", true);
+    argv.push_back("--width");
+    argv.push_back(std::to_string(std::max(128, width)));
+    argv.push_back("--height");
+    argv.push_back(std::to_string(std::max(64, height)));
+    argv.push_back("--fps");
+    argv.push_back(std::to_string(std::max(1, fps)));
+    argv.push_back("--gop");
+    argv.push_back(std::to_string(std::max(1, gop)));
+    if (!codec.empty()) {
+      argv.push_back("--codec");
+      argv.push_back(codec);
+    }
+    if (!data_json.empty()) {
+      argv.push_back("--data");
+      argv.push_back(data_json);
+    }
+    if (!visible) {
+      argv.push_back("--visible");
+      argv.push_back("0");
+    }
+
+    ComposeJob* raw = nullptr;
+    {
+      std::lock_guard<std::mutex> lk(composes_mutex_);
+      for (auto it = composes_.begin(); it != composes_.end();) {
+        std::lock_guard<std::mutex> jlk(it->second->mutex);
+        if (it->second->snap.done) it = composes_.erase(it);
+        else ++it;
+      }
+      auto job = std::make_unique<ComposeJob>();
+      job->snap.running = true;
+      job->snap.visible = visible;
+      job->snap.input = input;
+      job->snap.overlay_url = overlay_url;
+      job->snap.output = output;
+      job->snap.format = format;
+      job->snap.stage = "spawn";
+      job->snap.started_ms = NowMs();
+      raw = job.get();
+      composes_.emplace(jobId, std::move(job));
+    }
+
+    int stdin_pipe[2];
+    int stderr_pipe[2];
+    if (pipe(stdin_pipe) != 0) {
+      std::lock_guard<std::mutex> l(raw->mutex);
+      raw->snap.running = false;
+      raw->snap.done = true;
+      raw->snap.error = "pipe() failed for composer stdin";
+      raw->snap.finished_ms = NowMs();
+      return Err("ENGINE", raw->snap.error);
+    }
+    if (pipe(stderr_pipe) != 0) {
+      close(stdin_pipe[0]);
+      close(stdin_pipe[1]);
+      std::lock_guard<std::mutex> l(raw->mutex);
+      raw->snap.running = false;
+      raw->snap.done = true;
+      raw->snap.error = "pipe() failed for composer stderr";
+      raw->snap.finished_ms = NowMs();
+      return Err("ENGINE", raw->snap.error);
+    }
+
+    const pid_t pid = fork();
+    if (pid < 0) {
+      close(stdin_pipe[0]);
+      close(stdin_pipe[1]);
+      close(stderr_pipe[0]);
+      close(stderr_pipe[1]);
+      std::lock_guard<std::mutex> l(raw->mutex);
+      raw->snap.running = false;
+      raw->snap.done = true;
+      raw->snap.error = "fork() failed for composer child";
+      raw->snap.finished_ms = NowMs();
+      return Err("ENGINE", raw->snap.error);
+    }
+    if (pid == 0) {
+      dup2(stdin_pipe[0], 0);
+      dup2(stderr_pipe[1], 2);
+      close(stdin_pipe[0]);
+      close(stdin_pipe[1]);
+      close(stderr_pipe[0]);
+      close(stderr_pipe[1]);
+      signal(SIGTERM, SIG_DFL);
+      signal(SIGINT, SIG_DFL);
+      std::vector<char*> child_argv;
+      for (const std::string& a : argv) child_argv.push_back(const_cast<char*>(a.c_str()));
+      child_argv.push_back(nullptr);
+      execv(composer_bin.c_str(), child_argv.data());
+      _exit(127);
+    }
+    close(stdin_pipe[0]);
+    close(stderr_pipe[1]);
+    {
+      std::lock_guard<std::mutex> l(raw->mutex);
+      raw->pid = pid;
+      raw->stdin_fd = stdin_pipe[1];
+      raw->stderr_fd = stderr_pipe[0];
+    }
+
+    {
+      std::lock_guard<std::mutex> l(raw->mutex);
+      raw->reader = std::thread([raw, jobId, fd = stderr_pipe[0]]() {
+        std::string buffer;
+        char chunk[4096];
+        for (;;) {
+          const ssize_t n = ::read(fd, chunk, sizeof(chunk));
+          if (n <= 0) break;
+          buffer.append(chunk, chunk + n);
+          size_t nl;
+          while ((nl = buffer.find('\n')) != std::string::npos) {
+            const std::string line = buffer.substr(0, nl);
+            buffer.erase(0, nl + 1);
+            if (line.rfind("STATUS\t", 0) == 0) {
+              const size_t tab = line.find('\t', 7);
+              if (tab == std::string::npos) continue;
+              const std::string stage = line.substr(7, tab - 7);
+              const int64_t frames = std::atoll(line.c_str() + tab + 1);
+              std::lock_guard<std::mutex> l(raw->mutex);
+              raw->snap.stage = stage;
+              raw->snap.frames = std::max<int64_t>(0, frames);
+              QueueEvent(std::string("{\"type\":\"ComposeStatus\",\"jobId\":\"") +
+                         JsonEscape(jobId) + "\",\"stage\":\"" + JsonEscape(stage) +
+                         "\",\"frames\":" + std::to_string(raw->snap.frames) + "}");
+            } else if (!line.empty()) {
+              if (line.rfind("xmedia-composer:", 0) == 0) {
+                std::lock_guard<std::mutex> l(raw->mutex);
+                raw->last_diag = line;
+              }
+              std::fprintf(stderr, "[compose %s] %s\n", jobId.c_str(), line.c_str());
+            }
+          }
+        }
+        close(fd);
+      });
+    }
+
+    std::thread([raw, jobId]() {
+      int status = 0;
+      int exit_code = -1;
+      auto cancel_at = std::chrono::steady_clock::time_point{};
+      for (;;) {
+        const pid_t r = waitpid(raw->pid, &status, WNOHANG);
+        if (r == raw->pid) {
+          exit_code = WIFEXITED(status) ? WEXITSTATUS(status)
+                                        : (WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1);
+          break;
+        }
+        if (r < 0) break;
+        {
+          std::lock_guard<std::mutex> l(raw->mutex);
+          if (raw->snap.cancelled) {
+            if (cancel_at == std::chrono::steady_clock::time_point{}) {
+              cancel_at = std::chrono::steady_clock::now();
+            } else if (std::chrono::steady_clock::now() - cancel_at > std::chrono::seconds(5)) {
+              kill(raw->pid, SIGKILL);
+            }
+          }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+      if (raw->reader.joinable()) raw->reader.join();
+      bool was_cancelled = false;
+      std::string diag;
+      {
+        std::lock_guard<std::mutex> l(raw->mutex);
+        if (raw->stdin_fd >= 0) {
+          close(raw->stdin_fd);
+          raw->stdin_fd = -1;
+        }
+        was_cancelled = raw->snap.cancelled;
+        diag = raw->last_diag;
+        raw->snap.running = false;
+        raw->snap.done = true;
+        raw->snap.ok = exit_code == 0;
+        raw->snap.exit_code = exit_code;
+        raw->snap.finished_ms = NowMs();
+        if (exit_code == 0) {
+          raw->snap.stage = "done";
+        } else if (exit_code == 3 || was_cancelled) {
+          raw->snap.cancelled = true;
+          raw->snap.error = diag.empty() ? "cancelled" : "cancelled: " + diag;
+          raw->snap.stage = "cancelled";
+        } else {
+          raw->snap.error = "composer exited with code " + std::to_string(exit_code) +
+                            (diag.empty() ? "" : ": " + diag);
+          raw->snap.stage = "failed";
+        }
+      }
+      QueueEvent(std::string("{\"type\":\"ComposeDone\",\"jobId\":\"") + JsonEscape(jobId) +
+                 "\",\"ok\":" + (exit_code == 0 ? "true" : "false") +
+                 ",\"cancelled\":" + (was_cancelled ? "true" : "false") +
+                 ",\"exitCode\":" + std::to_string(exit_code) + "}");
+    }).detach();
+
+    {
+      std::lock_guard<std::mutex> l(raw->mutex);
+      std::fprintf(stderr, "[xmedia-bridge] compose %s %s + %s -> %s (bin=%s)\n",
+                   jobId.c_str(), input.c_str(), overlay_url.c_str(), output.c_str(),
+                   composer_bin.c_str());
+      raw->snap.stage = "init";
+      return Ok({ComposeStatusJson(raw->snap, g_sandboxed, jobId)});
+    }
+  }
+
   static void RemoveFileQuiet(const std::string& path) {
     if (!path.empty()) std::remove(path.c_str());
   }
@@ -1034,6 +1481,8 @@ class Bridge {
   std::map<std::string, std::unique_ptr<Job>> jobs_;
   std::mutex bakes_mutex_;
   std::map<std::string, std::unique_ptr<BakeJob>> bakes_;
+  std::mutex composes_mutex_;
+  std::map<std::string, std::unique_ptr<ComposeJob>> composes_;
 };
 
 }  // namespace
@@ -1068,5 +1517,6 @@ int main(int argc, char** argv) {
     if (parts[0] == xmedia_protocol::kQuit.data()) break;
   }
   bridge.TerminateBakes();
+  bridge.TerminateComposes();
   return 0;
 }

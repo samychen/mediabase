@@ -3,6 +3,94 @@ import { i as isHlsSupported, s as startHls } from "../assets/hls-CrnxfxQA.js";
 import { a as diagnoseLiveError } from "../assets/live-diagnose-xBp1gFD7.js";
 import { M as MiniChart } from "../assets/mini-chart-CfyW60J7.js";
 import "../assets/hls-DEoHuuT4.js";
+const DEFAULT_OVERLAY_CONFIG = {
+  enabled: false,
+  mode: "builtin-ograf",
+  externalUrl: "",
+  theme: "esports-neon",
+  matchTitle: "XMEDIA PRO LEAGUE",
+  stageLabel: "GRAND FINALS",
+  bestOf: "BO5",
+  blueTeam: "AZURE DRAGONS",
+  blueTag: "AZR",
+  bluePlayer: "KAIRO",
+  blueScore: 0,
+  redTeam: "CRIMSON TITANS",
+  redTag: "CRM",
+  redPlayer: "VEXEN",
+  redScore: 0,
+  visible: true
+};
+function normalizeOverlayConfig(raw) {
+  const base = DEFAULT_OVERLAY_CONFIG;
+  if (!raw || typeof raw !== "object") return { ...base };
+  const str = (v, fb) => typeof v === "string" ? v : fb;
+  const num = (v, fb) => typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : fb;
+  return {
+    enabled: raw.enabled === true,
+    mode: raw.mode === "external-url" ? "external-url" : "builtin-ograf",
+    externalUrl: str(raw.externalUrl, base.externalUrl),
+    theme: raw.theme === "minimal-dark" ? "minimal-dark" : "esports-neon",
+    matchTitle: str(raw.matchTitle, base.matchTitle),
+    stageLabel: str(raw.stageLabel, base.stageLabel),
+    bestOf: str(raw.bestOf, base.bestOf),
+    blueTeam: str(raw.blueTeam, base.blueTeam),
+    blueTag: str(raw.blueTag, base.blueTag),
+    bluePlayer: str(raw.bluePlayer, base.bluePlayer),
+    blueScore: num(raw.blueScore, base.blueScore),
+    redTeam: str(raw.redTeam, base.redTeam),
+    redTag: str(raw.redTag, base.redTag),
+    redPlayer: str(raw.redPlayer, base.redPlayer),
+    redScore: num(raw.redScore, base.redScore),
+    visible: raw.visible !== false
+  };
+}
+function adjustOverlayScore(cfg, side, delta) {
+  if (side === "blue") {
+    return { ...cfg, blueScore: Math.max(0, cfg.blueScore + delta) };
+  }
+  return { ...cfg, redScore: Math.max(0, cfg.redScore + delta) };
+}
+function swapOverlaySides(cfg) {
+  return {
+    ...cfg,
+    blueTeam: cfg.redTeam,
+    blueTag: cfg.redTag,
+    bluePlayer: cfg.redPlayer,
+    blueScore: cfg.redScore,
+    redTeam: cfg.blueTeam,
+    redTag: cfg.blueTag,
+    redPlayer: cfg.bluePlayer,
+    redScore: cfg.blueScore
+  };
+}
+function resetOverlayScores(cfg) {
+  return { ...cfg, blueScore: 0, redScore: 0 };
+}
+function resolveOverlayUrl(cfg, origin) {
+  if (cfg.mode === "external-url") {
+    return cfg.externalUrl.trim();
+  }
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  return `${cleanOrigin}/api/overlay/ograf-host`;
+}
+function buildOverlayDataPayload(cfg) {
+  return {
+    matchTitle: cfg.matchTitle,
+    stageLabel: cfg.stageLabel,
+    bestOf: cfg.bestOf,
+    blueTeam: cfg.blueTeam,
+    blueTag: cfg.blueTag,
+    bluePlayer: cfg.bluePlayer,
+    blueScore: cfg.blueScore,
+    redTeam: cfg.redTeam,
+    redTag: cfg.redTag,
+    redPlayer: cfg.redPlayer,
+    redScore: cfg.redScore,
+    visible: cfg.visible,
+    theme: cfg.theme
+  };
+}
 const BUILTIN_PRESETS = [
   { id: "passthrough", name: "直通 (无转码)", videoCodec: "copy", audioCodec: "copy", videoBitrate: 0, audioBitrate: 0, width: 0, height: 0, fps: 0, gop: 0, profile: "", desc: "原封不动转发，适合已是标准编码的源" },
   { id: "1080p", name: "1080p 高清", videoCodec: "libx264", audioCodec: "aac", videoBitrate: 5e3, audioBitrate: 128, width: 1920, height: 1080, fps: 30, gop: 60, profile: "high", desc: "主流高清，5 Mbps，适合 PC/TV" },
@@ -84,7 +172,8 @@ const DEFAULT_CONFIG = {
     enabled: true,
     interval: 2e3,
     showCharts: true
-  }
+  },
+  overlay: { ...DEFAULT_OVERLAY_CONFIG }
 };
 const fmtBitrate = (kbps) => kbps >= 1e3 ? (kbps / 1e3).toFixed(1) + " Mbps" : kbps + " Kbps";
 const fmtResolution = (w, h) => w && h ? `${w}×${h}` : "—";
@@ -99,7 +188,14 @@ const STORAGE_KEY = "xmedia:live:config";
 function loadConfig() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return { ...DEFAULT_CONFIG, ...JSON.parse(raw) };
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        ...DEFAULT_CONFIG,
+        ...parsed,
+        overlay: normalizeOverlayConfig(parsed.overlay)
+      };
+    }
   } catch {
   }
   return structuredClone(DEFAULT_CONFIG);
@@ -208,6 +304,7 @@ const plugin = {
     let playbackError = "";
     let watchSeq = 0;
     let currentJobId = null;
+    let currentJobKind = "publish";
     let currentMultiJobIds = [];
     let loopIntent = false;
     let autoRepublishBusy = false;
@@ -489,6 +586,11 @@ const plugin = {
         <div id="transcode-panel"></div>
       </details>
 
+      <details class="panel" id="overlay-wrap" ${c.overlay.enabled ? "open" : ""}>
+        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🎭 赛事包装图层（透明叠加 · OGraf / SPX-GC）</summary>
+        <div id="overlay-panel" style="margin-top:12px"></div>
+      </details>
+
       <details class="panel">
         <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🖼 水印/Logo 叠加</summary>
         <div id="watermark-panel" style="margin-top:12px"></div>
@@ -535,8 +637,211 @@ const plugin = {
         </p>
       </details>
     `;
+    const pushOverlayCommand = async (command, payload) => {
+      try {
+        const jobArg = currentJobKind === "compose" && currentJobId ? { jobId: currentJobId } : {};
+        await call("xmedia.compose.overlay", { ...jobArg, command, payload });
+      } catch (e) {
+        note(`包装热更新失败: ${e instanceof Error ? e.message : String(e)}`, true);
+      }
+    };
+    const renderOverlayPanel = (c) => {
+      var _a2, _b2, _c2, _d2, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
+      const o = c.overlay;
+      const host = $("overlay-panel");
+      const esc = (v) => v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+      const previewSrc = resolveOverlayUrl(o, window.location.origin);
+      host.innerHTML = `
+        <div class="row" style="gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+          <label class="row" style="gap:6px;align-items:center;font-weight:600">
+            <input id="ov-enabled" type="checkbox" ${o.enabled ? "checked" : ""}> 启用实时透明包装图层（CEF 实时合成）
+          </label>
+          <select id="ov-mode" style="min-width:210px">
+            <option value="builtin-ograf" ${o.mode === "builtin-ograf" ? "selected" : ""}>内置电竞赛事模板（EBU OGraf v1）</option>
+            <option value="external-url" ${o.mode === "external-url" ? "selected" : ""}>外部透明包装 URL（SPX-GC / NodeCG）</option>
+          </select>
+          <select id="ov-theme" style="min-width:130px;display:${o.mode === "builtin-ograf" ? "" : "none"}">
+            <option value="esports-neon" ${o.theme === "esports-neon" ? "selected" : ""}>霓虹电竞主题</option>
+            <option value="minimal-dark" ${o.theme === "minimal-dark" ? "selected" : ""}>极简暗色主题</option>
+          </select>
+        </div>
+        <div id="ov-external-box" style="display:${o.mode === "external-url" ? "" : "none"};margin-bottom:10px">
+          <div class="row" style="gap:8px;align-items:center">
+            <label class="label" style="white-space:nowrap">包装页面 URL</label>
+            <input id="ov-ext-url" class="grow" placeholder="例如 SPX-GC 或 NodeCG 透明渲染地址" value="${esc(o.externalUrl)}">
+            <button type="button" class="btn" id="ov-apply-url">热切地址</button>
+          </div>
+          <p class="hint" style="margin-top:4px">支持任意透明背景 HTML 页面（SPX-GC Renderer、NodeCG Graphic、自建 OGraf 模板），推流中可直接热切地址不断流。</p>
+        </div>
+        <div id="ov-director-box" style="display:${o.mode === "builtin-ograf" ? "" : "none"}">
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <input id="ov-match-title" style="flex:1 1 180px" placeholder="赛事名称" value="${esc(o.matchTitle)}">
+            <input id="ov-stage" style="flex:0 1 150px" placeholder="赛段（如 GRAND FINALS）" value="${esc(o.stageLabel)}">
+            <input id="ov-bo" style="width:78px" placeholder="BO5" value="${esc(o.bestOf)}">
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:10px">
+            <div style="padding:10px;border-radius:8px;border:1px solid rgba(59,130,246,0.35);background:rgba(37,99,235,0.08)">
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+                <strong style="color:#60a5fa">蓝方（左侧）</strong>
+                <div class="row" style="gap:6px;align-items:center">
+                  <button type="button" class="btn" id="ov-blue-minus">-1</button>
+                  <strong id="ov-blue-score" style="min-width:24px;text-align:center;font-size:18px">${o.blueScore}</strong>
+                  <button type="button" class="btn primary" id="ov-blue-plus">+1</button>
+                </div>
+              </div>
+              <div class="row" style="gap:6px">
+                <input id="ov-blue-tag" style="width:68px" placeholder="队标" value="${esc(o.blueTag)}">
+                <input id="ov-blue-team" class="grow" placeholder="蓝方队名" value="${esc(o.blueTeam)}">
+              </div>
+              <input id="ov-blue-player" style="width:100%;margin-top:6px" placeholder="蓝方选手名" value="${esc(o.bluePlayer)}">
+            </div>
+            <div style="padding:10px;border-radius:8px;border:1px solid rgba(239,68,68,0.35);background:rgba(220,38,38,0.08)">
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+                <strong style="color:#f87171">红方（右侧）</strong>
+                <div class="row" style="gap:6px;align-items:center">
+                  <button type="button" class="btn" id="ov-red-minus">-1</button>
+                  <strong id="ov-red-score" style="min-width:24px;text-align:center;font-size:18px">${o.redScore}</strong>
+                  <button type="button" class="btn primary" id="ov-red-plus">+1</button>
+                </div>
+              </div>
+              <div class="row" style="gap:6px">
+                <input id="ov-red-tag" style="width:68px" placeholder="队标" value="${esc(o.redTag)}">
+                <input id="ov-red-team" class="grow" placeholder="红方队名" value="${esc(o.redTeam)}">
+              </div>
+              <input id="ov-red-player" style="width:100%;margin-top:6px" placeholder="红方选手名" value="${esc(o.redPlayer)}">
+            </div>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <button type="button" class="btn primary" id="ov-push-data">⚡ 应用热更新</button>
+            <button type="button" class="btn" id="ov-swap">⇄ 交换红蓝</button>
+            <button type="button" class="btn" id="ov-reset-score">↺ 比分归零</button>
+            <button type="button" class="btn" id="ov-toggle-vis">${o.visible ? "👁 隐藏图层" : "👁 显示图层"}</button>
+            <button type="button" class="btn" id="ov-play-anim">▶ 进场动效</button>
+            <button type="button" class="btn" id="ov-stop-anim">⏹ 退场动效</button>
+          </div>
+        </div>
+        <div style="border:1px solid var(--xm-border,rgba(255,255,255,0.12));border-radius:8px;overflow:hidden;background:repeating-conic-gradient(#1e293b 0% 25%,#0f172a 0% 50%) 50%/16px 16px">
+          <div style="font-size:11px;padding:4px 8px;background:rgba(15,23,42,0.85);color:#94a3b8">透明图层实时预览（棋盘格区域为镂空透明，开播时将直接透出底层游戏画面）</div>
+          <iframe id="ov-preview" src="${esc(previewSrc || "about:blank")}" style="width:100%;height:210px;border:0;background:transparent;display:block"></iframe>
+        </div>
+      `;
+      const readFields = () => {
+        const v = (id, fb) => {
+          var _a3;
+          return ((_a3 = host.querySelector(`#${id}`)) == null ? void 0 : _a3.value) ?? fb;
+        };
+        cfg.overlay = {
+          ...cfg.overlay,
+          matchTitle: v("ov-match-title", cfg.overlay.matchTitle),
+          stageLabel: v("ov-stage", cfg.overlay.stageLabel),
+          bestOf: v("ov-bo", cfg.overlay.bestOf),
+          blueTag: v("ov-blue-tag", cfg.overlay.blueTag),
+          blueTeam: v("ov-blue-team", cfg.overlay.blueTeam),
+          bluePlayer: v("ov-blue-player", cfg.overlay.bluePlayer),
+          redTag: v("ov-red-tag", cfg.overlay.redTag),
+          redTeam: v("ov-red-team", cfg.overlay.redTeam),
+          redPlayer: v("ov-red-player", cfg.overlay.redPlayer),
+          externalUrl: v("ov-ext-url", cfg.overlay.externalUrl)
+        };
+        saveConfig(cfg);
+      };
+      const syncAndPush = () => {
+        readFields();
+        void pushOverlayCommand("data", buildOverlayDataPayload(cfg.overlay));
+      };
+      (_a2 = host.querySelector("#ov-enabled")) == null ? void 0 : _a2.addEventListener("change", (e) => {
+        cfg.overlay.enabled = e.target.checked;
+        saveConfig(cfg);
+      });
+      (_b2 = host.querySelector("#ov-mode")) == null ? void 0 : _b2.addEventListener("change", (e) => {
+        cfg.overlay.mode = e.target.value === "external-url" ? "external-url" : "builtin-ograf";
+        saveConfig(cfg);
+        renderOverlayPanel(cfg);
+      });
+      (_c2 = host.querySelector("#ov-theme")) == null ? void 0 : _c2.addEventListener("change", (e) => {
+        cfg.overlay.theme = e.target.value === "minimal-dark" ? "minimal-dark" : "esports-neon";
+        saveConfig(cfg);
+        void pushOverlayCommand("data", buildOverlayDataPayload(cfg.overlay));
+      });
+      (_d2 = host.querySelector("#ov-apply-url")) == null ? void 0 : _d2.addEventListener("click", () => {
+        readFields();
+        const nextUrl = resolveOverlayUrl(cfg.overlay, window.location.origin);
+        if (!nextUrl) {
+          note("请输入有效的透明包装 URL", true);
+          return;
+        }
+        const iframe = host.querySelector("#ov-preview");
+        if (iframe) iframe.src = nextUrl;
+        void pushOverlayCommand("url", { url: nextUrl });
+      });
+      (_e = host.querySelector("#ov-push-data")) == null ? void 0 : _e.addEventListener("click", syncAndPush);
+      (_f = host.querySelector("#ov-blue-plus")) == null ? void 0 : _f.addEventListener("click", () => {
+        readFields();
+        cfg.overlay = adjustOverlayScore(cfg.overlay, "blue", 1);
+        saveConfig(cfg);
+        const elScore = host.querySelector("#ov-blue-score");
+        if (elScore) elScore.textContent = String(cfg.overlay.blueScore);
+        void pushOverlayCommand("data", buildOverlayDataPayload(cfg.overlay));
+      });
+      (_g = host.querySelector("#ov-blue-minus")) == null ? void 0 : _g.addEventListener("click", () => {
+        readFields();
+        cfg.overlay = adjustOverlayScore(cfg.overlay, "blue", -1);
+        saveConfig(cfg);
+        const elScore = host.querySelector("#ov-blue-score");
+        if (elScore) elScore.textContent = String(cfg.overlay.blueScore);
+        void pushOverlayCommand("data", buildOverlayDataPayload(cfg.overlay));
+      });
+      (_h = host.querySelector("#ov-red-plus")) == null ? void 0 : _h.addEventListener("click", () => {
+        readFields();
+        cfg.overlay = adjustOverlayScore(cfg.overlay, "red", 1);
+        saveConfig(cfg);
+        const elScore = host.querySelector("#ov-red-score");
+        if (elScore) elScore.textContent = String(cfg.overlay.redScore);
+        void pushOverlayCommand("data", buildOverlayDataPayload(cfg.overlay));
+      });
+      (_i = host.querySelector("#ov-red-minus")) == null ? void 0 : _i.addEventListener("click", () => {
+        readFields();
+        cfg.overlay = adjustOverlayScore(cfg.overlay, "red", -1);
+        saveConfig(cfg);
+        const elScore = host.querySelector("#ov-red-score");
+        if (elScore) elScore.textContent = String(cfg.overlay.redScore);
+        void pushOverlayCommand("data", buildOverlayDataPayload(cfg.overlay));
+      });
+      (_j = host.querySelector("#ov-swap")) == null ? void 0 : _j.addEventListener("click", () => {
+        readFields();
+        cfg.overlay = swapOverlaySides(cfg.overlay);
+        saveConfig(cfg);
+        renderOverlayPanel(cfg);
+        void pushOverlayCommand("data", buildOverlayDataPayload(cfg.overlay));
+      });
+      (_k = host.querySelector("#ov-reset-score")) == null ? void 0 : _k.addEventListener("click", () => {
+        readFields();
+        cfg.overlay = resetOverlayScores(cfg.overlay);
+        saveConfig(cfg);
+        renderOverlayPanel(cfg);
+        void pushOverlayCommand("data", buildOverlayDataPayload(cfg.overlay));
+      });
+      (_l = host.querySelector("#ov-toggle-vis")) == null ? void 0 : _l.addEventListener("click", () => {
+        cfg.overlay.visible = !cfg.overlay.visible;
+        saveConfig(cfg);
+        const btn = host.querySelector("#ov-toggle-vis");
+        if (btn) btn.textContent = cfg.overlay.visible ? "👁 隐藏图层" : "👁 显示图层";
+        void pushOverlayCommand("visible", { visible: cfg.overlay.visible });
+      });
+      (_m = host.querySelector("#ov-play-anim")) == null ? void 0 : _m.addEventListener("click", () => {
+        cfg.overlay.visible = true;
+        saveConfig(cfg);
+        void pushOverlayCommand("action", { action: "play" });
+      });
+      (_n = host.querySelector("#ov-stop-anim")) == null ? void 0 : _n.addEventListener("click", () => {
+        cfg.overlay.visible = false;
+        saveConfig(cfg);
+        void pushOverlayCommand("action", { action: "stop" });
+      });
+    };
     el.innerHTML = renderHTML(cfg);
     renderTranscodePanel(cfg);
+    renderOverlayPanel(cfg);
     renderWatermarkPanel(cfg);
     renderAuthPanel(cfg);
     renderRecordPanel(cfg);
@@ -955,7 +1260,32 @@ HLS   ${viewers.hls ?? ""}`;
           if (wmImg) params.watermarkImage = wmImg;
         }
       }
-      const result = await call("xmedia.publish.start", params);
+      let result;
+      if (!isAbrChild && cfg.overlay.enabled) {
+        const overlayUrl = resolveOverlayUrl(cfg.overlay, window.location.origin);
+        if (!overlayUrl) {
+          const error = "已启用外部包装模式，但未填写包装页面 URL";
+          note(error, true);
+          show({ error });
+          return { error };
+        }
+        currentJobKind = "compose";
+        result = await call("xmedia.compose.start", {
+          input,
+          overlayUrl,
+          jobId,
+          path,
+          width: params.width ?? 1280,
+          height: params.height ?? 720,
+          fps: params.fps ?? 25,
+          gop: params.gop ?? 25,
+          overlayVisible: cfg.overlay.visible,
+          data: buildOverlayDataPayload(cfg.overlay)
+        });
+      } else {
+        if (!isAbrChild) currentJobKind = "publish";
+        result = await call("xmedia.publish.start", params);
+      }
       if (result && !result.error && result.jobId) {
         if (!isAbrChild) {
           currentJobId = result.jobId;
@@ -1003,7 +1333,8 @@ HLS   ${viewers.hls ?? ""}`;
       playHls(`HLS 播放（hls.js / 原生，延迟高于 WHEP）· ${viewers.hls ?? ""} · 若提示无流，请先重新「开播」`, false);
     }
     async function ensurePublishing() {
-      const status = await call("xmedia.publish.status", jobParam());
+      const statusVerb = currentJobKind === "compose" ? "xmedia.compose.status" : "xmedia.publish.status";
+      const status = await call(statusVerb, jobParam());
       if (status && !status.error && status.running) return { running: true };
       if (!$("input").value.trim()) {
         return { running: false, reason: "请先填输入源再点「开播」。" };
@@ -1065,7 +1396,8 @@ HLS   ${viewers.hls ?? ""}`;
           detail = e instanceof Error ? e.message : String(e);
           if (!/no stream/i.test(detail)) break;
           if (external) break;
-          const status = await call("xmedia.publish.status", jobParam());
+          const statusVerb = currentJobKind === "compose" ? "xmedia.compose.status" : "xmedia.publish.status";
+          const status = await call(statusVerb, jobParam());
           if (!live()) return;
           if ((!status || status.error || !status.running) && Date.now() >= startGrace) {
             detail = "推流已结束（片源播完）";
@@ -1124,7 +1456,8 @@ HLS   ${viewers.hls ?? ""}`;
       updateCharts(value);
     };
     const refreshPublish = async () => {
-      const value = await call("xmedia.publish.status", jobParam());
+      const statusVerb = currentJobKind === "compose" ? "xmedia.compose.status" : "xmedia.publish.status";
+      const value = await call(statusVerb, jobParam());
       if (value && !value.error && value.jobId) currentJobId = value.jobId;
       renderPublishState(value);
       if (!value) return value;
@@ -1256,12 +1589,14 @@ HLS   ${viewers.hls ?? ""}`;
       stopViewer();
       const jobsToStop = [currentJobId, ...currentMultiJobIds].filter((j) => typeof j === "string" && j !== "");
       for (const jid of jobsToStop) {
+        const stopVerb = jid === currentJobId && currentJobKind === "compose" ? "xmedia.compose.stop" : "xmedia.publish.stop";
         try {
-          await call("xmedia.publish.stop", { jobId: jid });
+          await call(stopVerb, { jobId: jid });
         } catch {
         }
       }
       currentJobId = null;
+      currentJobKind = "publish";
       currentMultiJobIds = [];
       void refreshPublish();
       void refreshPool();

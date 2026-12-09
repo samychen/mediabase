@@ -2,6 +2,16 @@ import { startWhep, nativeHlsSupported } from '../whep.js'
 import { isHlsSupported, startHls, type HlsHandle } from './lib/hls.js'
 import { diagnoseLiveError } from './lib/live-diagnose.js'
 import { MiniChart } from './lib/mini-chart.js'
+import {
+  DEFAULT_OVERLAY_CONFIG,
+  adjustOverlayScore,
+  buildOverlayDataPayload,
+  normalizeOverlayConfig,
+  resetOverlayScores,
+  resolveOverlayUrl,
+  swapOverlaySides,
+  type OverlayConfig,
+} from './lib/overlay-state.js'
 import type { UiPanelDef } from '../types.ts'
 
 interface TranscodePreset {
@@ -76,6 +86,7 @@ interface LiveConfig {
     interval: number
     showCharts: boolean
   }
+  overlay: OverlayConfig
 }
 
 interface ViewersInfo {
@@ -199,6 +210,7 @@ const DEFAULT_CONFIG: LiveConfig = {
     interval: 2000,
     showCharts: true,
   },
+  overlay: { ...DEFAULT_OVERLAY_CONFIG },
 }
 
 const fmtBitrate = (kbps: number): string => (kbps >= 1000 ? (kbps / 1000).toFixed(1) + ' Mbps' : kbps + ' Kbps')
@@ -213,7 +225,14 @@ const STORAGE_KEY = 'xmedia:live:config'
 function loadConfig(): LiveConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) return { ...DEFAULT_CONFIG, ...(JSON.parse(raw) as Partial<LiveConfig>) }
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LiveConfig>
+      return {
+        ...DEFAULT_CONFIG,
+        ...parsed,
+        overlay: normalizeOverlayConfig(parsed.overlay),
+      }
+    }
   } catch { /* ignore */ }
   return structuredClone(DEFAULT_CONFIG)
 }
@@ -331,6 +350,7 @@ const plugin: UiPanelDef = {
     let playbackError = ''
     let watchSeq = 0
     let currentJobId: string | null = null
+    let currentJobKind: 'publish' | 'compose' = 'publish'
     let currentMultiJobIds: string[] = []
     let loopIntent = false
     let autoRepublishBusy = false
@@ -619,6 +639,11 @@ const plugin: UiPanelDef = {
         <div id="transcode-panel"></div>
       </details>
 
+      <details class="panel" id="overlay-wrap" ${c.overlay.enabled ? 'open' : ''}>
+        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🎭 赛事包装图层（透明叠加 · OGraf / SPX-GC）</summary>
+        <div id="overlay-panel" style="margin-top:12px"></div>
+      </details>
+
       <details class="panel">
         <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🖼 水印/Logo 叠加</summary>
         <div id="watermark-panel" style="margin-top:12px"></div>
@@ -666,8 +691,209 @@ const plugin: UiPanelDef = {
       </details>
     `
 
+    const pushOverlayCommand = async (command: 'data' | 'action' | 'visible' | 'url', payload: Record<string, unknown>): Promise<void> => {
+      try {
+        const jobArg = currentJobKind === 'compose' && currentJobId ? { jobId: currentJobId } : {}
+        await call('xmedia.compose.overlay', { ...jobArg, command, payload })
+      } catch (e) {
+        note(`包装热更新失败: ${e instanceof Error ? e.message : String(e)}`, true)
+      }
+    }
+
+    const renderOverlayPanel = (c: LiveConfig): void => {
+      const o = c.overlay
+      const host = $('overlay-panel')
+      const esc = (v: string): string => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+      const previewSrc = resolveOverlayUrl(o, window.location.origin)
+      host.innerHTML = `
+        <div class="row" style="gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+          <label class="row" style="gap:6px;align-items:center;font-weight:600">
+            <input id="ov-enabled" type="checkbox" ${o.enabled ? 'checked' : ''}> 启用实时透明包装图层（CEF 实时合成）
+          </label>
+          <select id="ov-mode" style="min-width:210px">
+            <option value="builtin-ograf" ${o.mode === 'builtin-ograf' ? 'selected' : ''}>内置电竞赛事模板（EBU OGraf v1）</option>
+            <option value="external-url" ${o.mode === 'external-url' ? 'selected' : ''}>外部透明包装 URL（SPX-GC / NodeCG）</option>
+          </select>
+          <select id="ov-theme" style="min-width:130px;display:${o.mode === 'builtin-ograf' ? '' : 'none'}">
+            <option value="esports-neon" ${o.theme === 'esports-neon' ? 'selected' : ''}>霓虹电竞主题</option>
+            <option value="minimal-dark" ${o.theme === 'minimal-dark' ? 'selected' : ''}>极简暗色主题</option>
+          </select>
+        </div>
+        <div id="ov-external-box" style="display:${o.mode === 'external-url' ? '' : 'none'};margin-bottom:10px">
+          <div class="row" style="gap:8px;align-items:center">
+            <label class="label" style="white-space:nowrap">包装页面 URL</label>
+            <input id="ov-ext-url" class="grow" placeholder="例如 SPX-GC 或 NodeCG 透明渲染地址" value="${esc(o.externalUrl)}">
+            <button type="button" class="btn" id="ov-apply-url">热切地址</button>
+          </div>
+          <p class="hint" style="margin-top:4px">支持任意透明背景 HTML 页面（SPX-GC Renderer、NodeCG Graphic、自建 OGraf 模板），推流中可直接热切地址不断流。</p>
+        </div>
+        <div id="ov-director-box" style="display:${o.mode === 'builtin-ograf' ? '' : 'none'}">
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <input id="ov-match-title" style="flex:1 1 180px" placeholder="赛事名称" value="${esc(o.matchTitle)}">
+            <input id="ov-stage" style="flex:0 1 150px" placeholder="赛段（如 GRAND FINALS）" value="${esc(o.stageLabel)}">
+            <input id="ov-bo" style="width:78px" placeholder="BO5" value="${esc(o.bestOf)}">
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:10px">
+            <div style="padding:10px;border-radius:8px;border:1px solid rgba(59,130,246,0.35);background:rgba(37,99,235,0.08)">
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+                <strong style="color:#60a5fa">蓝方（左侧）</strong>
+                <div class="row" style="gap:6px;align-items:center">
+                  <button type="button" class="btn" id="ov-blue-minus">-1</button>
+                  <strong id="ov-blue-score" style="min-width:24px;text-align:center;font-size:18px">${o.blueScore}</strong>
+                  <button type="button" class="btn primary" id="ov-blue-plus">+1</button>
+                </div>
+              </div>
+              <div class="row" style="gap:6px">
+                <input id="ov-blue-tag" style="width:68px" placeholder="队标" value="${esc(o.blueTag)}">
+                <input id="ov-blue-team" class="grow" placeholder="蓝方队名" value="${esc(o.blueTeam)}">
+              </div>
+              <input id="ov-blue-player" style="width:100%;margin-top:6px" placeholder="蓝方选手名" value="${esc(o.bluePlayer)}">
+            </div>
+            <div style="padding:10px;border-radius:8px;border:1px solid rgba(239,68,68,0.35);background:rgba(220,38,38,0.08)">
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+                <strong style="color:#f87171">红方（右侧）</strong>
+                <div class="row" style="gap:6px;align-items:center">
+                  <button type="button" class="btn" id="ov-red-minus">-1</button>
+                  <strong id="ov-red-score" style="min-width:24px;text-align:center;font-size:18px">${o.redScore}</strong>
+                  <button type="button" class="btn primary" id="ov-red-plus">+1</button>
+                </div>
+              </div>
+              <div class="row" style="gap:6px">
+                <input id="ov-red-tag" style="width:68px" placeholder="队标" value="${esc(o.redTag)}">
+                <input id="ov-red-team" class="grow" placeholder="红方队名" value="${esc(o.redTeam)}">
+              </div>
+              <input id="ov-red-player" style="width:100%;margin-top:6px" placeholder="红方选手名" value="${esc(o.redPlayer)}">
+            </div>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <button type="button" class="btn primary" id="ov-push-data">⚡ 应用热更新</button>
+            <button type="button" class="btn" id="ov-swap">⇄ 交换红蓝</button>
+            <button type="button" class="btn" id="ov-reset-score">↺ 比分归零</button>
+            <button type="button" class="btn" id="ov-toggle-vis">${o.visible ? '👁 隐藏图层' : '👁 显示图层'}</button>
+            <button type="button" class="btn" id="ov-play-anim">▶ 进场动效</button>
+            <button type="button" class="btn" id="ov-stop-anim">⏹ 退场动效</button>
+          </div>
+        </div>
+        <div style="border:1px solid var(--xm-border,rgba(255,255,255,0.12));border-radius:8px;overflow:hidden;background:repeating-conic-gradient(#1e293b 0% 25%,#0f172a 0% 50%) 50%/16px 16px">
+          <div style="font-size:11px;padding:4px 8px;background:rgba(15,23,42,0.85);color:#94a3b8">透明图层实时预览（棋盘格区域为镂空透明，开播时将直接透出底层游戏画面）</div>
+          <iframe id="ov-preview" src="${esc(previewSrc || 'about:blank')}" style="width:100%;height:210px;border:0;background:transparent;display:block"></iframe>
+        </div>
+      `
+
+      const readFields = (): void => {
+        const v = (id: string, fb: string): string => host.querySelector<HTMLInputElement>(`#${id}`)?.value ?? fb
+        cfg.overlay = {
+          ...cfg.overlay,
+          matchTitle: v('ov-match-title', cfg.overlay.matchTitle),
+          stageLabel: v('ov-stage', cfg.overlay.stageLabel),
+          bestOf: v('ov-bo', cfg.overlay.bestOf),
+          blueTag: v('ov-blue-tag', cfg.overlay.blueTag),
+          blueTeam: v('ov-blue-team', cfg.overlay.blueTeam),
+          bluePlayer: v('ov-blue-player', cfg.overlay.bluePlayer),
+          redTag: v('ov-red-tag', cfg.overlay.redTag),
+          redTeam: v('ov-red-team', cfg.overlay.redTeam),
+          redPlayer: v('ov-red-player', cfg.overlay.redPlayer),
+          externalUrl: v('ov-ext-url', cfg.overlay.externalUrl),
+        }
+        saveConfig(cfg)
+      }
+
+      const syncAndPush = (): void => {
+        readFields()
+        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+      }
+
+      host.querySelector<HTMLInputElement>('#ov-enabled')?.addEventListener('change', (e) => {
+        cfg.overlay.enabled = (e.target as HTMLInputElement).checked
+        saveConfig(cfg)
+      })
+      host.querySelector<HTMLSelectElement>('#ov-mode')?.addEventListener('change', (e) => {
+        cfg.overlay.mode = (e.target as HTMLSelectElement).value === 'external-url' ? 'external-url' : 'builtin-ograf'
+        saveConfig(cfg)
+        renderOverlayPanel(cfg)
+      })
+      host.querySelector<HTMLSelectElement>('#ov-theme')?.addEventListener('change', (e) => {
+        cfg.overlay.theme = (e.target as HTMLSelectElement).value === 'minimal-dark' ? 'minimal-dark' : 'esports-neon'
+        saveConfig(cfg)
+        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+      })
+      host.querySelector<HTMLButtonElement>('#ov-apply-url')?.addEventListener('click', () => {
+        readFields()
+        const nextUrl = resolveOverlayUrl(cfg.overlay, window.location.origin)
+        if (!nextUrl) { note('请输入有效的透明包装 URL', true); return }
+        const iframe = host.querySelector<HTMLIFrameElement>('#ov-preview')
+        if (iframe) iframe.src = nextUrl
+        void pushOverlayCommand('url', { url: nextUrl })
+      })
+      host.querySelector<HTMLButtonElement>('#ov-push-data')?.addEventListener('click', syncAndPush)
+      host.querySelector<HTMLButtonElement>('#ov-blue-plus')?.addEventListener('click', () => {
+        readFields()
+        cfg.overlay = adjustOverlayScore(cfg.overlay, 'blue', 1)
+        saveConfig(cfg)
+        const elScore = host.querySelector('#ov-blue-score')
+        if (elScore) elScore.textContent = String(cfg.overlay.blueScore)
+        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+      })
+      host.querySelector<HTMLButtonElement>('#ov-blue-minus')?.addEventListener('click', () => {
+        readFields()
+        cfg.overlay = adjustOverlayScore(cfg.overlay, 'blue', -1)
+        saveConfig(cfg)
+        const elScore = host.querySelector('#ov-blue-score')
+        if (elScore) elScore.textContent = String(cfg.overlay.blueScore)
+        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+      })
+      host.querySelector<HTMLButtonElement>('#ov-red-plus')?.addEventListener('click', () => {
+        readFields()
+        cfg.overlay = adjustOverlayScore(cfg.overlay, 'red', 1)
+        saveConfig(cfg)
+        const elScore = host.querySelector('#ov-red-score')
+        if (elScore) elScore.textContent = String(cfg.overlay.redScore)
+        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+      })
+      host.querySelector<HTMLButtonElement>('#ov-red-minus')?.addEventListener('click', () => {
+        readFields()
+        cfg.overlay = adjustOverlayScore(cfg.overlay, 'red', -1)
+        saveConfig(cfg)
+        const elScore = host.querySelector('#ov-red-score')
+        if (elScore) elScore.textContent = String(cfg.overlay.redScore)
+        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+      })
+      host.querySelector<HTMLButtonElement>('#ov-swap')?.addEventListener('click', () => {
+        readFields()
+        cfg.overlay = swapOverlaySides(cfg.overlay)
+        saveConfig(cfg)
+        renderOverlayPanel(cfg)
+        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+      })
+      host.querySelector<HTMLButtonElement>('#ov-reset-score')?.addEventListener('click', () => {
+        readFields()
+        cfg.overlay = resetOverlayScores(cfg.overlay)
+        saveConfig(cfg)
+        renderOverlayPanel(cfg)
+        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+      })
+      host.querySelector<HTMLButtonElement>('#ov-toggle-vis')?.addEventListener('click', () => {
+        cfg.overlay.visible = !cfg.overlay.visible
+        saveConfig(cfg)
+        const btn = host.querySelector('#ov-toggle-vis')
+        if (btn) btn.textContent = cfg.overlay.visible ? '👁 隐藏图层' : '👁 显示图层'
+        void pushOverlayCommand('visible', { visible: cfg.overlay.visible })
+      })
+      host.querySelector<HTMLButtonElement>('#ov-play-anim')?.addEventListener('click', () => {
+        cfg.overlay.visible = true
+        saveConfig(cfg)
+        void pushOverlayCommand('action', { action: 'play' })
+      })
+      host.querySelector<HTMLButtonElement>('#ov-stop-anim')?.addEventListener('click', () => {
+        cfg.overlay.visible = false
+        saveConfig(cfg)
+        void pushOverlayCommand('action', { action: 'stop' })
+      })
+    }
+
     el.innerHTML = renderHTML(cfg)
     renderTranscodePanel(cfg)
+    renderOverlayPanel(cfg)
     renderWatermarkPanel(cfg)
     renderAuthPanel(cfg)
     renderRecordPanel(cfg)
@@ -1078,7 +1304,32 @@ const plugin: UiPanelDef = {
         }
       }
 
-      const result = await call<PublishStatus>('xmedia.publish.start', params)
+      let result: PublishStatus
+      if (!isAbrChild && cfg.overlay.enabled) {
+        const overlayUrl = resolveOverlayUrl(cfg.overlay, window.location.origin)
+        if (!overlayUrl) {
+          const error = '已启用外部包装模式，但未填写包装页面 URL'
+          note(error, true)
+          show({ error })
+          return { error }
+        }
+        currentJobKind = 'compose'
+        result = await call<PublishStatus>('xmedia.compose.start', {
+          input,
+          overlayUrl,
+          jobId,
+          path,
+          width: params.width ?? 1280,
+          height: params.height ?? 720,
+          fps: params.fps ?? 25,
+          gop: params.gop ?? 25,
+          overlayVisible: cfg.overlay.visible,
+          data: buildOverlayDataPayload(cfg.overlay),
+        })
+      } else {
+        if (!isAbrChild) currentJobKind = 'publish'
+        result = await call<PublishStatus>('xmedia.publish.start', params)
+      }
       if (result && !result.error && result.jobId) {
         if (!isAbrChild) {
           currentJobId = result.jobId
@@ -1114,7 +1365,8 @@ const plugin: UiPanelDef = {
     }
 
     async function ensurePublishing(): Promise<{ running: boolean; reason?: string; auto?: boolean }> {
-      const status = await call<PublishStatus>('xmedia.publish.status', jobParam())
+      const statusVerb = currentJobKind === 'compose' ? 'xmedia.compose.status' : 'xmedia.publish.status'
+      const status = await call<PublishStatus>(statusVerb, jobParam())
       if (status && !status.error && status.running) return { running: true }
       if (!$<HTMLInputElement>('input').value.trim()) {
         return { running: false, reason: '请先填输入源再点「开播」。' }
@@ -1167,7 +1419,8 @@ const plugin: UiPanelDef = {
           detail = e instanceof Error ? e.message : String(e)
           if (!/no stream/i.test(detail)) break
           if (external) break
-          const status = await call<PublishStatus>('xmedia.publish.status', jobParam())
+          const statusVerb = currentJobKind === 'compose' ? 'xmedia.compose.status' : 'xmedia.publish.status'
+          const status = await call<PublishStatus>(statusVerb, jobParam())
           if (!live()) return
           if ((!status || status.error || !status.running) && Date.now() >= startGrace) {
             detail = '推流已结束（片源播完）'
@@ -1226,7 +1479,8 @@ const plugin: UiPanelDef = {
     }
 
     const refreshPublish = async (): Promise<PublishStatus | null> => {
-      const value = await call<PublishStatus>('xmedia.publish.status', jobParam())
+      const statusVerb = currentJobKind === 'compose' ? 'xmedia.compose.status' : 'xmedia.publish.status'
+      const value = await call<PublishStatus>(statusVerb, jobParam())
       if (value && !value.error && value.jobId) currentJobId = value.jobId
       renderPublishState(value)
       if (!value) return value
@@ -1333,9 +1587,11 @@ const plugin: UiPanelDef = {
       stopViewer()
       const jobsToStop = [currentJobId, ...currentMultiJobIds].filter((j): j is string => typeof j === 'string' && j !== '')
       for (const jid of jobsToStop) {
-        try { await call('xmedia.publish.stop', { jobId: jid }) } catch { /* ignore */ }
+        const stopVerb = jid === currentJobId && currentJobKind === 'compose' ? 'xmedia.compose.stop' : 'xmedia.publish.stop'
+        try { await call(stopVerb, { jobId: jid }) } catch { /* ignore */ }
       }
       currentJobId = null
+      currentJobKind = 'publish'
       currentMultiJobIds = []
       void refreshPublish()
       void refreshPool()

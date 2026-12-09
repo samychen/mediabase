@@ -172,6 +172,25 @@ if(XMEDIA_KIT_SOURCE_DIR
         INSTALL_RPATH "${XMEDIA_DEPS_LIBDIR}")
   endif()
   message(STATUS "xmedia-bake: enabled (CEF at ${XMEDIA_CEF_ROOT})")
+
+  # xmedia-composer — live video + transparent CEF/OGraf HTML overlay composer.
+  # Spawned by xmedia-bridge for `compose.start` jobs; receives hot-update
+  # commands (OVERLAY_DATA / OVERLAY_ACTION / OVERLAY_VISIBLE / OVERLAY_URL) on
+  # stdin while compositing z=0 video + z=10 transparent CEF frame to RTMP.
+  add_executable(xmedia-composer src/composer_main.cc)
+  target_link_libraries(xmedia-composer PRIVATE
+      xmedia::xmedia-kit xmedia::platform_glfw xmedia::cef xmedia::transcode)
+  if(DEFINED FFmpeg_INCLUDE_DIRS)
+    target_include_directories(xmedia-composer SYSTEM PRIVATE ${FFmpeg_INCLUDE_DIRS})
+  endif()
+  xmedia_configure_target(xmedia-composer)
+  xmedia_assemble_cef_app(xmedia-composer)
+  if(XMEDIA_DEPS_LIBDIR)
+    set_target_properties(xmedia-composer PROPERTIES
+        BUILD_RPATH "${XMEDIA_DEPS_LIBDIR}"
+        INSTALL_RPATH "${XMEDIA_DEPS_LIBDIR}")
+  endif()
+  message(STATUS "xmedia-composer: enabled (CEF at ${XMEDIA_CEF_ROOT})")
 else()
   if(NOT XMEDIA_KIT_SOURCE_DIR)
     message(STATUS "xmedia-bake: disabled (requires XMEDIA_KIT_SOURCE_DIR consumption)")

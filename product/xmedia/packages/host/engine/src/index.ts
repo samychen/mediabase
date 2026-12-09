@@ -51,6 +51,13 @@ import type {} from '@mediabase/log'
 import type {} from '@mediabase/tools'
 import { VERB } from './protocol'
 import { Metrics, type MetricsSnapshot } from './metrics'
+import {
+  DEFAULT_ESPORTS_OVERLAY_DATA,
+  OVERLAY_TEMPLATES,
+  mergeEsportsOverlayData,
+  renderOgrafHostHtml,
+  type EsportsOverlayData,
+} from './overlay-templates'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -224,6 +231,48 @@ export interface XmediaBakeResult extends XmediaBakeStatus {
   url: string
 }
 
+/** Snapshot of one live dual-layer compose job (video + transparent CEF overlay). */
+export interface XmediaComposeStatus {
+  kind: 'compose'
+  running: boolean
+  done: boolean
+  ok: boolean
+  cancelled: boolean
+  stage: string
+  input: string
+  overlayUrl: string
+  output: string
+  format: string
+  overlayVisible: boolean
+  framesEncoded: number
+  error: string
+  exitCode: number
+  elapsedMs: number
+  jobId?: string | undefined
+}
+
+export interface XmediaComposeOptions {
+  jobId?: string | undefined
+  path?: string | undefined
+  output?: string | undefined
+  format?: string | undefined
+  width?: number | undefined
+  height?: number | undefined
+  fps?: number | undefined
+  gop?: number | undefined
+  codec?: string | undefined
+  bitrateKbps?: number | undefined
+  overlayVisible?: boolean | undefined
+  data?: Record<string, unknown> | undefined
+}
+
+export type XmediaComposeOverlayCommand = 'data' | 'action' | 'visible' | 'url'
+
+export interface XmediaComposeResult extends XmediaComposeStatus {
+  jobId: string
+  viewers: XmediaViewers
+}
+
 export interface XmediaService {
   hello(): Promise<{ protocol: number; engine: string }>
   drainEvents(): Promise<XmediaEvent[]>
@@ -236,9 +285,13 @@ export interface XmediaService {
   bakeStart(htmlPath: string, output: string, options?: XmediaBakeOptions): Promise<XmediaBakeResult>
   bakeStatus(options?: { jobId?: string | undefined }): Promise<XmediaBakeResult>
   bakeCancel(options?: { jobId?: string | undefined }): Promise<XmediaBakeResult>
+  composeStart(input: string, overlayUrl: string, options?: XmediaComposeOptions): Promise<XmediaComposeResult>
+  composeOverlay(command: XmediaComposeOverlayCommand, payload?: Record<string, unknown>, options?: { jobId?: string | undefined }): Promise<XmediaComposeResult>
+  composeStatus(options?: { jobId?: string | undefined }): Promise<XmediaComposeResult>
+  composeStop(options?: { jobId?: string | undefined }): Promise<XmediaComposeResult>
   viewers(path?: string): XmediaViewers
   engineState(): XmediaEngineState
-  metrics(): MetricsSnapshot & { bake: MetricsSnapshot }
+  metrics(): MetricsSnapshot & { bake: MetricsSnapshot; compose: MetricsSnapshot }
 }
 
 /** Plugin name (stable identity). */
@@ -278,6 +331,8 @@ export interface XmediaEngineConfig {
   bakeBinary: string
   /** Serve finished bake outputs through the `xmedia.bake.<jobId>` pull route. */
   bakeRoute: boolean
+  /** xmedia-composer executable for live video + transparent CEF overlay. */
+  composerBinary: string
 }
 
 /** The endpoint/process config a composition row owns. */
@@ -317,6 +372,8 @@ export const Config: Schema<XmediaEngineConfig, XmediaEngineConfig> = z.object({
     .description('xmedia-bake 可执行文件;空 = 由引擎探测自身同级目录(macOS 为 .app bundle 内)'),
   bakeRoute: z.boolean().default(true)
     .description('烘焙成片经 /api/xmedia.bake.<jobId> 拉取路由对外提供(200+Range)'),
+  composerBinary: z.string().default('')
+    .description('xmedia-composer 可执行文件;空 = 由引擎探测自身同级目录(macOS 为 .app bundle 内)'),
 })
 
 /** Control-plane methods this capability registers (kept in one place for the manifest). */
@@ -335,6 +392,10 @@ export const API_NAMES = [
   'xmedia.bake.start',
   'xmedia.bake.status',
   'xmedia.bake.cancel',
+  'xmedia.compose.start',
+  'xmedia.compose.overlay',
+  'xmedia.compose.status',
+  'xmedia.compose.stop',
   'xmedia.metrics',
 ] as const
 
@@ -384,6 +445,10 @@ export const TOOL_NAMES = [
   'xmedia.bake.start',
   'xmedia.bake.status',
   'xmedia.bake.cancel',
+  'xmedia.compose.start',
+  'xmedia.compose.overlay',
+  'xmedia.compose.status',
+  'xmedia.compose.stop',
 ] as const
 
 /**
@@ -451,6 +516,28 @@ const BakeStartParamsS = z.object({
   data: z.dict(z.any()).description('页面数据注入(window.update 契约;首帧后注入一次)'),
   hfSeconds: z.boolean().description('HyperFrames 秒制时序(data-start/duration 单位为秒)'),
   audio: z.boolean().description('混入页面音频元素为 AAC 轨;默认 true'),
+})
+const ComposeStartParamsS = z.object({
+  input: z.string().required().description('底层视频源:文件路径、URL 或 FFmpeg 设备 URI'),
+  overlayUrl: z.string().required().description('透明 HTML 包装层 URL(内置 OGraf 宿主页或 SPX-GC/NodeCG 渲染地址)'),
+  jobId: z.string().description('任务 ID;省略则由宿主生成'),
+  path: z.string().description('MediaMTX 流路径(默认 publishPath)'),
+  output: z.string().description('覆盖输出(默认 publishBase/<path>)'),
+  format: z.string().description('容器格式(RTMP 默认 flv)'),
+  width: z.number().min(16).max(4096).description('合成输出宽度;默认 1280'),
+  height: z.number().min(16).max(4096).description('合成输出高度;默认 720'),
+  fps: z.number().min(1).max(120).description('合成帧率;默认 25'),
+  gop: z.number().min(1).max(300).description('GOP 关键帧间隔;默认 25'),
+  codec: z.string().description('视频编码器名;实时输出默认 libx264'),
+  bitrateKbps: z.number().min(200).max(50000).description('目标视频码率(kbps);默认 3500'),
+  overlayVisible: z.boolean().description('启动时是否显示包装图层;默认 true'),
+  data: z.dict(z.any()).description('初始包装数据(比分/选手/队名等)'),
+})
+const ComposeOverlayParamsS = z.object({
+  jobId: z.string().description('合成任务 ID;省略时对最近一次合成任务生效'),
+  command: z.union([z.const('data'), z.const('action'), z.const('visible'), z.const('url')])
+    .required().description('热控指令:data(更新数据)/action(OGraf 动效)/visible(显隐)/url(热切地址)'),
+  payload: z.dict(z.any()).description('指令负载 JSON 对象'),
 })
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -565,6 +652,14 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   let lastBakeId: string | null = null
   const bakeRoutes = new Map<string, { dispose: () => void }>()
   const MAX_BAKE_ROUTES = 24
+  // Live dual-layer compose jobs (video z=0 + transparent CEF overlay z=10).
+  const composeMetrics = new Metrics()
+  const composes = new Map<string, { viewers: XmediaViewers; input: string; overlayUrl: string }>()
+  let lastComposeId: string | null = null
+  // Shared in-memory overlay state for built-in OGraf host & browser preview.
+  let overlayData: EsportsOverlayData = { ...DEFAULT_ESPORTS_OVERLAY_DATA }
+  let overlayVersion = 1
+  let overlayLastAction: 'play' | 'stop' | 'update' = 'play'
 
   /** MediaMTX path prefix carried by a custom RTMP base (e.g. /live). */
   function publishPrefix(): string {
@@ -839,6 +934,17 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
         bakeMetrics.recordCompletion(jobId, ok, rec?.elapsedMs ?? 0,
           typeof event.error === 'string' ? event.error : undefined)
         ctx.events.emit('xmedia.bake', { phase: 'done', ...event })
+      }
+      if (event.type === 'ComposeStatus') {
+        ctx.events.emit('xmedia.compose', { phase: 'status', ...event })
+      }
+      if (event.type === 'ComposeDone') {
+        const jobId = typeof event.jobId === 'string' ? event.jobId : ''
+        const ok = event.ok === true
+        const rec = composeMetrics.snapshot().recent.find((r) => r.jobId === jobId)
+        composeMetrics.recordCompletion(jobId, ok, rec?.elapsedMs ?? 0,
+          typeof event.error === 'string' ? event.error : undefined)
+        ctx.events.emit('xmedia.compose', { phase: 'done', ...event })
       }
     }
     return events
@@ -1227,6 +1333,165 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   const bakeCancelFn = (options: { jobId?: string | undefined } = {}): Promise<XmediaBakeResult> =>
     bakeControl(VERB.BAKE_CANCEL, options, 'cancel')
 
+  // ---- compose: live dual-layer video + transparent CEF overlay --------------
+  function asComposeStatus(parts: string[], verb: string): XmediaComposeStatus {
+    const raw = asRecord(jsonColumn(parts, verb), verb)
+    const str = (key: string): string => typeof raw[key] === 'string' ? raw[key] as string : ''
+    const num = (key: string): number => typeof raw[key] === 'number' ? raw[key] as number : 0
+    return {
+      kind: 'compose',
+      running: raw.running === true,
+      done: raw.done === true,
+      ok: raw.ok === true,
+      cancelled: raw.cancelled === true,
+      stage: str('stage'),
+      input: str('input'),
+      overlayUrl: str('overlayUrl'),
+      output: str('output'),
+      format: str('format'),
+      overlayVisible: raw.overlayVisible !== false,
+      framesEncoded: num('framesEncoded'),
+      error: str('error'),
+      exitCode: num('exitCode'),
+      elapsedMs: num('elapsedMs'),
+      jobId: str('jobId') || undefined,
+    }
+  }
+
+  async function composeStart(
+    input: string,
+    overlayUrl: string,
+    options: XmediaComposeOptions = {},
+  ): Promise<XmediaComposeResult> {
+    if (typeof input !== 'string' || input.trim() === '') {
+      throw new RpcError(RpcCode.INVALID_PARAMS, 'xmedia: compose.start 需要非空 input')
+    }
+    if (typeof overlayUrl !== 'string' || overlayUrl.trim() === '') {
+      throw new RpcError(RpcCode.INVALID_PARAMS, 'xmedia: compose.start 需要非空 overlayUrl')
+    }
+    const jobId = options.jobId && options.jobId.trim() ? options.jobId.trim() : randomUUID()
+    const viewers = viewerUrls(options.path ?? config.publishPath)
+    const output = options.output ?? viewers.publish
+    const live = isNetworkUrl(output)
+    const format = options.format ?? (live ? 'flv' : 'mp4')
+    const codec = options.codec ?? (config.liveVideoCodec || 'libx264')
+    if (options.data) {
+      overlayData = mergeEsportsOverlayData(overlayData, options.data)
+      overlayVersion += 1
+      overlayLastAction = overlayData.visible ? 'play' : 'stop'
+    }
+    const optionsJson = JSON.stringify({
+      width: options.width ?? 1280,
+      height: options.height ?? 720,
+      fps: options.fps ?? 25,
+      gop: options.gop ?? 25,
+      codec,
+      bitrateKbps: options.bitrateKbps ?? 3500,
+      overlayVisible: options.overlayVisible ?? overlayData.visible,
+      data: options.data === undefined ? '' : JSON.stringify(options.data),
+      composerBin: config.composerBinary,
+    })
+    const parts = await call([
+      VERB.COMPOSE_START, jobId, wire(input), wire(overlayUrl), wire(output), wire(format), wire(optionsJson),
+    ])
+    const status = asComposeStatus(parts, VERB.COMPOSE_START)
+    composeMetrics.recordStart(jobId, input)
+    composes.set(jobId, { viewers, input, overlayUrl })
+    lastComposeId = jobId
+    ctx.events.emit('xmedia.compose', { phase: 'start', jobId, path: viewers.path, ...status })
+    return { ...status, jobId, viewers }
+  }
+
+  async function composeOverlay(
+    command: XmediaComposeOverlayCommand,
+    payload: Record<string, unknown> = {},
+    options: { jobId?: string | undefined } = {},
+  ): Promise<XmediaComposeResult> {
+    // Always update the shared host overlay state so browser preview stays in sync
+    // even before a live compose job is started.
+    if (command === 'data') {
+      overlayData = mergeEsportsOverlayData(overlayData, payload)
+      overlayVersion += 1
+      overlayLastAction = 'update'
+    } else if (command === 'visible') {
+      const vis = payload.visible !== false
+      overlayData = { ...overlayData, visible: vis }
+      overlayVersion += 1
+      overlayLastAction = vis ? 'play' : 'stop'
+    } else if (command === 'action') {
+      const action = typeof payload.action === 'string' ? payload.action : ''
+      if (action === 'play') {
+        overlayData = { ...overlayData, visible: true }
+        overlayLastAction = 'play'
+      } else if (action === 'stop') {
+        overlayData = { ...overlayData, visible: false }
+        overlayLastAction = 'stop'
+      }
+      overlayVersion += 1
+    }
+    const jobId = options.jobId ?? lastComposeId ?? ''
+    if (!jobId) {
+      return {
+        kind: 'compose',
+        running: false,
+        done: false,
+        ok: true,
+        cancelled: false,
+        stage: 'preview',
+        input: '',
+        overlayUrl: '',
+        output: '',
+        format: '',
+        overlayVisible: overlayData.visible,
+        framesEncoded: 0,
+        error: '',
+        exitCode: 0,
+        elapsedMs: 0,
+        jobId: '',
+        viewers: viewerUrls(config.publishPath),
+      }
+    }
+    const parts = await call([
+      VERB.COMPOSE_OVERLAY, jobId, wire(command), wire(JSON.stringify(payload)),
+    ])
+    const status = asComposeStatus(parts, VERB.COMPOSE_OVERLAY)
+    const entry = composes.get(jobId)
+    ctx.events.emit('xmedia.compose', { phase: 'overlay', jobId, command, ...status })
+    return {
+      ...status,
+      jobId,
+      viewers: entry?.viewers ?? viewerUrls(pathForOutput(status.output)),
+    }
+  }
+
+  async function composeControl(
+    verb: string,
+    options: { jobId?: string | undefined },
+    phase?: 'stop',
+  ): Promise<XmediaComposeResult> {
+    const jobId = options.jobId ?? lastComposeId ?? ''
+    const status = asComposeStatus(await call([verb, jobId]), verb)
+    if (status.done && !status.running) {
+      composeMetrics.recordCompletion(jobId, status.ok, status.elapsedMs, status.error || undefined)
+    }
+    const entry = composes.get(jobId)
+    if (phase !== undefined) {
+      ctx.events.emit('xmedia.compose', { phase, jobId, ...status })
+      if (phase === 'stop') composes.delete(jobId)
+    }
+    return {
+      ...status,
+      jobId,
+      viewers: entry?.viewers ?? viewerUrls(pathForOutput(status.output)),
+    }
+  }
+
+  const composeStatusFn = (options: { jobId?: string | undefined } = {}): Promise<XmediaComposeResult> =>
+    composeControl(VERB.COMPOSE_STATUS, options)
+
+  const composeStopFn = (options: { jobId?: string | undefined } = {}): Promise<XmediaComposeResult> =>
+    composeControl(VERB.COMPOSE_STOP, options, 'stop')
+
   // 原生文件选择对话框：浏览器无法获取完整文件路径，由宿主进程代开系统对话框。
   async function pickFile(): Promise<string> {
     if (process.platform === 'darwin') {
@@ -1265,6 +1530,10 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     bakeStart,
     bakeStatus: bakeStatusFn,
     bakeCancel: bakeCancelFn,
+    composeStart,
+    composeOverlay,
+    composeStatus: composeStatusFn,
+    composeStop: composeStopFn,
     viewers: (path) => viewerUrls(path ?? config.publishPath),
     engineState: () => {
       let binaryMtimeMs: number | null = null
@@ -1288,7 +1557,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
         binaryStale: binaryMtimeMs !== null && binaryMtimeMs > engineStartedAtMs + 1000,
       }
     },
-    metrics: () => ({ ...metrics.snapshot(), bake: bakeMetrics.snapshot() }),
+    metrics: () => ({ ...metrics.snapshot(), bake: bakeMetrics.snapshot(), compose: composeMetrics.snapshot() }),
   }
   ctx.reflect.provide('xmedia', service)
 
@@ -1581,6 +1850,63 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     },
   }))
 
+  // ---- Built-in EBU OGraf v1 transparent overlay host & state endpoints -----
+  disposers.push(ctx.api.endpoint({
+    path: '/api/overlay/ograf-host',
+    description: '内置 EBU OGraf v1 透明包装宿主页(供 CEF OSR 与浏览器预览加载)',
+    handler: async () => ({
+      status: 200,
+      body: renderOgrafHostHtml({
+        templateId: 'esports-scoreboard',
+        stateUrl: '/api/overlay/state',
+        initialData: overlayData,
+      }),
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    }),
+  }))
+  disposers.push(ctx.api.endpoint({
+    path: '/api/overlay/state',
+    description: '内置赛事包装实时状态(GET 读取当前比分/选手状态，POST 热更新)',
+    handler: async (req) => {
+      if (req.body.length > 0) {
+        try {
+          const parsed = JSON.parse(new TextDecoder().decode(req.body)) as unknown
+          if (isRecord(parsed)) {
+            overlayData = mergeEsportsOverlayData(overlayData, parsed)
+            overlayVersion += 1
+            overlayLastAction = overlayData.visible ? 'update' : 'stop'
+          }
+        } catch {
+          return { status: 400, body: JSON.stringify({ error: 'invalid json' }), headers: { 'Content-Type': 'application/json' } }
+        }
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({
+          version: overlayVersion,
+          lastAction: overlayLastAction,
+          data: overlayData,
+        }),
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      }
+    },
+  }))
+  disposers.push(ctx.api.endpoint({
+    path: '/api/overlay/templates',
+    description: '列出内置 EBU OGraf v1 透明包装模板清单',
+    handler: async () => ({
+      status: 200,
+      body: JSON.stringify({ templates: OVERLAY_TEMPLATES }),
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    }),
+  }))
+
   disposers.push(ctx.api.register({
     name: 'xmedia.files.pick',
     description: '打开系统文件选择对话框，返回选中的文件完整路径（用于本地文件推流）',
@@ -1620,6 +1946,48 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     mutates: true,
     params: JobIdParamsS,
     handler: (p) => bakeCancelFn({ jobId: p.jobId }),
+  }))
+
+  // ---- control plane: live compose (video + transparent CEF overlay) --------
+  disposers.push(ctx.api.register({
+    name: 'xmedia.compose.start',
+    description: '启动实时双层透明合成推流(底层视频 z=0 + 顶层 CEF 透明 HTML/OGraf/SPX-GC z=10 → RTMP)',
+    mutates: true,
+    params: ComposeStartParamsS,
+    handler: (p) => composeStart(p.input, p.overlayUrl, {
+      jobId: p.jobId,
+      path: p.path,
+      output: p.output,
+      format: p.format,
+      width: p.width,
+      height: p.height,
+      fps: p.fps,
+      gop: p.gop,
+      codec: p.codec,
+      bitrateKbps: p.bitrateKbps,
+      overlayVisible: p.overlayVisible,
+      data: p.data,
+    }),
+  }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.compose.overlay',
+    description: '推流中实时热更新透明包装图层(比分/选手/显隐/OGraf 动效/热切 URL，不断流)',
+    mutates: true,
+    params: ComposeOverlayParamsS,
+    handler: (p) => composeOverlay(p.command, p.payload, { jobId: p.jobId }),
+  }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.compose.status',
+    description: '查询实时透明合成推流任务状态(帧数/显隐/耗时/观看地址)',
+    params: JobIdParamsS,
+    handler: (p) => composeStatusFn({ jobId: p.jobId }),
+  }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.compose.stop',
+    description: '停止实时透明合成推流任务(协作式退出)',
+    mutates: true,
+    params: JobIdParamsS,
+    handler: (p) => composeStopFn({ jobId: p.jobId }),
   }))
 
   // ---- agent / MCP tools -----------------------------------------------------
@@ -1731,22 +2099,65 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     params: JobIdParamsS,
     execute: (a) => bakeCancelFn({ jobId: a.jobId === undefined ? undefined : String(a.jobId) }),
   })
+  tool({
+    name: 'xmedia.compose.start',
+    description: '启动实时双层透明合成推流(底层视频 + 顶层 CEF 透明 HTML/OGraf/SPX-GC 包装层 → RTMP)',
+    mutates: true,
+    params: ComposeStartParamsS,
+    execute: (a) => composeStart(String(a.input), String(a.overlayUrl), {
+      jobId: a.jobId === undefined ? undefined : String(a.jobId),
+      path: a.path === undefined ? undefined : String(a.path),
+      output: a.output === undefined ? undefined : String(a.output),
+      format: a.format === undefined ? undefined : String(a.format),
+      width: a.width === undefined ? undefined : Number(a.width),
+      height: a.height === undefined ? undefined : Number(a.height),
+      fps: a.fps === undefined ? undefined : Number(a.fps),
+      gop: a.gop === undefined ? undefined : Number(a.gop),
+      codec: a.codec === undefined ? undefined : String(a.codec),
+      bitrateKbps: a.bitrateKbps === undefined ? undefined : Number(a.bitrateKbps),
+      overlayVisible: a.overlayVisible === undefined ? undefined : Boolean(a.overlayVisible),
+      data: isRecord(a.data) ? a.data : undefined,
+    }),
+  })
+  tool({
+    name: 'xmedia.compose.overlay',
+    description: '实时热更新透明包装图层(比分/选手/显隐/OGraf 动效/热切 URL，不断流)',
+    mutates: true,
+    params: ComposeOverlayParamsS,
+    execute: (a) => composeOverlay(
+      String(a.command) as XmediaComposeOverlayCommand,
+      isRecord(a.payload) ? a.payload : {},
+      { jobId: a.jobId === undefined ? undefined : String(a.jobId) },
+    ),
+  })
+  tool({
+    name: 'xmedia.compose.status', description: '查询实时透明合成推流任务状态',
+    params: JobIdParamsS,
+    execute: (a) => composeStatusFn({ jobId: a.jobId === undefined ? undefined : String(a.jobId) }),
+  })
+  tool({
+    name: 'xmedia.compose.stop', description: '停止实时透明合成推流任务',
+    mutates: true,
+    params: JobIdParamsS,
+    execute: (a) => composeStopFn({ jobId: a.jobId === undefined ? undefined : String(a.jobId) }),
+  })
 
   // ---- self-description, health, cleanup ------------------------------------
   disposers.push(ctx.capabilities.register({
     id: name,
     title: 'xmedia-kit 原生引擎',
-    description: 'C++20 媒体 SDK 作为独立进程;命令走 @mediabase/engine-client 线协议,编码码流直推 MediaMTX,浏览器直连 WHEP/HLS 播放;离线烘焙(HyperFrames 对齐 HTML→MP4)经 xmedia-bake 子进程执行,成片经拉取路由取回;支持多任务并发与进程沙箱',
+    description: 'C++20 媒体 SDK 作为独立进程;命令走 @mediabase/engine-client 线协议,编码码流直推 MediaMTX,浏览器直连 WHEP/HLS 播放;离线烘焙(HyperFrames 对齐 HTML→MP4)经 xmedia-bake 子进程执行,成片经拉取路由取回;实时透明包装合成(视频 + CEF OGraf/SPX-GC 图层)经 xmedia-composer 执行;支持多任务并发与进程沙箱',
     services: ['xmedia'],
     api: [...API_NAMES],
     tools: [...TOOL_NAMES],
-    events: ['xmedia.engine', 'xmedia.event', 'xmedia.publish', 'xmedia.bake'],
+    events: ['xmedia.engine', 'xmedia.event', 'xmedia.publish', 'xmedia.bake', 'xmedia.compose'],
   }))
   disposers.push(ctx.api.health(() => ({
     [name]: {
       ...service.engineState(),
       publish: lastJobId ? jobs.get(lastJobId)?.viewers : undefined,
       bake: lastBakeId ? { jobId: lastBakeId, output: bakes.get(lastBakeId)?.output } : undefined,
+      compose: lastComposeId ? composes.get(lastComposeId)?.viewers : undefined,
       metrics: service.metrics(),
     },
   })))

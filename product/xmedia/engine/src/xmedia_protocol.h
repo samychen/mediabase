@@ -24,6 +24,10 @@ inline constexpr std::string_view kPublishList = "publish.list";
 inline constexpr std::string_view kBakeStart = "bake.start";
 inline constexpr std::string_view kBakeStatus = "bake.status";
 inline constexpr std::string_view kBakeCancel = "bake.cancel";
+inline constexpr std::string_view kComposeStart = "compose.start";
+inline constexpr std::string_view kComposeOverlay = "compose.overlay";
+inline constexpr std::string_view kComposeStatus = "compose.status";
+inline constexpr std::string_view kComposeStop = "compose.stop";
 
 // Framing per verb (kVerb: reply starts with the verb token, e.g. "hello\t1\t..";
 // kOk: reply starts with "ok\t", e.g. "ok\t{...}").
@@ -40,6 +44,10 @@ inline constexpr Framing kFraming_PublishList = Framing::kOk;
 inline constexpr Framing kFraming_BakeStart = Framing::kOk;
 inline constexpr Framing kFraming_BakeStatus = Framing::kOk;
 inline constexpr Framing kFraming_BakeCancel = Framing::kOk;
+inline constexpr Framing kFraming_ComposeStart = Framing::kOk;
+inline constexpr Framing kFraming_ComposeOverlay = Framing::kOk;
+inline constexpr Framing kFraming_ComposeStatus = Framing::kOk;
+inline constexpr Framing kFraming_ComposeStop = Framing::kOk;
 
 // Request / response column indices, per verb. Indices are 0-based over the
 // PAYLOAD columns only: a wire line is "<verb>\t<col0>\t<col1>…" (request) or
@@ -158,6 +166,45 @@ enum class BakeCancelReq : int {
 };
 
 enum class BakeCancelRes : int {
+  kStatusJson = 0,
+};
+
+enum class ComposeStartReq : int {
+  kJobId = 0,
+  kInput = 1,
+  kOverlayUrl = 2,
+  kOutput = 3,
+  kFormat = 4,
+  kOptionsJson = 5,
+};
+
+enum class ComposeStartRes : int {
+  kStatusJson = 0,
+};
+
+enum class ComposeOverlayReq : int {
+  kJobId = 0,
+  kCommand = 1,
+  kPayloadJson = 2,
+};
+
+enum class ComposeOverlayRes : int {
+  kStatusJson = 0,
+};
+
+enum class ComposeStatusReq : int {
+  kJobId = 0,
+};
+
+enum class ComposeStatusRes : int {
+  kStatusJson = 0,
+};
+
+enum class ComposeStopReq : int {
+  kJobId = 0,
+};
+
+enum class ComposeStopRes : int {
   kStatusJson = 0,
 };
 

@@ -53,11 +53,16 @@ interface VerbConst {
   BAKE_START: 'bake.start'
   BAKE_STATUS: 'bake.status'
   BAKE_CANCEL: 'bake.cancel'
+  COMPOSE_START: 'compose.start'
+  COMPOSE_OVERLAY: 'compose.overlay'
+  COMPOSE_STATUS: 'compose.status'
+  COMPOSE_STOP: 'compose.stop'
 }
 
 for (const key of ['HELLO', 'PING', 'EVENTS', 'QUIT', 'PUBLISH_START', 'PUBLISH_STOP', 'PUBLISH_STATUS',
   'PUBLISH_PAUSE', 'PUBLISH_RESUME', 'PUBLISH_LIST',
-  'BAKE_START', 'BAKE_STATUS', 'BAKE_CANCEL']) {
+  'BAKE_START', 'BAKE_STATUS', 'BAKE_CANCEL',
+  'COMPOSE_START', 'COMPOSE_OVERLAY', 'COMPOSE_STATUS', 'COMPOSE_STOP']) {
   if (!(key in verbMap)) throw new Error(`protocol: VERB.${key} missing from contract.json`)
 }
 
@@ -118,4 +123,12 @@ export const BAKE_VERBS = Object.freeze({
   START: VERB.BAKE_START,
   STATUS: VERB.BAKE_STATUS,
   CANCEL: VERB.BAKE_CANCEL,
+})
+
+/** The `compose.*` verbs (live video + transparent CEF/OGraf HTML overlay pipeline). */
+export const COMPOSE_VERBS = Object.freeze({
+  START: VERB.COMPOSE_START,
+  OVERLAY: VERB.COMPOSE_OVERLAY,
+  STATUS: VERB.COMPOSE_STATUS,
+  STOP: VERB.COMPOSE_STOP,
 })

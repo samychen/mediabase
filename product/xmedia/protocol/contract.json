@@ -66,6 +66,26 @@
       "framing": "ok",
       "request": ["jobId"],
       "response": ["statusJson"]
+    },
+    "compose.start": {
+      "framing": "ok",
+      "request": ["jobId", "input", "overlayUrl", "output", "format", "optionsJson"],
+      "response": ["statusJson"]
+    },
+    "compose.overlay": {
+      "framing": "ok",
+      "request": ["jobId", "command", "payloadJson"],
+      "response": ["statusJson"]
+    },
+    "compose.status": {
+      "framing": "ok",
+      "request": ["jobId"],
+      "response": ["statusJson"]
+    },
+    "compose.stop": {
+      "framing": "ok",
+      "request": ["jobId"],
+      "response": ["statusJson"]
     }
   }
 }
