@@ -24,7 +24,7 @@ say() { printf '\n== %s\n' "$*"; }
 # --- interpreter ------------------------------------------------------------
 # 3.11, not the newest Python: this is the newest interpreter with wheels for
 # the whole set on macOS x86_64. torch stopped publishing Intel-macOS wheels
-# after 2.2.2, and MediaPipe 0.10.9 stops at 3.12.
+# after 2.2.2, and MediaPipe 0.10.15 stops at 3.12.
 PY="${VHL_PYTHON_BUILD:-}"
 if [ -z "$PY" ]; then
   for cand in python3.11 python3.12 python3; do
@@ -62,12 +62,15 @@ say "ONNX Runtime"
 run "onnxruntime==1.23.2"
 
 # --- face detection ---------------------------------------------------------
-# protobuf is pinned because MediaPipe 0.10.9 ships _pb2 modules generated
+# protobuf is pinned because MediaPipe 0.10.15 ships _pb2 modules generated
 # against the 4.x runtime; pip's resolver reads an older `<4` bound off its
 # metadata and refuses the combination it actually works with. Hence --no-deps
 # plus an explicit protobuf — and the import check below, so "installed" never
 # stands in for "works". The other deps are the subset its `solutions` import
 # chain actually touches.
+#
+# 0.10.15, not 0.10.9: the original pin never existed on PyPI (0.10.x jumps
+# 0.10.14 -> 0.10.15); on Linux x86_64 0.10.15 is the earliest with cp310 wheels.
 say "MediaPipe (protobuf 4.x + --no-deps)"
 $PIP install -q --timeout 180 -i "$INDEX" "protobuf==4.25.8" 2>/dev/null || {
   # pip 24 on macOS fails to uninstall protobuf >=5: it renames the directory to
@@ -78,7 +81,7 @@ $PIP install -q --timeout 180 -i "$INDEX" "protobuf==4.25.8" 2>/dev/null || {
          "$VENV"/lib/python*/site-packages/google/~* 2>/dev/null || true
   $PIP install -q --timeout 180 -i "$INDEX" --no-deps "protobuf==4.25.8"
 }
-$PIP install -q --no-deps --timeout 180 -i "$INDEX" "mediapipe==0.10.9"
+$PIP install -q --no-deps --timeout 180 -i "$INDEX" "mediapipe==0.10.15"
 run "absl-py" "attrs" "matplotlib" "sounddevice"
 "$VENV/bin/python" - <<'PY'
 import numpy as np, mediapipe as mp
