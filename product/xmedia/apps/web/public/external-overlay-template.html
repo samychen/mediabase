@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>External Transparent Overlay Template</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+
+  /* 1. 必须保持 html / body 全透明，否则会遮挡底层视频 */
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: transparent !important;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .stage {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    background: transparent;
+    pointer-events: none;
+  }
+
+  /* 顶部赛事比分栏（可按需调整位置和样式） */
+  .topbar {
+    position: absolute;
+    top: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: stretch;
+    height: 52px;
+    border-radius: 10px;
+    overflow: hidden;
+    background: rgba(12, 16, 28, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    transition: opacity 280ms ease, transform 320ms cubic-bezier(.22, 1, .36, 1);
+  }
+
+  .team {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 190px;
+    padding: 0 14px;
+    color: #f8fafc;
+  }
+  .team.blue {
+    border-left: 4px solid #3b82f6;
+    background: linear-gradient(90deg, rgba(37, 99, 235, 0.32), transparent);
+  }
+  .team.red {
+    flex-direction: row-reverse;
+    text-align: right;
+    border-right: 4px solid #ef4444;
+    background: linear-gradient(270deg, rgba(220, 38, 38, 0.32), transparent);
+  }
+
+  .tag {
+    padding: 3px 8px;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    color: #fff;
+  }
+  .team.blue .tag { background: #2563eb; }
+  .team.red .tag { background: #dc2626; }
+
+  .name {
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+  }
+
+  .score {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 56px;
+    font-size: 26px;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    color: #fff;
+  }
+  .score.blue { background: rgba(37, 99, 235, 0.42); }
+  .score.red { background: rgba(220, 38, 38, 0.42); }
+
+  .center {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-width: 150px;
+    padding: 0 12px;
+    background: rgba(15, 23, 42, 0.94);
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .title {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: #facc15;
+  }
+  .sub {
+    margin-top: 2px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: #cbd5e1;
+  }
+
+  /* 底部选手/角标信息条 */
+  .lower {
+    position: absolute;
+    bottom: 22px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    background: rgba(12, 16, 28, 0.84);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #f8fafc;
+    transition: opacity 280ms ease, transform 320ms cubic-bezier(.22, 1, .36, 1);
+  }
+  .lower.blue { left: 24px; border-left: 4px solid #3b82f6; }
+  .lower.red { right: 24px; text-align: right; border-right: 4px solid #ef4444; }
+  .lower-label { font-size: 10px; opacity: 0.7; letter-spacing: 0.1em; }
+  .lower-val { margin-top: 2px; font-size: 15px; font-weight: 800; }
+
+  /* 进出场动效：配合 window.update({ __ografAction: 'play' | 'stop' }) */
+  .stage[data-state="out"] .topbar {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-40px);
+  }
+  .stage[data-state="out"] .lower.blue {
+    opacity: 0;
+    transform: translateX(-32px);
+  }
+  .stage[data-state="out"] .lower.red {
+    opacity: 0;
+    transform: translateX(32px);
+  }
+</style>
+</head>
+<body>
+  <div class="stage" id="stage" data-state="in">
+    <div class="topbar">
+      <div class="team blue">
+        <span class="tag" data-k="blueTag">AZR</span>
+        <span class="name" data-k="blueTeam">AZURE DRAGONS</span>
+      </div>
+      <div class="score blue" data-k="blueScore">0</div>
+      <div class="center">
+        <div class="title" data-k="matchTitle">LIVE MATCH</div>
+        <div class="sub" data-k="matchSub">BO3 · FINALS</div>
+      </div>
+      <div class="score red" data-k="redScore">0</div>
+      <div class="team red">
+        <span class="tag" data-k="redTag">CRM</span>
+        <span class="name" data-k="redTeam">CRIMSON TITANS</span>
+      </div>
+    </div>
+
+    <div class="lower blue">
+      <div class="lower-label">BLUE PLAYER</div>
+      <div class="lower-val" data-k="bluePlayer">KAIRO</div>
+    </div>
+    <div class="lower red">
+      <div class="lower-label">RED PLAYER</div>
+      <div class="lower-val" data-k="redPlayer">VEXEN</div>
+    </div>
+  </div>
+
+<script>
+(function () {
+  const state = {
+    matchTitle: 'LIVE MATCH',
+    stageLabel: 'FINALS',
+    bestOf: 'BO3',
+    blueTeam: 'AZURE DRAGONS',
+    blueTag: 'AZR',
+    bluePlayer: 'KAIRO',
+    blueScore: 0,
+    redTeam: 'CRIMSON TITANS',
+    redTag: 'CRM',
+    redPlayer: 'VEXEN',
+    redScore: 0,
+    visible: true,
+  };
+
+  function render() {
+    const stage = document.getElementById('stage');
+    stage.setAttribute('data-state', state.visible === false ? 'out' : 'in');
+
+    const map = {
+      blueTag: state.blueTag,
+      blueTeam: state.blueTeam,
+      blueScore: state.blueScore,
+      redTag: state.redTag,
+      redTeam: state.redTeam,
+      redScore: state.redScore,
+      matchTitle: state.matchTitle,
+      matchSub: [state.stageLabel, state.bestOf].filter(Boolean).join(' · '),
+      bluePlayer: state.bluePlayer,
+      redPlayer: state.redPlayer,
+    };
+    for (const [k, v] of Object.entries(map)) {
+      const el = document.querySelector('[data-k="' + k + '"]');
+      if (el) el.textContent = String(v ?? '');
+    }
+  }
+
+  // 支持通过 URL 查询参数传初始值（例如 ?matchTitle=CFPL&blueScore=2）
+  const qs = new URLSearchParams(window.location.search);
+  for (const k of Object.keys(state)) {
+    if (!qs.has(k)) continue;
+    const raw = qs.get(k);
+    if (k === 'blueScore' || k === 'redScore') state[k] = Number(raw) || 0;
+    else if (k === 'visible') state[k] = raw !== 'false' && raw !== '0';
+    else state[k] = raw;
+  }
+  render();
+
+  // xmedia-composer 热更新契约：控制台「热改数据 / 进出场动效」会调用 window.update(payload)
+  window.update = function (payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (payload.__ografAction === 'play') {
+      state.visible = true;
+      render();
+      return;
+    }
+    if (payload.__ografAction === 'stop') {
+      state.visible = false;
+      render();
+      return;
+    }
+    if (payload.__ografAction === 'custom' && payload.id === 'swapSides') {
+      Object.assign(state, {
+        blueTeam: state.redTeam, blueTag: state.redTag, bluePlayer: state.redPlayer, blueScore: state.redScore,
+        redTeam: state.blueTeam, redTag: state.blueTag, redPlayer: state.bluePlayer, redScore: state.blueScore,
+      });
+      render();
+      return;
+    }
+    Object.assign(state, payload);
+    render();
+  };
+})();
+</script>
+</body>
+</html>

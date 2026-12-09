@@ -555,9 +555,16 @@ int main(int argc, char** argv) {
         overlay_visible = cmd.payload != "0" && cmd.payload != "false";
         scene->SetLayerVisible(overlay_layer, overlay_visible);
       } else if (cmd.kind == "OVERLAY_URL") {
-        if (start_cef(cmd.payload)) {
-          overlay_visible = !cmd.payload.empty();
-          scene->SetLayerVisible(overlay_layer, overlay_visible);
+        if (cmd.payload.empty()) {
+          overlay_visible = false;
+          scene->SetLayerVisible(overlay_layer, false);
+        } else if (cef_layer) {
+          cef_layer->LoadUrl(cmd.payload);
+          overlay_visible = true;
+          scene->SetLayerVisible(overlay_layer, true);
+        } else if (start_cef(cmd.payload)) {
+          overlay_visible = true;
+          scene->SetLayerVisible(overlay_layer, true);
         }
       }
     }
