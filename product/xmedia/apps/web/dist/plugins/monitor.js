@@ -90,10 +90,10 @@ const plugin = {
       const jobId = btn.dataset.id;
       const act = btn.dataset.act;
       if (act === "push") {
-        const target2 = btn.dataset.out || "";
-        if (target2) {
+        const outPath = btn.dataset.out || "";
+        if (outPath) {
           ctx.activate("live");
-          setTimeout(() => ctx.emit("xmedia:use-input", { input: target2 }), 50);
+          setTimeout(() => ctx.emit("xmedia:use-input", { input: outPath }), 50);
         }
         return;
       }

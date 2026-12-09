@@ -14,7 +14,7 @@
 //   4. a policy marked `required` FAILS CLOSED when a denial is unavailable, so a
 //      plugin can never run with less confinement than it declared.
 
-import { existsSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { networkInterfaces } from 'node:os'
 import { join, sep } from 'node:path'

@@ -118,10 +118,10 @@ const plugin: UiPanelDef = {
       const jobId = btn.dataset.id
       const act = btn.dataset.act
       if (act === 'push') {
-        const target = btn.dataset.out || ''
-        if (target) {
+        const outPath = btn.dataset.out || ''
+        if (outPath) {
           ctx.activate('live')
-          setTimeout(() => ctx.emit('xmedia:use-input', { input: target }), 50)
+          setTimeout(() => ctx.emit('xmedia:use-input', { input: outPath }), 50)
         }
         return
       }
