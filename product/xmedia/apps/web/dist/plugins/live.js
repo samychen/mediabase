@@ -1243,6 +1243,11 @@ const plugin = {
                 <button type="button" class="xm-st-seg-btn" data-studio-mode="urls">🔗 推流地址</button>
                 <button type="button" class="xm-st-seg-btn" data-studio-mode="tips">💡 排查</button>
               </div>
+              <div class="row" style="margin-left:auto;gap:6px">
+                <button type="button" class="btn" data-studio-jump="player" title="打开单路录像深度回放">🎬 录像回放</button>
+                <button type="button" class="btn" data-studio-jump="sync" title="打开多机位同步回放">⊞ 同步回放</button>
+                <button type="button" class="btn" data-studio-jump="stream" title="查看各路径录制文件与回放窗口">📹 录制管理</button>
+              </div>
             </div>
 
             <div class="xm-st-sources">
@@ -2769,6 +2774,12 @@ HLS   ${viewers.hls ?? ""}`;
         $("studio-pane-urls").style.display = mode === "urls" ? "" : "none";
         $("studio-pane-tips").style.display = mode === "tips" ? "" : "none";
         if (mode === "monitor") requestAnimationFrame(resizeAllCharts);
+      });
+    });
+    el.querySelectorAll("button[data-studio-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const viewId = btn.dataset.studioJump;
+        if (viewId) ctx.activate(viewId);
       });
     });
     el.querySelectorAll("button[data-right-tab]").forEach((btn) => {
