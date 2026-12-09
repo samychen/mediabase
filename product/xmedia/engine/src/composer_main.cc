@@ -46,18 +46,25 @@
 #include <vector>
 
 #include "base/logging.h"
+#include "media/base/audio_buffer.h"
 #include "media/base/video_frame.h"
 #include "media/cef/cef_app.h"
 #include "media/cef/cef_layer_source.h"
 #include "media/cef/cef_runtime.h"
+#include "media/ffmpeg/audio_convert.h"
 #include "media/ffmpeg/av_includes.h"
 #include "media/ffmpeg/compat.h"
 #include "media/ffmpeg/video_convert.h"
 #include "media/gl/gl_present.h"
 #include "media/gl/gl_scene.h"
 #include "media/media_export.h"
+#include "media/transcode/ffmpeg_audio_encoder.h"
 #include "media/transcode/ffmpeg_encode_muxer.h"
 #include "media/transcode/ffmpeg_video_encoder.h"
+
+extern "C" {
+#include <libavutil/audio_fifo.h>
+}
 #include "platform/glfw/glfw_gl_context.h"
 #include "include/cef_app.h"
 #include "include/wrapper/cef_library_loader.h"
@@ -107,6 +114,9 @@ struct Args {
   int gop = 25;
   std::string vcodec = "libx264";
   std::string preset = "veryfast";
+  bool audio = true;
+  std::string acodec = "aac";
+  int abitrate_kbps = 128;
   std::string data_json;
   bool visible = true;
   bool loop_file = true;
@@ -126,6 +136,9 @@ Args ParseArgs(int argc, char** argv) {
     else if (std::strcmp(argv[i], "--gop") == 0) a.gop = std::max(1, std::atoi(v.c_str())), ++i;
     else if ((std::strcmp(argv[i], "--vcodec") == 0 || std::strcmp(argv[i], "--codec") == 0) && !v.empty()) a.vcodec = v, ++i;
     else if (std::strcmp(argv[i], "--preset") == 0 && !v.empty()) a.preset = v, ++i;
+    else if (std::strcmp(argv[i], "--audio") == 0) a.audio = v != "0", ++i;
+    else if (std::strcmp(argv[i], "--acodec") == 0 && !v.empty()) a.acodec = v, ++i;
+    else if (std::strcmp(argv[i], "--abitrate") == 0) a.abitrate_kbps = std::max(32, std::atoi(v.c_str())), ++i;
     else if (std::strcmp(argv[i], "--data") == 0 && !v.empty()) a.data_json = v, ++i;
     else if (std::strcmp(argv[i], "--visible") == 0) a.visible = v != "0", ++i;
     else if (std::strcmp(argv[i], "--loop") == 0) a.loop_file = v != "0", ++i;
@@ -173,13 +186,14 @@ struct ControlQueue {
   }
 };
 
-// Simple FFmpeg video decoder for the z=0 base video layer.
+// Simple FFmpeg media decoder (video + optional audio) for the z=0 base layer.
 class BaseVideoReader {
  public:
   BaseVideoReader() = default;
   ~BaseVideoReader() { Close(); }
 
-  bool Open(const std::string& input, int target_w, int target_h, bool loop_file) {
+  bool Open(const std::string& input, int target_w, int target_h, bool loop_file,
+            bool enable_audio) {
     input_ = input;
     target_w_ = target_w;
     target_h_ = target_h;
@@ -214,12 +228,37 @@ class BaseVideoReader {
       Close();
       return false;
     }
+    if (enable_audio) {
+      audio_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+      if (audio_stream_ >= 0) {
+        AVStream* ast = fmt_->streams[audio_stream_];
+        const AVCodec* adec = avcodec_find_decoder(ast->codecpar->codec_id);
+        if (adec) {
+          aud_dec_ = avcodec_alloc_context3(adec);
+          if (aud_dec_ && avcodec_parameters_to_context(aud_dec_, ast->codecpar) >= 0 &&
+              avcodec_open2(aud_dec_, adec, nullptr) >= 0) {
+            aud_raw_ = av_frame_alloc();
+            aud_fifo_ = av_audio_fifo_alloc(AV_SAMPLE_FMT_FLTP, 2, 48000);
+          }
+        }
+        if (!aud_dec_ || !aud_raw_ || !aud_fifo_) {
+          std::fprintf(stderr, "xmedia-composer: audio decoder init failed, continuing video-only\n");
+          if (aud_fifo_) { av_audio_fifo_free(aud_fifo_); aud_fifo_ = nullptr; }
+          if (aud_raw_) av_frame_free(&aud_raw_);
+          if (aud_dec_) avcodec_free_context(&aud_dec_);
+          audio_stream_ = -1;
+        }
+      }
+    }
     pkt_ = av_packet_alloc();
     raw_ = av_frame_alloc();
     return pkt_ != nullptr && raw_ != nullptr;
   }
 
+  bool has_audio() const { return aud_dec_ != nullptr && aud_fifo_ != nullptr; }
+
   // Decodes the next video frame into an I420 VideoFrame scaled to target_w_ x target_h_.
+  // Also demuxes/decodes/resamples any interleaved audio packets into aud_fifo_.
   // Returns nullptr on EOF (unless loop_file_ is enabled) or transient read failure.
   xmedia::base::scoped_refptr<VideoFrame> NextFrame(int64_t pts_ms, int64_t dur_ms) {
     if (!fmt_ || !dec_ || !pkt_ || !raw_) return nullptr;
@@ -236,8 +275,9 @@ class BaseVideoReader {
       const int read_ret = av_read_frame(fmt_, pkt_);
       if (read_ret < 0) {
         if (loop_file_) {
-          av_seek_frame(fmt_, video_stream_, 0, AVSEEK_FLAG_BACKWARD);
+          av_seek_frame(fmt_, -1, 0, AVSEEK_FLAG_BACKWARD);
           avcodec_flush_buffers(dec_);
+          if (aud_dec_) avcodec_flush_buffers(aud_dec_);
           continue;
         }
         return nullptr;
@@ -252,6 +292,12 @@ class BaseVideoReader {
           av_packet_unref(pkt_);
           return nullptr;
         }
+      } else if (has_audio() && pkt_->stream_index == audio_stream_) {
+        if (avcodec_send_packet(aud_dec_, pkt_) >= 0) {
+          while (avcodec_receive_frame(aud_dec_, aud_raw_) == 0) {
+            PushAudioFrame(*aud_raw_);
+          }
+        }
       }
       av_packet_unref(pkt_);
     }
@@ -259,16 +305,66 @@ class BaseVideoReader {
     return nullptr;
   }
 
+  std::vector<xmedia::base::scoped_refptr<AudioBuffer>> PopAudioBuffers(int frame_size,
+                                                                       bool flush_all) {
+    std::vector<xmedia::base::scoped_refptr<AudioBuffer>> out;
+    if (!has_audio() || frame_size <= 0) return out;
+    if (flush_all) {
+      avcodec_send_packet(aud_dec_, nullptr);
+      while (avcodec_receive_frame(aud_dec_, aud_raw_) == 0) {
+        PushAudioFrame(*aud_raw_);
+      }
+      if (aud_conv_.Configured()) {
+        for (auto& f : aud_conv_.Flush()) {
+          av_audio_fifo_write(aud_fifo_, reinterpret_cast<void**>(f->data), f->nb_samples);
+        }
+      }
+    }
+    while (av_audio_fifo_size(aud_fifo_) >= frame_size ||
+           (flush_all && av_audio_fifo_size(aud_fifo_) > 0)) {
+      const int n = std::min(frame_size, av_audio_fifo_size(aud_fifo_));
+      std::vector<uint8_t> data(static_cast<size_t>(n) * 2 * sizeof(float));
+      void* ptrs[2] = {data.data(), data.data() + static_cast<size_t>(n) * sizeof(float)};
+      if (av_audio_fifo_read(aud_fifo_, ptrs, n) < n) break;
+      const int64_t pts_us = audio_pts_samples_ * 1000000LL / 48000;
+      const int64_t dur_us = static_cast<int64_t>(n) * 1000000LL / 48000;
+      out.push_back(AudioBuffer::Create(
+          SampleFormat::kF32P, ChannelLayout::kStereo, 2, 48000, n,
+          xmedia::base::Microseconds(pts_us),
+          xmedia::base::Microseconds(dur_us), 0, std::move(data)));
+      audio_pts_samples_ += n;
+    }
+    return out;
+  }
+
   void Close() {
     converter_.Reset();
+    aud_conv_.Reset();
+    if (aud_fifo_) { av_audio_fifo_free(aud_fifo_); aud_fifo_ = nullptr; }
+    if (aud_raw_) av_frame_free(&aud_raw_);
+    if (aud_dec_) avcodec_free_context(&aud_dec_);
     if (raw_) av_frame_free(&raw_);
     if (pkt_) av_packet_free(&pkt_);
     if (dec_) avcodec_free_context(&dec_);
     if (fmt_) avformat_close_input(&fmt_);
     video_stream_ = -1;
+    audio_stream_ = -1;
   }
 
  private:
+  void PushAudioFrame(const AVFrame& raw) {
+    const int in_ch = raw.ch_layout.nb_channels > 0 ? raw.ch_layout.nb_channels : 2;
+    if (raw.sample_rate <= 0 || raw.format < 0) return;
+    if (!aud_conv_.Configure(raw.sample_rate, in_ch,
+                             static_cast<AVSampleFormat>(raw.format),
+                             48000, 2, AV_SAMPLE_FMT_FLTP)) {
+      return;
+    }
+    for (auto& f : aud_conv_.Push(raw)) {
+      av_audio_fifo_write(aud_fifo_, reinterpret_cast<void**>(f->data), f->nb_samples);
+    }
+  }
+
   xmedia::base::scoped_refptr<VideoFrame> ConvertToVideoFrame(int64_t pts_ms, int64_t dur_ms) {
     if (raw_->width <= 0 || raw_->height <= 0 || raw_->format < 0) return nullptr;
     if (!converter_.Configure(raw_->width, raw_->height,
@@ -305,10 +401,16 @@ class BaseVideoReader {
   bool loop_file_ = false;
   AVFormatContext* fmt_ = nullptr;
   AVCodecContext* dec_ = nullptr;
+  AVCodecContext* aud_dec_ = nullptr;
   AVPacket* pkt_ = nullptr;
   AVFrame* raw_ = nullptr;
+  AVFrame* aud_raw_ = nullptr;
+  AVAudioFifo* aud_fifo_ = nullptr;
   int video_stream_ = -1;
+  int audio_stream_ = -1;
+  int64_t audio_pts_samples_ = 0;
   ff::VideoConverter converter_;
+  ff::AudioConverter aud_conv_;
 };
 
 }  // namespace
@@ -396,9 +498,9 @@ int main(int argc, char** argv) {
   drawable_w = (drawable_w / 2) * 2;
   drawable_h = (drawable_h / 2) * 2;
 
-  // Open z=0 base video reader.
+  // Open z=0 base video/audio reader.
   BaseVideoReader base_reader;
-  if (!base_reader.Open(args.input, drawable_w, drawable_h, args.loop_file)) {
+  if (!base_reader.Open(args.input, drawable_w, drawable_h, args.loop_file, args.audio)) {
     std::fprintf(stderr, "xmedia-composer: cannot open input %s\n", args.input.c_str());
     glfwDestroyWindow(window);
     glfwTerminate();
@@ -503,12 +605,37 @@ int main(int argc, char** argv) {
         encoder.codec_parameters()->extradata,
         encoder.codec_parameters()->extradata + encoder.codec_parameters()->extradata_size);
   }
-  if (muxer.AddVideoStream(vsp) < 0) {
+  const int video_stream_idx = muxer.AddVideoStream(vsp);
+  if (video_stream_idx < 0) {
     std::fprintf(stderr, "xmedia-composer: AddVideoStream failed\n");
     if (cef_layer) cef_layer->Stop();
     glfwDestroyWindow(window);
     glfwTerminate();
     return kExitFailure;
+  }
+
+  FFmpegAudioEncoder audio_encoder;
+  int audio_stream_idx = -1;
+  if (base_reader.has_audio()) {
+    FFmpegAudioEncoder::Params ap;
+    ap.codec_name = args.acodec;
+    ap.sample_rate = 48000;
+    ap.channels = 2;
+    ap.bit_rate = args.abitrate_kbps * 1000;
+    if (audio_encoder.Initialize(ap)) {
+      FFmpegEncodeMuxer::AudioStreamParams asp;
+      asp.sample_rate = 48000;
+      asp.channels = 2;
+      asp.codec_name = args.acodec;
+      asp.extradata = audio_encoder.extradata();
+      audio_stream_idx = muxer.AddAudioStream(asp);
+      if (audio_stream_idx < 0) {
+        std::fprintf(stderr, "xmedia-composer: AddAudioStream failed, continuing video-only\n");
+      }
+    } else {
+      std::fprintf(stderr, "xmedia-composer: audio encoder %s init failed, continuing video-only\n",
+                   args.acodec.c_str());
+    }
   }
 
   // Non-blocking stdin hot-control reader thread.
@@ -641,10 +768,29 @@ int main(int argc, char** argv) {
       break;
     }
     for (const auto& pkt : packets) {
-      if (!muxer.WritePacket(0, pkt)) {
+      if (!muxer.WritePacket(video_stream_idx, pkt)) {
         std::fprintf(stderr, "xmedia-composer: muxer WritePacket failed\n");
         mux_ok = false;
         break;
+      }
+    }
+    if (mux_ok && audio_stream_idx >= 0) {
+      const int afs = audio_encoder.frame_size() > 0 ? audio_encoder.frame_size() : 1024;
+      for (auto& abuf : base_reader.PopAudioBuffers(afs, false)) {
+        std::vector<EncodedPacket> apkts;
+        if (!audio_encoder.Encode(std::move(abuf), &apkts)) {
+          std::fprintf(stderr, "xmedia-composer: audio encode failed\n");
+          mux_ok = false;
+          break;
+        }
+        for (const auto& pkt : apkts) {
+          if (!muxer.WritePacket(audio_stream_idx, pkt)) {
+            std::fprintf(stderr, "xmedia-composer: muxer WritePacket(audio) failed\n");
+            mux_ok = false;
+            break;
+          }
+        }
+        if (!mux_ok) break;
       }
     }
 
@@ -665,7 +811,19 @@ int main(int argc, char** argv) {
 
   std::vector<EncodedPacket> flushed;
   encoder.Flush(&flushed);
-  for (const auto& pkt : flushed) muxer.WritePacket(0, pkt);
+  for (const auto& pkt : flushed) muxer.WritePacket(video_stream_idx, pkt);
+  if (audio_stream_idx >= 0) {
+    const int afs = audio_encoder.frame_size() > 0 ? audio_encoder.frame_size() : 1024;
+    for (auto& abuf : base_reader.PopAudioBuffers(afs, true)) {
+      std::vector<EncodedPacket> apkts;
+      if (audio_encoder.Encode(std::move(abuf), &apkts)) {
+        for (const auto& pkt : apkts) muxer.WritePacket(audio_stream_idx, pkt);
+      }
+    }
+    std::vector<EncodedPacket> aflushed;
+    audio_encoder.Flush(&aflushed);
+    for (const auto& pkt : aflushed) muxer.WritePacket(audio_stream_idx, pkt);
+  }
   muxer.Finish();
   if (cef_layer) cef_layer->Stop();
   base_reader.Close();
