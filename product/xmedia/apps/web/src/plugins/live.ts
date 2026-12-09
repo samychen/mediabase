@@ -1,6 +1,7 @@
 import { startWhep, nativeHlsSupported } from '../whep.js'
 import { isHlsSupported, startHls, type HlsHandle } from './lib/hls.js'
 import { diagnoseLiveError } from './lib/live-diagnose.js'
+import { ensureLiveStudioStyles, fmtClock, type StudioEvent, type StudioEventKind } from './lib/live-studio.js'
 import { MiniChart } from './lib/mini-chart.js'
 import {
   DEFAULT_OVERLAY_CONFIG,
@@ -340,6 +341,7 @@ const plugin: UiPanelDef = {
   icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>',
 
   mount(el, ctx) {
+    ensureLiveStudioStyles()
     const { call, show } = ctx
     let cfg = loadConfig()
 
@@ -364,7 +366,95 @@ const plugin: UiPanelDef = {
     let lastJbDelay = 0
     let lastJbCount = 0
 
+    let studioEvents: StudioEvent[] = []
+    let rightTab: 'overlay' | 'pool' | 'events' = 'overlay'
+    let tlWindowMin: 10 | 30 = 10
+    let lastPoolRows: PublishStatus[] = []
+
     const $ = <T extends HTMLElement = HTMLElement>(id: string): T => el.querySelector('#' + id)!
+
+    const escHtml = (v: string): string => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+    const updateRightCount = (): void => {
+      const cnt = el.querySelector('#studio-right-count')
+      if (!cnt) return
+      if (rightTab === 'pool') cnt.textContent = String(lastPoolRows.length)
+      else if (rightTab === 'events') cnt.textContent = String(studioEvents.length)
+      else cnt.textContent = cfg.overlay.enabled ? (cfg.overlay.visible ? 'ON' : 'HIDE') : 'OFF'
+    }
+
+    const renderTimeline = (): void => {
+      const axis = el.querySelector('#studio-tl-axis')
+      if (!axis) return
+      const cutoff = Date.now() - tlWindowMin * 60_000
+      const visible = studioEvents.filter((ev) => ev.ts >= cutoff).slice(0, 30)
+      if (visible.length === 0) {
+        axis.innerHTML = '<div class="hint" style="font-size:11.5px;padding:6px 4px">暂无时间线事件 —— 开播、加分、热更新或点击下方快捷标签即可打点</div>'
+        return
+      }
+      axis.innerHTML = visible.map((ev) => `
+        <div class="xm-tl-node ${ev.kind}" data-tl-id="${ev.id}">
+          <div class="xm-tl-node-head">
+            <span>${escHtml(ev.title)}</span>
+            <span class="xm-tl-node-time">${fmtClock(ev.ts)}</span>
+          </div>
+          ${ev.detail ? `<div class="xm-tl-node-sub">${escHtml(ev.detail)}</div>` : ''}
+        </div>
+      `).join('')
+    }
+
+    const renderEventsList = (): void => {
+      const list = el.querySelector('#studio-events-list')
+      if (!list) return
+      if (studioEvents.length === 0) {
+        list.innerHTML = '<div class="hint" style="padding:12px">暂无导播事件记录</div>'
+        return
+      }
+      list.innerHTML = studioEvents.slice(0, 60).map((ev) => `
+        <div class="xm-clip-card">
+          <div class="xm-clip-main">
+            <div class="xm-clip-badges">
+              <span class="xm-clip-tag kind-${ev.kind}">${escHtml(ev.tag)}</span>
+              <span class="xm-clip-meta">${fmtClock(ev.ts)}</span>
+            </div>
+            <div class="xm-clip-title">${escHtml(ev.title)}</div>
+            ${ev.detail ? `<div class="xm-clip-meta">${escHtml(ev.detail)}</div>` : ''}
+          </div>
+        </div>
+      `).join('')
+    }
+
+    const pushStudioEvent = (kind: StudioEventKind, tag: string, title: string, detail = ''): void => {
+      studioEvents.unshift({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ts: Date.now(),
+        kind,
+        tag,
+        title,
+        detail,
+      })
+      if (studioEvents.length > 100) studioEvents = studioEvents.slice(0, 100)
+      renderTimeline()
+      renderEventsList()
+      updateRightCount()
+    }
+
+    const renderStreamPills = (): void => {
+      const host = el.querySelector('#studio-stream-pills')
+      if (!host) return
+      if (lastPoolRows.length === 0) {
+        host.innerHTML = '<span class="xm-st-src-pill active"><span class="xm-st-dot"></span>主画面（未开播）</span>'
+        return
+      }
+      host.innerHTML = lastPoolRows.map((r) => {
+        let p = '—'
+        try { p = new URL(r.output ?? '').pathname.replace(/^\//, '') || '—' } catch { /* ignore */ }
+        const jid = String(r.jobId ?? '')
+        const active = currentJobId ? jid === currentJobId : false
+        const dotCls = r.running ? 'live' : r.done && !r.ok ? 'fail' : ''
+        return `<button type="button" class="xm-st-src-pill ${active ? 'active' : ''}" data-stream-path="${escHtml(p)}" data-stream-job="${escHtml(jid)}"><span class="xm-st-dot ${dotCls}"></span>${escHtml(p)}</button>`
+      }).join('')
+    }
 
     const renderPresetDetail = (c: LiveConfig): string => {
       const preset = BUILTIN_PRESETS.find((p) => p.id === c.selectedPreset) ?? BUILTIN_PRESETS[2]!
@@ -560,18 +650,12 @@ const plugin: UiPanelDef = {
     }
 
     const renderHTML = (c: LiveConfig): string => `
-      <header class="view-head">
-        <h1>实时转码推流</h1>
-        <p>选源 → 选预设 → 一键开播（自动拉起 MediaMTX）。编码器、水印、鉴权等参数已收纳至下方高级设置。</p>
-      </header>
-
-      <div class="panel" style="margin-bottom:12px">
-        <div class="row" style="gap:12px;align-items:flex-end;flex-wrap:wrap">
-          <div style="flex:1 1 320px;min-width:260px">
-            <label class="label">输入源</label>
-            <div class="row" style="gap:6px;flex-wrap:nowrap">
-              <input id="input" class="grow" style="min-width:0" size="46" list="live-presets" placeholder="本地文件、https://… 或 FFmpeg 设备 URI (avfoundation/x11grab/gdigrab)" value="${c.input}">
-              <button id="pick-file" class="btn" title="选择本地文件" style="white-space:nowrap">📁 选择文件</button>
+      <div class="xm-studio">
+        <div class="xm-st-topbar">
+          <div class="xm-st-toprow">
+            <div class="xm-st-input-group">
+              <input id="input" list="live-presets" placeholder="本地文件、https://… 或 FFmpeg 设备 URI (avfoundation/x11grab/gdigrab)" value="${c.input}">
+              <button id="pick-file" class="btn" title="选择本地文件" style="white-space:nowrap">📁 选文件</button>
               <datalist id="live-presets">
                 <option value="/path/to/video.mp4">
                 <option value="https://example.com/live.m3u8">
@@ -580,123 +664,202 @@ const plugin: UiPanelDef = {
                 <option value="x11grab::0:0">
               </datalist>
             </div>
+            <div class="xm-st-actions">
+              <label class="label" style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer">
+                <input id="loop" type="checkbox" ${c.loop ? 'checked' : ''}>循环推流
+              </label>
+              <button id="go" class="btn primary" style="padding:7px 18px;font-size:13.5px">▶ 开播</button>
+              <button id="stop" class="btn danger" style="display:none;padding:7px 16px">■ 停播</button>
+              <button id="hls" class="btn">HLS 回退</button>
+              <button id="studio-settings-btn" type="button" class="btn">⚙ 高级设置</button>
+            </div>
           </div>
-          <div style="flex:0 0 auto;display:flex;align-items:center;gap:6px">
-            <label class="label" style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">
-              <input id="loop" type="checkbox" ${c.loop ? 'checked' : ''}>循环推流
-            </label>
-            <button id="go" class="btn primary" style="padding:7px 20px;font-size:14px">▶ 开播</button>
-            <button id="stop" class="btn" style="display:none;padding:7px 20px">■ 停播</button>
-            <button id="hls" class="btn">HLS 回退</button>
-          </div>
-        </div>
 
-        <div class="row" style="margin-top:10px;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="label">快捷预设</span>
-          <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '720p' && !c.loop ? 'active' : ''}" data-quick-preset="smooth">🚀 直播流畅 (720p)</button>
-          <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '1080p' && c.record.enabled ? 'active' : ''}" data-quick-preset="hd-rec">🎬 高清录制 (1080p)</button>
-          <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '480p' && c.loop ? 'active' : ''}" data-quick-preset="loop-test">🔁 循环压测 (480p)</button>
-          <span style="margin-left:auto;display:inline-flex;align-items:center;gap:6px">
-            <span id="mtx-badge" class="badge pause" title="MediaMTX 流服务状态">流服务检测中…</span>
-            <button id="mtx-start" class="btn" style="display:none;padding:3px 10px;font-size:12px">启动流服务</button>
-            <button id="mtx-check" class="btn" style="padding:3px 10px;font-size:12px">检测</button>
-          </span>
-        </div>
-        <div id="mtx-detail" class="label" style="margin-top:4px;font-size:11.5px"></div>
-
-        <div class="row" style="margin-top:10px;align-items:center;gap:10px;flex-wrap:wrap">
-          <span id="live-badge" class="badge cancel">未开播</span>
-          <div class="bar" style="width:180px;flex:1 1 180px"><i id="live-progress"></i></div>
-          <span id="live-metric" class="label"></span>
-          <span id="live-codec" class="badge pause" style="display:none"></span>
-        </div>
-        <div class="row" style="margin-top:8px;align-items:center;justify-content:space-between;gap:8px">
-          <div id="player-state" class="hint" style="margin:0;flex:1 1 240px">点「开播」后将自动等待首帧并接通画面</div>
-          <button id="live-ai-diag" class="cp-diag-btn" type="button" style="display:none" title="让 AI Copilot 自动检查流服务与推流日志">✨ 问 AI 诊断</button>
-        </div>
-        <div id="live-fix-bar" class="xm-fix-bar"></div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <h2>实时画面</h2>
-          <div class="row" style="gap:6px">
-            <button id="live-vision-diag" class="cp-diag-btn" type="button" title="让 AI Copilot 截屏查看当前画面并排查黑屏/卡顿/异常">🔍 AI 看图诊断画面</button>
+          <div class="xm-st-subrow">
+            <span class="label">快捷预设</span>
+            <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '720p' && !c.loop ? 'active' : ''}" data-quick-preset="smooth">🚀 直播流畅 (720p)</button>
+            <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '1080p' && c.record.enabled ? 'active' : ''}" data-quick-preset="hd-rec">🎬 高清录制 (1080p)</button>
+            <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '480p' && c.loop ? 'active' : ''}" data-quick-preset="loop-test">🔁 循环压测 (480p)</button>
+            <span class="xm-st-mtx">
+              <span id="mtx-badge" class="badge pause" title="MediaMTX 流服务状态">流服务检测中…</span>
+              <button id="mtx-start" class="btn" style="display:none;padding:3px 10px;font-size:12px">启动流服务</button>
+              <button id="mtx-check" class="btn" style="padding:3px 10px;font-size:12px">检测</button>
+              <span id="mtx-detail" class="label" style="font-size:11.5px"></span>
+            </span>
           </div>
         </div>
-        <video id="video" controls autoplay playsinline muted style="width:100%;aspect-ratio:16/9;background:#000;border-radius:10px"></video>
-        <details style="margin-top:10px">
-          <summary class="label" style="cursor:pointer">观看地址（展开可复制）</summary>
-          <div id="urls" style="margin-top:8px;font-family:var(--xm-mono);font-size:11.5px;color:var(--xm-muted);word-break:break-all">观看地址读取中…</div>
-          <button id="copy" class="btn" style="margin-top:8px">复制 WHEP 地址</button>
-        </details>
-      </div>
 
-      <details class="panel">
-        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">⚙ 高级设置：转码配置与流路径（预设 / ABR阶梯 / 自定义）</summary>
-        <div class="row" style="margin-top:12px;margin-bottom:10px;gap:8px;align-items:center">
-          <label class="label" for="path">自定义流路径</label>
-          <input id="path" style="min-width:220px" size="24" placeholder="留空自动生成（多路必填不同）" value="${c.path}">
+        <div class="xm-st-grid">
+          <div class="xm-st-col-left">
+            <div class="xm-st-stage">
+              <div class="xm-st-hud-top">
+                <div class="xm-st-hud-left">
+                  <span id="live-badge" class="badge cancel">未开播</span>
+                  <span id="live-codec" class="badge pause" style="display:none"></span>
+                  <span id="live-metric" class="xm-st-pill-dark"></span>
+                </div>
+                <div class="xm-st-hud-right">
+                  <button id="live-vision-diag" class="cp-diag-btn" type="button" title="让 AI Copilot 截屏查看当前画面并排查黑屏/卡顿/异常">🔍 AI 看图诊断</button>
+                  <button id="live-ai-diag" class="cp-diag-btn" type="button" style="display:none" title="让 AI Copilot 自动检查流服务与推流日志">✨ 问 AI 诊断</button>
+                </div>
+              </div>
+              <video id="video" controls autoplay playsinline muted></video>
+              <div class="xm-st-stage-foot">
+                <div class="bar"><i id="live-progress"></i></div>
+                <div class="xm-st-stage-meta">
+                  <div id="player-state" class="hint" style="margin:0;flex:1 1 240px">点「开播」后将自动等待首帧并接通画面</div>
+                </div>
+                <div id="live-fix-bar" class="xm-fix-bar"></div>
+              </div>
+            </div>
+
+            <div id="studio-pane-monitor" class="xm-st-subpane" style="display:none">
+              <div class="row" style="gap:12px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+                <label class="row" style="gap:6px;align-items:center"><input id="mon-enabled" type="checkbox" ${c.monitor.enabled ? 'checked' : ''}> 启用实时监控</label>
+                <label class="row" style="gap:6px;align-items:center"><span class="label">采样间隔</span><input id="mon-interval" type="number" min="500" max="10000" step="500" value="${c.monitor.interval}" style="width:100px"> 毫秒</label>
+              </div>
+              <div id="charts" style="display:${c.monitor.enabled ? 'grid' : 'none'};grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px"></div>
+            </div>
+
+            <div id="studio-pane-urls" class="xm-st-subpane" style="display:none">
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+                <strong style="font-size:13px">推流与播放地址</strong>
+                <button id="copy" class="btn">复制 WHEP 地址</button>
+              </div>
+              <div id="urls" style="font-family:var(--xm-mono);font-size:11.5px;color:var(--st-muted);word-break:break-all;white-space:pre-wrap">观看地址读取中…</div>
+            </div>
+
+            <div id="studio-pane-tips" class="xm-st-subpane" style="display:none">
+              <p class="hint" style="margin:0">
+                实时推流<strong>默认重新编码（libx264）</strong>，保证规律关键帧。
+                有限片源按实时配速推完会断开推流；<strong>默认不循环</strong>，勾选「循环推流」后才会自动重新发布并重连。
+                HLS 回退已接入 <code>hls.js</code>，Chrome / Firefox / Safari 均可播放。
+              </p>
+            </div>
+
+            <div class="xm-st-modebar">
+              <button type="button" id="studio-ov-quick-toggle" class="xm-st-icon-toggle ${c.overlay.enabled && c.overlay.visible ? 'active' : ''}" title="快捷切换透明包装图层显隐">🎭</button>
+              <div class="xm-st-segmented">
+                <button type="button" class="xm-st-seg-btn active" data-studio-mode="live">📺 直播画面</button>
+                <button type="button" class="xm-st-seg-btn" data-studio-mode="monitor">📊 监控大盘</button>
+                <button type="button" class="xm-st-seg-btn" data-studio-mode="urls">🔗 推流地址</button>
+                <button type="button" class="xm-st-seg-btn" data-studio-mode="tips">💡 排查</button>
+              </div>
+            </div>
+
+            <div class="xm-st-sources">
+              <div id="studio-stream-pills" class="xm-st-source-list">
+                <span class="xm-st-src-pill active"><span class="xm-st-dot"></span>主画面（未开播）</span>
+              </div>
+              <button type="button" id="studio-refresh-pool" class="btn" title="刷新多流池" style="padding:4px 10px">↻</button>
+            </div>
+          </div>
+
+          <div class="xm-st-card">
+            <div class="xm-st-card-head">
+              <span class="xm-st-card-title">Timeline</span>
+              <div class="row" style="gap:4px">
+                <button type="button" id="studio-tl-10m" class="btn primary" style="padding:3px 9px;font-size:11px">10m</button>
+                <button type="button" id="studio-tl-30m" class="btn" style="padding:3px 9px;font-size:11px">30m</button>
+                <button type="button" id="studio-tl-clear" class="btn" style="padding:3px 9px;font-size:11px" title="清空时间线">清空</button>
+              </div>
+            </div>
+            <div class="xm-tl-body">
+              <div class="xm-tl-canvas">
+                <div class="xm-tl-now-row">
+                  <span class="xm-tl-now-orb"></span>
+                  <span id="studio-tl-clock" class="xm-tl-time-pill">--:--:--</span>
+                  <span class="xm-tl-live-pill">LIVE</span>
+                </div>
+                <div id="studio-tl-axis" class="xm-tl-axis"></div>
+              </div>
+              <div class="xm-tl-tags">
+                <button type="button" class="xm-tl-tag-btn" data-tl-action="blue+1">🔵 蓝方 +1</button>
+                <button type="button" class="xm-tl-tag-btn" data-tl-action="red+1">🔴 红方 +1</button>
+                <button type="button" class="xm-tl-tag-btn" data-tl-action="toggle-vis">👁 显隐包装</button>
+                <button type="button" class="xm-tl-tag-btn" data-tl-action="push-data">⚡ 热更新</button>
+                <button type="button" class="xm-tl-tag-btn" data-tl-action="play-anim">▶ 进场</button>
+                <button type="button" class="xm-tl-tag-btn" data-tl-action="stop-anim">⏹ 退场</button>
+                <button type="button" class="xm-tl-tag-btn" data-tl-action="bookmark">⭐ 打点</button>
+                <button type="button" id="studio-rec-pill" class="xm-tl-tag-btn ${c.record.enabled ? 'active' : ''}" data-tl-action="toggle-rec">● Rec</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="xm-st-card xm-st-col-right">
+            <div class="xm-st-card-head">
+              <div class="xm-st-segmented">
+                <button type="button" class="xm-st-seg-btn active" data-right-tab="overlay">🎭 包装</button>
+                <button type="button" class="xm-st-seg-btn" data-right-tab="pool">📡 多流池</button>
+                <button type="button" class="xm-st-seg-btn" data-right-tab="events">🕒 事件</button>
+              </div>
+              <span id="studio-right-count" class="xm-st-count">0</span>
+            </div>
+            <div class="xm-st-right-body">
+              <div id="studio-tab-overlay">
+                <div id="overlay-panel"></div>
+              </div>
+              <div id="studio-tab-pool" style="display:none">
+                <table class="jobs" id="pool-table">
+                  <thead><tr><th>任务 ID</th><th>路径</th><th>模式</th><th>状态</th><th>进度</th><th>码率/分辨率</th><th>操作</th></tr></thead>
+                  <tbody id="pool-body"><tr><td colspan="7">读取中…</td></tr></tbody>
+                </table>
+              </div>
+              <div id="studio-tab-events" style="display:none">
+                <div id="studio-events-list"></div>
+              </div>
+            </div>
+          </div>
         </div>
-        <div id="transcode-panel"></div>
-      </details>
 
-      <details class="panel" id="overlay-wrap" ${c.overlay.enabled ? 'open' : ''}>
-        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🎭 赛事包装图层（透明叠加 · OGraf / SPX-GC）</summary>
-        <div id="overlay-panel" style="margin-top:12px"></div>
-      </details>
-
-      <details class="panel">
-        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🖼 水印/Logo 叠加</summary>
-        <div id="watermark-panel" style="margin-top:12px"></div>
-      </details>
-
-      <details class="panel">
-        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🔐 推流鉴权/防盗链</summary>
-        <div id="auth-panel" style="margin-top:12px;display:${c.auth.enabled ? '' : 'none'}"></div>
-      </details>
-
-      <details class="panel">
-        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">💾 录制配置</summary>
-        <div id="record-panel" style="margin-top:12px"></div>
-      </details>
-
-      <details class="panel">
-        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🔁 失败重试与告警</summary>
-        <div id="retry-panel" style="margin-top:12px"></div>
-      </details>
-
-      <details class="panel" id="charts-wrap">
-        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">📊 实时监控大盘</summary>
-        <div class="row" style="gap:12px;align-items:center;margin-top:12px;flex-wrap:wrap">
-          <label class="row" style="gap:6px;align-items:center"><input id="mon-enabled" type="checkbox" ${c.monitor.enabled ? 'checked' : ''}> 启用实时监控</label>
-          <label class="row" style="gap:6px;align-items:center"><span class="label">采样间隔</span><input id="mon-interval" type="number" min="500" max="10000" step="500" value="${c.monitor.interval}" style="width:100px"> 毫秒</label>
+        <div id="studio-settings-drawer" class="xm-st-drawer-backdrop">
+          <div class="xm-st-drawer">
+            <div class="xm-st-drawer-head">
+              <strong style="font-size:15px">⚙ 高级设置 · 转码 / 水印 / 鉴权 / 录制 / 重试</strong>
+              <button type="button" id="studio-settings-close" class="btn">✕</button>
+            </div>
+            <div class="xm-st-drawer-body">
+              <div class="panel">
+                <div class="row" style="gap:8px;align-items:center;margin-bottom:10px">
+                  <label class="label" for="path">自定义流路径</label>
+                  <input id="path" style="min-width:220px;flex:1" size="24" placeholder="留空自动生成（多路必填不同）" value="${c.path}">
+                </div>
+                <div id="transcode-panel"></div>
+              </div>
+              <details class="panel" open>
+                <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🖼 水印/Logo 叠加</summary>
+                <div id="watermark-panel" style="margin-top:12px"></div>
+              </details>
+              <details class="panel">
+                <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🔐 推流鉴权/防盗链</summary>
+                <div id="auth-panel" style="margin-top:12px"></div>
+              </details>
+              <details class="panel">
+                <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">💾 录制配置</summary>
+                <div id="record-panel" style="margin-top:12px"></div>
+              </details>
+              <details class="panel">
+                <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🔁 失败重试与告警</summary>
+                <div id="retry-panel" style="margin-top:12px"></div>
+              </details>
+            </div>
+          </div>
         </div>
-        <div id="charts" style="margin-top:12px;display:${c.monitor.enabled ? 'grid' : 'none'};grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px"></div>
-      </details>
-
-      <div class="panel">
-        <h2>多流任务池</h2>
-        <table class="jobs" id="pool-table">
-          <thead><tr><th>任务 ID</th><th>路径</th><th>模式</th><th>状态</th><th>进度</th><th>码率/分辨率</th><th>操作</th></tr></thead>
-          <tbody id="pool-body"><tr><td colspan="7">读取中…</td></tr></tbody>
-        </table>
       </div>
-
-      <details class="panel">
-        <summary class="label" style="cursor:pointer">原理与排查</summary>
-        <p class="hint">
-          实时推流<strong>默认重新编码（libx264）</strong>，保证规律关键帧。
-          有限片源按实时配速推完会断开推流；<strong>默认不循环</strong>，勾选「循环推流」后才会自动重新发布并重连。
-          HLS 回退已接入 <code>hls.js</code>，Chrome / Firefox / Safari 均可播放。
-        </p>
-      </details>
     `
 
     const pushOverlayCommand = async (command: 'data' | 'action' | 'visible' | 'url', payload: Record<string, unknown>): Promise<void> => {
       try {
         const jobArg = currentJobKind === 'compose' && currentJobId ? { jobId: currentJobId } : {}
         await call('xmedia.compose.overlay', { ...jobArg, command, payload })
+        const label = command === 'data'
+          ? '更新赛事包装数据'
+          : command === 'visible'
+            ? (payload.visible ? '显示包装图层' : '隐藏包装图层')
+            : command === 'url'
+              ? '热切包装 URL'
+              : `执行动作 ${String(payload.action ?? '')}`
+        pushStudioEvent('overlay', 'OVERLAY', label, `${cfg.overlay.blueTeam} ${cfg.overlay.blueScore}:${cfg.overlay.redScore} ${cfg.overlay.redTeam}`)
       } catch (e) {
         note(`包装热更新失败: ${e instanceof Error ? e.message : String(e)}`, true)
       }
@@ -928,6 +1091,7 @@ const plugin: UiPanelDef = {
       const diagBtn = el.querySelector<HTMLElement>('#live-ai-diag')
       if (diagBtn) diagBtn.style.display = isError ? '' : 'none'
       renderFixBar(text, isError)
+      if (isError && text) pushStudioEvent('error', 'ERROR', text, viewers?.path || '')
     }
     const askVisionDiagnose = (): void => {
       const curPath = el.querySelector<HTMLInputElement>('#path')?.value?.trim() || viewers?.path || '未指定'
@@ -980,7 +1144,7 @@ const plugin: UiPanelDef = {
       video.autoplay = true
       video.playsInline = true
       video.muted = true
-      video.style.cssText = 'width:100%;aspect-ratio:16/9;background:#000;border-radius:10px'
+      video.style.cssText = 'width:100%;aspect-ratio:16/9;background:#000'
       old.replaceWith(video)
       return video
     }
@@ -1593,6 +1757,7 @@ const plugin: UiPanelDef = {
       } else {
         const started = await startPublish()
         if (started && !started.error) {
+          pushStudioEvent('live', 'LIVE', '开始推流', input)
           if (statusTimer === null) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
           await watch()
         }
@@ -1613,6 +1778,7 @@ const plugin: UiPanelDef = {
       currentJobId = null
       currentJobKind = 'publish'
       currentMultiJobIds = []
+      pushStudioEvent('live', 'STOP', '已停止推流', viewers?.path || '')
       void refreshPublish()
       void refreshPool()
     }
@@ -1636,7 +1802,15 @@ const plugin: UiPanelDef = {
 
     const renderPool = (rows: PublishStatus[] | { error?: unknown }): void => {
       const body = $('pool-body')
-      if (!Array.isArray(rows)) { body.innerHTML = `<tr><td colspan="7">任务池读取失败：${JSON.stringify(rows?.error ?? rows)}</td></tr>`; return }
+      if (!Array.isArray(rows)) {
+        lastPoolRows = []
+        renderStreamPills()
+        body.innerHTML = `<tr><td colspan="7">任务池读取失败：${JSON.stringify(rows?.error ?? rows)}</td></tr>`
+        return
+      }
+      lastPoolRows = rows
+      renderStreamPills()
+      updateRightCount()
       if (rows.length === 0) { body.innerHTML = '<tr><td colspan="7">暂无任务 —— 点「开播」推一路</td></tr>'; return }
       body.innerHTML = rows.map((r) => {
         const path = poolPathOf(r)
@@ -1813,7 +1987,8 @@ const plugin: UiPanelDef = {
       const checked = (e.target as HTMLInputElement).checked
       cfg.auth.enabled = checked
       saveConfig(cfg)
-      $('auth-panel').style.display = checked ? '' : 'none'
+      const inner = el.querySelector<HTMLElement>('#auth-panel-inner')
+      if (inner) inner.style.display = checked ? '' : 'none'
     })
     $('auth-token').addEventListener('input', (e) => { cfg.auth.token = (e.target as HTMLInputElement).value; saveConfig(cfg) })
     $('auth-expire').addEventListener('input', (e) => { cfg.auth.tokenExpire = parseInt((e.target as HTMLInputElement).value, 10) || 3600; saveConfig(cfg) })
@@ -1917,9 +2092,148 @@ const plugin: UiPanelDef = {
       if (autoStart) void goLive()
     })
 
+    const drawer = el.querySelector<HTMLElement>('#studio-settings-drawer')
+    $('studio-settings-btn').addEventListener('click', () => { drawer?.classList.add('open') })
+    $('studio-settings-close').addEventListener('click', () => { drawer?.classList.remove('open') })
+    drawer?.addEventListener('click', (e) => {
+      if (e.target === drawer) drawer.classList.remove('open')
+    })
+
+    const ovQuickToggle = $('studio-ov-quick-toggle')
+    ovQuickToggle.addEventListener('click', () => {
+      if (!cfg.overlay.enabled) {
+        cfg.overlay.enabled = true
+        cfg.overlay.visible = true
+      } else {
+        cfg.overlay.visible = !cfg.overlay.visible
+      }
+      saveConfig(cfg)
+      ovQuickToggle.classList.toggle('active', cfg.overlay.enabled && cfg.overlay.visible)
+      renderOverlayPanel(cfg)
+      updateRightCount()
+      void pushOverlayCommand('visible', { visible: cfg.overlay.visible })
+    })
+
+    el.querySelectorAll<HTMLButtonElement>('button[data-studio-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = (btn.dataset.studioMode ?? 'live') as 'live' | 'monitor' | 'urls' | 'tips'
+        el.querySelectorAll<HTMLButtonElement>('button[data-studio-mode]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.studioMode === mode)
+        })
+        $('studio-pane-monitor').style.display = mode === 'monitor' ? '' : 'none'
+        $('studio-pane-urls').style.display = mode === 'urls' ? '' : 'none'
+        $('studio-pane-tips').style.display = mode === 'tips' ? '' : 'none'
+        if (mode === 'monitor') requestAnimationFrame(resizeAllCharts)
+      })
+    })
+
+    el.querySelectorAll<HTMLButtonElement>('button[data-right-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = (btn.dataset.rightTab ?? 'overlay') as 'overlay' | 'pool' | 'events'
+        rightTab = tab
+        el.querySelectorAll<HTMLButtonElement>('button[data-right-tab]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.rightTab === tab)
+        })
+        $('studio-tab-overlay').style.display = tab === 'overlay' ? '' : 'none'
+        $('studio-tab-pool').style.display = tab === 'pool' ? '' : 'none'
+        $('studio-tab-events').style.display = tab === 'events' ? '' : 'none'
+        updateRightCount()
+      })
+    })
+
+    $('studio-tl-10m').addEventListener('click', () => {
+      tlWindowMin = 10
+      $('studio-tl-10m').classList.add('primary')
+      $('studio-tl-30m').classList.remove('primary')
+      renderTimeline()
+    })
+    $('studio-tl-30m').addEventListener('click', () => {
+      tlWindowMin = 30
+      $('studio-tl-30m').classList.add('primary')
+      $('studio-tl-10m').classList.remove('primary')
+      renderTimeline()
+    })
+    $('studio-tl-clear').addEventListener('click', () => {
+      studioEvents = []
+      renderTimeline()
+      renderEventsList()
+      updateRightCount()
+    })
+
+    el.querySelectorAll<HTMLButtonElement>('button[data-tl-action]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const act = btn.dataset.tlAction ?? ''
+        if (act === 'blue+1') {
+          cfg.overlay = adjustOverlayScore(cfg.overlay, 'blue', 1)
+          saveConfig(cfg)
+          renderOverlayPanel(cfg)
+          pushStudioEvent('score', 'SCORE', `${cfg.overlay.blueTeam} +1 (${cfg.overlay.blueScore}:${cfg.overlay.redScore})`, cfg.overlay.matchTitle)
+          void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+        } else if (act === 'red+1') {
+          cfg.overlay = adjustOverlayScore(cfg.overlay, 'red', 1)
+          saveConfig(cfg)
+          renderOverlayPanel(cfg)
+          pushStudioEvent('score', 'SCORE', `${cfg.overlay.redTeam} +1 (${cfg.overlay.blueScore}:${cfg.overlay.redScore})`, cfg.overlay.matchTitle)
+          void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+        } else if (act === 'toggle-vis') {
+          cfg.overlay.visible = !cfg.overlay.visible
+          saveConfig(cfg)
+          ovQuickToggle.classList.toggle('active', cfg.overlay.enabled && cfg.overlay.visible)
+          renderOverlayPanel(cfg)
+          updateRightCount()
+          void pushOverlayCommand('visible', { visible: cfg.overlay.visible })
+        } else if (act === 'push-data') {
+          void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+        } else if (act === 'play-anim') {
+          cfg.overlay.visible = true
+          saveConfig(cfg)
+          ovQuickToggle.classList.toggle('active', cfg.overlay.enabled && cfg.overlay.visible)
+          void pushOverlayCommand('action', { action: 'play' })
+        } else if (act === 'stop-anim') {
+          cfg.overlay.visible = false
+          saveConfig(cfg)
+          ovQuickToggle.classList.toggle('active', cfg.overlay.enabled && cfg.overlay.visible)
+          void pushOverlayCommand('action', { action: 'stop' })
+        } else if (act === 'bookmark') {
+          pushStudioEvent('bookmark', 'MARK', '人工打点标记', `${viewers?.path || '主画面'} · ${cfg.overlay.blueScore}:${cfg.overlay.redScore}`)
+        } else if (act === 'toggle-rec') {
+          cfg.record.enabled = !cfg.record.enabled
+          saveConfig(cfg)
+          const recChk = el.querySelector<HTMLInputElement>('#rec-enabled')
+          if (recChk) recChk.checked = cfg.record.enabled
+          btn.classList.toggle('active', cfg.record.enabled)
+          pushStudioEvent('record', 'REC', cfg.record.enabled ? '已开启录制' : '已关闭录制', cfg.record.format)
+        }
+      })
+    })
+
+    $('studio-refresh-pool').addEventListener('click', () => { void refreshPool() })
+    $('studio-stream-pills').addEventListener('click', (e) => {
+      const pill = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-stream-path]')
+      if (!pill) return
+      const watchPath = pill.dataset.streamPath ?? ''
+      const jobId = pill.dataset.streamJob ?? ''
+      if (!watchPath || watchPath === '—') return
+      currentJobId = jobId || null
+      renderStreamPills()
+      void watch(watchPath)
+      void refreshPublish()
+    })
+
+    const updateTlClock = (): void => {
+      const clk = el.querySelector('#studio-tl-clock')
+      if (clk) clk.textContent = fmtClock(Date.now())
+    }
+    updateTlClock()
+    setInterval(updateTlClock, 1000)
+
     toggleWatermarkPanel()
     syncCustomInputs()
     initCharts()
+    renderTimeline()
+    renderEventsList()
+    renderStreamPills()
+    updateRightCount()
 
     const isLiveVisible = (): boolean =>
       document.visibilityState === 'visible' && ctx.activeView?.() === 'live'
@@ -1927,9 +2241,6 @@ const plugin: UiPanelDef = {
     const resizeAllCharts = (): void => {
       for (const ch of Object.values(charts)) ch.resize()
     }
-    el.querySelector<HTMLDetailsElement>('#charts-wrap')?.addEventListener('toggle', (e) => {
-      if ((e.target as HTMLDetailsElement).open) requestAnimationFrame(resizeAllCharts)
-    })
 
     const initialize = async (): Promise<void> => {
       await checkMtx()
