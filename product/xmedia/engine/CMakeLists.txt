@@ -185,6 +185,12 @@ if(XMEDIA_KIT_SOURCE_DIR
   endif()
   xmedia_configure_target(xmedia-composer)
   xmedia_assemble_cef_app(xmedia-composer)
+  if(APPLE)
+    add_custom_command(TARGET xmedia-composer POST_BUILD
+      COMMAND /bin/sh -c "/usr/libexec/PlistBuddy -c 'Delete :LSUIElement' \"$1\" 2>/dev/null || true; /usr/libexec/PlistBuddy -c 'Add :LSUIElement bool true' \"$1\"" _ "$<TARGET_FILE_DIR:xmedia-composer>/xmedia-composer.app/Contents/Info.plist"
+      COMMENT "Hide xmedia-composer Dock icon (LSUIElement=true)"
+      VERBATIM)
+  endif()
   if(XMEDIA_DEPS_LIBDIR)
     set_target_properties(xmedia-composer PROPERTIES
         BUILD_RPATH "${XMEDIA_DEPS_LIBDIR}"
