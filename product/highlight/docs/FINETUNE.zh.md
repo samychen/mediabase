@@ -429,11 +429,11 @@ pnpm run check:highlight-drift     # 副本/协议/名册三道漂移闸门
 
 | 组件 | 部署机钉版 | 原因 |
 |---|---|---|
-| Python | 3.11 | torch 2.2.2 与 MediaPipe 0.10.9 的 Intel mac wheel 天花板 |
+| Python | 3.11 | torch 2.2.2 与 MediaPipe 0.10.15 的 Intel mac wheel 天花板 |
 | numpy | 1.26.4 | 上述两者按 1.x 编译 |
 | onnxruntime | 1.23.2 | macOS x86_64 带 CoreML EP |
 | torch / torchvision | 2.2.2 / 0.17.2 | 最后一个 Intel mac wheel |
-| mediapipe / protobuf | 0.10.9 / 4.25.8 | mediapipe `--no-deps` 装并单独钉 protobuf |
+| mediapipe / protobuf | 0.10.15 / 4.25.8 | 0.10.9 从未发布(0.10.x 直接跳 0.10.15);mediapipe `--no-deps` 装并单独钉 protobuf |
 | open-clip-torch | 3.3.0 | — |
 | faster-whisper / ctranslate2 | 1.2.1 / 4.8.5 | 双 libiomp5 冲突由 openmp_guard 兜底 |
 

@@ -142,11 +142,11 @@ sh product/highlight/scripts/setup-models.sh
 
 | 组件 | 版本 | 为什么钉这一个 |
 |---|---|---|
-| numpy | 1.26.4 | MediaPipe 0.10.9 与 torch 2.2.x 的 Intel wheel 都按 1.x 编译 |
+| numpy | 1.26.4 | MediaPipe 0.10.15（元数据 numpy<2）与 torch 2.2.x 的 Intel wheel 都按 1.x 编译 |
 | opencv-python-headless | 4.10.0.84 | 无 GUI 依赖 |
 | onnxruntime | 1.23.2 | macOS x86_64 上带 `CoreMLExecutionProvider`；YOLOX-s 的 277 个节点它接走 276 个 |
 | protobuf | 4.25.8 | MediaPipe 的 `_pb2` 是 4.x 运行时生成的；5+ 导入即失败 |
-| mediapipe | 0.10.9 | 最后一个有 macOS x86_64 wheel 的版本 |
+| mediapipe | 0.10.15 | 0.10.9 从未发布（0.10.x 直接跳 0.10.15）；macOS x86_64 与 linux cp310 wheel 均齐 |
 | torch / torchvision | 2.2.2 / 0.17.2 | 最后一个有 macOS x86_64 wheel 的版本 |
 | open-clip-torch | 3.3.0 | — |
 | faster-whisper / ctranslate2 | 1.2.1 / 4.8.5 | — |

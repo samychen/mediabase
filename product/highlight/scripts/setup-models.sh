@@ -50,7 +50,7 @@ $PIP install -q --upgrade pip >/dev/null 2>&1 || true
 run() { $PIP install -q --timeout 180 -i "$INDEX" "$@"; }
 
 # --- vision core ------------------------------------------------------------
-# numpy 1.x on purpose: MediaPipe 0.10.9 and the torch 2.2.x Intel wheel are
+# numpy 1.x on purpose: MediaPipe 0.10.15 (numpy<2 per its metadata) and the torch 2.2.x Intel wheel are
 # both built against it, and numpy 2 aborts them at import.
 say "OpenCV + numpy"
 run "numpy==1.26.4" "opencv-python-headless==4.10.0.84"
