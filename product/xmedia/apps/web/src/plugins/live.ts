@@ -745,11 +745,7 @@ const plugin: UiPanelDef = {
                 <button type="button" class="xm-st-seg-btn" data-studio-mode="urls">🔗 推流地址</button>
                 <button type="button" class="xm-st-seg-btn" data-studio-mode="tips">💡 排查</button>
               </div>
-              <div class="row" style="margin-left:auto;gap:6px">
-                <button type="button" class="btn" data-studio-jump="player" title="打开单路录像深度回放">🎬 录像回放</button>
-                <button type="button" class="btn" data-studio-jump="sync" title="打开多机位同步回放">⊞ 同步回放</button>
-                <button type="button" class="btn" data-studio-jump="stream" title="查看各路径录制文件与回放窗口">📹 录制管理</button>
-              </div>
+              <button type="button" class="btn" data-studio-jump="stream" title="查看各路径录制文件与回放窗口" style="margin-left:auto;white-space:nowrap">📹 录制管理</button>
             </div>
 
             <div class="xm-st-sources">
