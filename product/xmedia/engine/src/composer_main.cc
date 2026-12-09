@@ -117,14 +117,14 @@ Args ParseArgs(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     const std::string v = i + 1 < argc ? argv[i + 1] : "";
     if (std::strcmp(argv[i], "--input") == 0 && !v.empty()) a.input = v, ++i;
-    else if (std::strcmp(argv[i], "--overlay") == 0 && !v.empty()) a.overlay_url = v, ++i;
+    else if ((std::strcmp(argv[i], "--overlay") == 0 || std::strcmp(argv[i], "--overlay-url") == 0) && !v.empty()) a.overlay_url = v, ++i;
     else if (std::strcmp(argv[i], "--out") == 0 && !v.empty()) a.out = v, ++i;
     else if (std::strcmp(argv[i], "--format") == 0 && !v.empty()) a.format = v, ++i;
     else if (std::strcmp(argv[i], "--width") == 0) a.width = std::max(128, std::atoi(v.c_str())), ++i;
     else if (std::strcmp(argv[i], "--height") == 0) a.height = std::max(64, std::atoi(v.c_str())), ++i;
     else if (std::strcmp(argv[i], "--fps") == 0) a.fps = std::clamp(std::atoi(v.c_str()), 1, 60), ++i;
     else if (std::strcmp(argv[i], "--gop") == 0) a.gop = std::max(1, std::atoi(v.c_str())), ++i;
-    else if (std::strcmp(argv[i], "--vcodec") == 0 && !v.empty()) a.vcodec = v, ++i;
+    else if ((std::strcmp(argv[i], "--vcodec") == 0 || std::strcmp(argv[i], "--codec") == 0) && !v.empty()) a.vcodec = v, ++i;
     else if (std::strcmp(argv[i], "--preset") == 0 && !v.empty()) a.preset = v, ++i;
     else if (std::strcmp(argv[i], "--data") == 0 && !v.empty()) a.data_json = v, ++i;
     else if (std::strcmp(argv[i], "--visible") == 0) a.visible = v != "0", ++i;
@@ -221,7 +221,7 @@ class BaseVideoReader {
 
   // Decodes the next video frame into an I420 VideoFrame scaled to target_w_ x target_h_.
   // Returns nullptr on EOF (unless loop_file_ is enabled) or transient read failure.
-  std::shared_ptr<VideoFrame> NextFrame(int64_t pts_ms, int64_t dur_ms) {
+  xmedia::base::scoped_refptr<VideoFrame> NextFrame(int64_t pts_ms, int64_t dur_ms) {
     if (!fmt_ || !dec_ || !pkt_ || !raw_) return nullptr;
     for (int attempts = 0; attempts < 64; ++attempts) {
       const int recv = avcodec_receive_frame(dec_, raw_);
@@ -257,7 +257,7 @@ class BaseVideoReader {
   }
 
  private:
-  std::shared_ptr<VideoFrame> ConvertToVideoFrame(int64_t pts_ms, int64_t dur_ms) {
+  xmedia::base::scoped_refptr<VideoFrame> ConvertToVideoFrame(int64_t pts_ms, int64_t dur_ms) {
     if (!conv_ready_ || src_w_ != raw_->width || src_h_ != raw_->height ||
         src_fmt_ != raw_->format) {
       src_w_ = raw_->width;
@@ -413,6 +413,7 @@ int main(int argc, char** argv) {
     cfg.width = args.width;
     cfg.height = args.height;
     cfg.fps = args.fps;
+    cfg.transparent = true;
     cfg.url = url;
     cfg.bake_virtual_time = false;
     cfg.pump_on_caller_thread = true;
@@ -443,9 +444,9 @@ int main(int argc, char** argv) {
   ep.gop = args.gop;
   ep.preset = args.preset;
   if (IsNetworkUrl(args.out) && args.vcodec == "libx264") {
-    ep.options.emplace_back("profile", "baseline");
-    ep.options.emplace_back("bf", "0");
-    ep.options.emplace_back("tune", "zerolatency");
+    ep.options["profile"] = "baseline";
+    ep.options["bf"] = "0";
+    ep.options["tune"] = "zerolatency";
   }
   FFmpegVideoEncoder encoder;
   if (!encoder.Initialize(ep)) {
@@ -526,7 +527,10 @@ int main(int argc, char** argv) {
     // 1. Drain hot-control commands from bridge stdin.
     for (const auto& cmd : control_queue.Drain()) {
       if (cmd.kind == "OVERLAY_DATA" || cmd.kind == "OVERLAY_ACTION") {
-        if (cef_layer) cef_layer->SetHtmlData(cmd.payload);
+        if (cef_layer) {
+          cef_layer->SetHtmlData(cmd.payload);
+          cef_layer->Invalidate();
+        }
       } else if (cmd.kind == "OVERLAY_VISIBLE") {
         overlay_visible = cmd.payload != "0" && cmd.payload != "false";
         scene->SetLayerVisible(overlay_layer, overlay_visible);
