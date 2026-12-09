@@ -1851,8 +1851,12 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   }))
 
   // ---- Built-in EBU OGraf v1 transparent overlay host & state endpoints -----
-  disposers.push(ctx.api.endpoint({
-    path: '/api/overlay/ograf-host',
+  // Must use httpRoute (not endpoint, which is POST-only and rejects GET with 405)
+  // because CEF OSR and the browser preview load /api/overlay/ograf-host and poll
+  // /api/overlay/state via GET.
+  disposers.push(ctx.api.httpRoute({
+    prefix: '/api/overlay/ograf-host',
+    exact: true,
     description: '内置 EBU OGraf v1 透明包装宿主页(供 CEF OSR 与浏览器预览加载)',
     handler: async () => ({
       status: 200,
@@ -1867,11 +1871,12 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       },
     }),
   }))
-  disposers.push(ctx.api.endpoint({
-    path: '/api/overlay/state',
+  disposers.push(ctx.api.httpRoute({
+    prefix: '/api/overlay/state',
+    exact: true,
     description: '内置赛事包装实时状态(GET 读取当前比分/选手状态，POST 热更新)',
     handler: async (req) => {
-      if (req.body.length > 0) {
+      if (req.method === 'POST' && req.body.length > 0) {
         try {
           const parsed = JSON.parse(new TextDecoder().decode(req.body)) as unknown
           if (isRecord(parsed)) {
@@ -1897,8 +1902,9 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       }
     },
   }))
-  disposers.push(ctx.api.endpoint({
-    path: '/api/overlay/templates',
+  disposers.push(ctx.api.httpRoute({
+    prefix: '/api/overlay/templates',
+    exact: true,
     description: '列出内置 EBU OGraf v1 透明包装模板清单',
     handler: async () => ({
       status: 200,
