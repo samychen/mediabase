@@ -1,6 +1,7 @@
 import { startWhep, nativeHlsSupported } from '../whep.js'
 import { isHlsSupported, startHls, type HlsHandle } from './lib/hls.js'
 import { diagnoseLiveError } from './lib/live-diagnose.js'
+import { MiniChart } from './lib/mini-chart.js'
 import type { UiPanelDef } from '../types.ts'
 
 interface TranscodePreset {
@@ -309,72 +310,7 @@ function buildFilterComplex(cfg: LiveConfig, outputWidth: number, outputHeight: 
   return scaleExpr ? `[0:v]${scaleExpr},format=yuv420p` : ''
 }
 
-class MiniChart {
-  canvas: HTMLCanvasElement
-  ctx: CanvasRenderingContext2D
-  maxPoints: number
-  color: string
-  data: number[] = []
-  maxValue = 1
 
-  constructor(canvas: HTMLCanvasElement, opts: { maxPoints?: number; color?: string } = {}) {
-    this.canvas = canvas
-    this.ctx = canvas.getContext('2d')!
-    this.maxPoints = opts.maxPoints ?? 60
-    this.color = opts.color ?? 'var(--xm-accent)'
-    this.resize()
-    window.addEventListener('resize', () => this.resize())
-  }
-
-  resize(): void {
-    const parent = this.canvas.parentElement
-    if (!parent) return
-    const rect = parent.getBoundingClientRect()
-    this.canvas.width = rect.width * devicePixelRatio
-    this.canvas.height = (parent.clientHeight || 80) * devicePixelRatio
-    this.ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
-    this.draw()
-  }
-
-  push(value: number): void {
-    this.data.push(value)
-    if (this.data.length > this.maxPoints) this.data.shift()
-    this.maxValue = Math.max(1, ...this.data, this.maxValue * 0.99)
-    this.draw()
-  }
-
-  draw(): void {
-    const ctx = this.ctx
-    const w = this.canvas.width / devicePixelRatio
-    const h = this.canvas.height / devicePixelRatio
-    ctx.clearRect(0, 0, w, h)
-    if (this.data.length < 2) return
-    ctx.strokeStyle = this.color
-    ctx.lineWidth = 2
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    ctx.beginPath()
-    const stepX = w / (this.maxPoints - 1)
-    this.data.forEach((v, i) => {
-      const x = i * stepX
-      const y = h - (v / this.maxValue) * h * 0.9 - h * 0.05
-      if (i === 0) ctx.moveTo(x, y)
-      else ctx.lineTo(x, y)
-    })
-    ctx.stroke()
-    const last = this.data[this.data.length - 1] ?? 0
-    ctx.fillStyle = this.color
-    ctx.font = '10px monospace'
-    ctx.textAlign = 'right'
-    ctx.fillText(this.formatValue(last), w - 4, 14)
-  }
-
-  formatValue(v: number): string {
-    if (v >= 1e6) return (v / 1e6).toFixed(1) + 'M'
-    if (v >= 1e3) return (v / 1e3).toFixed(1) + 'K'
-    return String(Math.round(v))
-  }
-}
 
 const plugin: UiPanelDef = {
   id: 'live',
@@ -1709,6 +1645,16 @@ const plugin: UiPanelDef = {
     syncCustomInputs()
     initCharts()
 
+    const isLiveVisible = (): boolean =>
+      document.visibilityState === 'visible' && ctx.activeView?.() === 'live'
+
+    const resizeAllCharts = (): void => {
+      for (const ch of Object.values(charts)) ch.resize()
+    }
+    el.querySelector<HTMLDetailsElement>('#charts-wrap')?.addEventListener('toggle', (e) => {
+      if ((e.target as HTMLDetailsElement).open) requestAnimationFrame(resizeAllCharts)
+    })
+
     const initialize = async (): Promise<void> => {
       await checkMtx()
       await refreshViewers()
@@ -1719,8 +1665,25 @@ const plugin: UiPanelDef = {
         if (statusTimer === null) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
         await watch()
       }
-      setInterval(() => { void checkMtx() }, 5000)
-      setInterval(() => { void refreshPool() }, 2500)
+      setInterval(() => {
+        if (isLiveVisible()) void checkMtx()
+      }, 5000)
+      setInterval(() => {
+        if (isLiveVisible()) void refreshPool()
+      }, 2500)
+      ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
+        if (id === 'live') {
+          void checkMtx()
+          void refreshPool()
+          requestAnimationFrame(resizeAllCharts)
+        }
+      })
+      document.addEventListener('visibilitychange', () => {
+        if (isLiveVisible()) {
+          void checkMtx()
+          void refreshPool()
+        }
+      })
     }
 
     void initialize()

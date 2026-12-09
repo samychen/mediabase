@@ -109,6 +109,7 @@ const applyTheme = (): void => {
   const btn = document.getElementById('theme-toggle')
   if (btn) btn.textContent = theme === 'dark' ? '☀ 浅色' : '🌙 深色'
   localStorage.setItem(STORAGE_THEME, theme)
+  window.dispatchEvent(new CustomEvent('xmedia:theme-changed', { detail: { theme } }))
 }
 
 document.getElementById('dev-mode-toggle')?.addEventListener('change', (e) => {
@@ -325,6 +326,7 @@ function activate(id: string): void {
   }
   renderNav()
   if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id)
+  shellCtx.emit('xmedia:view-activated', { id })
   copilot?.refreshContext()
 }
 
@@ -422,7 +424,12 @@ mountDshClients(shellCtx)
 
 ui.subscribe(renderNav)
 void refreshSideHealth()
-setInterval(() => { void refreshSideHealth() }, 10_000)
+setInterval(() => {
+  if (document.visibilityState === 'visible') void refreshSideHealth()
+}, 10_000)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void refreshSideHealth()
+})
 
 const boot = (): void => {
   const wanted = location.hash.slice(1)

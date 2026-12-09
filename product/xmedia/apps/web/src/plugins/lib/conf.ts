@@ -100,3 +100,18 @@ export function configDiff(
   }
   return out
 }
+
+export function filterConfigGroups(groups: ConfigGroup[], query: string): ConfigGroup[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return groups
+  const matched: ConfigGroup[] = []
+  for (const g of groups) {
+    if (g.group.toLowerCase().includes(q)) {
+      matched.push(g)
+      continue
+    }
+    const fields = g.fields.filter((f) => f.key.toLowerCase().includes(q))
+    if (fields.length > 0) matched.push({ group: g.group, fields })
+  }
+  return matched
+}

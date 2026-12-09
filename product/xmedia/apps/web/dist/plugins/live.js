@@ -1,9 +1,7 @@
-var __defProp = Object.defineProperty;
-var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
-var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 import { startWhep, nativeHlsSupported } from "../whep.js";
 import { i as isHlsSupported, s as startHls } from "../assets/hls-CrnxfxQA.js";
 import { a as diagnoseLiveError } from "../assets/live-diagnose-xBp1gFD7.js";
+import { M as MiniChart } from "../assets/mini-chart-CfyW60J7.js";
 import "../assets/hls-DEoHuuT4.js";
 const BUILTIN_PRESETS = [
   { id: "passthrough", name: "直通 (无转码)", videoCodec: "copy", audioCodec: "copy", videoBitrate: 0, audioBitrate: 0, width: 0, height: 0, fps: 0, gop: 0, profile: "", desc: "原封不动转发，适合已是标准编码的源" },
@@ -192,67 +190,6 @@ function buildFilterComplex(cfg, outputWidth, outputHeight) {
   }
   return scaleExpr ? `[0:v]${scaleExpr},format=yuv420p` : "";
 }
-class MiniChart {
-  constructor(canvas, opts = {}) {
-    __publicField(this, "canvas");
-    __publicField(this, "ctx");
-    __publicField(this, "maxPoints");
-    __publicField(this, "color");
-    __publicField(this, "data", []);
-    __publicField(this, "maxValue", 1);
-    this.canvas = canvas;
-    this.ctx = canvas.getContext("2d");
-    this.maxPoints = opts.maxPoints ?? 60;
-    this.color = opts.color ?? "var(--xm-accent)";
-    this.resize();
-    window.addEventListener("resize", () => this.resize());
-  }
-  resize() {
-    const parent = this.canvas.parentElement;
-    if (!parent) return;
-    const rect = parent.getBoundingClientRect();
-    this.canvas.width = rect.width * devicePixelRatio;
-    this.canvas.height = (parent.clientHeight || 80) * devicePixelRatio;
-    this.ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
-    this.draw();
-  }
-  push(value) {
-    this.data.push(value);
-    if (this.data.length > this.maxPoints) this.data.shift();
-    this.maxValue = Math.max(1, ...this.data, this.maxValue * 0.99);
-    this.draw();
-  }
-  draw() {
-    const ctx = this.ctx;
-    const w = this.canvas.width / devicePixelRatio;
-    const h = this.canvas.height / devicePixelRatio;
-    ctx.clearRect(0, 0, w, h);
-    if (this.data.length < 2) return;
-    ctx.strokeStyle = this.color;
-    ctx.lineWidth = 2;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    const stepX = w / (this.maxPoints - 1);
-    this.data.forEach((v, i) => {
-      const x = i * stepX;
-      const y = h - v / this.maxValue * h * 0.9 - h * 0.05;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-    const last = this.data[this.data.length - 1] ?? 0;
-    ctx.fillStyle = this.color;
-    ctx.font = "10px monospace";
-    ctx.textAlign = "right";
-    ctx.fillText(this.formatValue(last), w - 4, 14);
-  }
-  formatValue(v) {
-    if (v >= 1e6) return (v / 1e6).toFixed(1) + "M";
-    if (v >= 1e3) return (v / 1e3).toFixed(1) + "K";
-    return String(Math.round(v));
-  }
-}
 const plugin = {
   id: "live",
   title: "实时转码推流",
@@ -261,7 +198,7 @@ const plugin = {
   order: 10,
   icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>',
   mount(el, ctx) {
-    var _a, _b, _c;
+    var _a, _b, _c, _d;
     const { call, show } = ctx;
     let cfg = loadConfig();
     let viewers = null;
@@ -633,19 +570,19 @@ const plugin = {
       renderFixBar(text, isError);
     };
     const askVisionDiagnose = () => {
-      var _a2, _b2, _c2, _d, _e, _f;
+      var _a2, _b2, _c2, _d2, _e, _f;
       const curPath = ((_b2 = (_a2 = el.querySelector("#path")) == null ? void 0 : _a2.value) == null ? void 0 : _b2.trim()) || (viewers == null ? void 0 : viewers.path) || "未指定";
-      const curInput = ((_d = (_c2 = el.querySelector("#input")) == null ? void 0 : _c2.value) == null ? void 0 : _d.trim()) || "未指定";
+      const curInput = ((_d2 = (_c2 = el.querySelector("#input")) == null ? void 0 : _c2.value) == null ? void 0 : _d2.trim()) || "未指定";
       (_f = ctx.askCopilot) == null ? void 0 : _f.call(ctx, `请先用 Cua 截图查看当前直播台视频画面，帮我视觉排查是否存在黑屏、绿屏、花屏、卡顿或报错提示，并结合流服务与推流状态给出修复建议：
 - 当前状态：${playbackError || ((_e = el.querySelector("#player-state")) == null ? void 0 : _e.textContent) || "未知"}
 - 流路径：${curPath}
 - 输入源：${curInput}`, true);
     };
     (_a = el.querySelector("#live-ai-diag")) == null ? void 0 : _a.addEventListener("click", () => {
-      var _a2, _b2, _c2, _d, _e;
+      var _a2, _b2, _c2, _d2, _e;
       if (!playbackError) return;
       const curPath = ((_b2 = (_a2 = el.querySelector("#path")) == null ? void 0 : _a2.value) == null ? void 0 : _b2.trim()) || (viewers == null ? void 0 : viewers.path) || "未指定";
-      const curInput = ((_d = (_c2 = el.querySelector("#input")) == null ? void 0 : _c2.value) == null ? void 0 : _d.trim()) || "未指定";
+      const curInput = ((_d2 = (_c2 = el.querySelector("#input")) == null ? void 0 : _c2.value) == null ? void 0 : _d2.trim()) || "未指定";
       (_e = ctx.askCopilot) == null ? void 0 : _e.call(ctx, `实时推流/播放出现异常，请帮我排查原因并给出修复方案：
 - 报错信息：${playbackError}
 - 流路径：${curPath}
@@ -810,7 +747,7 @@ HLS   ${viewers.hls ?? ""}`;
       const path = (_a2 = status.viewers) == null ? void 0 : _a2.path;
       if (!path) return;
       void (async () => {
-        var _a3, _b2, _c2, _d, _e, _f, _g;
+        var _a3, _b2, _c2, _d2, _e, _f, _g;
         try {
           const stats = await call("xmedia.media.stats", { path });
           const val = (id, text) => {
@@ -845,7 +782,7 @@ HLS   ${viewers.hls ?? ""}`;
             if (dt > 0.2 && !video.paused && !video.ended && video.readyState >= 2) {
               const fps = fpsFrames / dt;
               fpsFrames = 0;
-              (_d = charts.fps) == null ? void 0 : _d.push(fps);
+              (_d2 = charts.fps) == null ? void 0 : _d2.push(fps);
               val("chart-fps-val", fps.toFixed(1) + " fps");
             } else {
               fpsFrames = 0;
@@ -1726,6 +1663,16 @@ HLS   ${viewers.hls ?? ""}`;
     toggleWatermarkPanel();
     syncCustomInputs();
     initCharts();
+    const isLiveVisible = () => {
+      var _a2;
+      return document.visibilityState === "visible" && ((_a2 = ctx.activeView) == null ? void 0 : _a2.call(ctx)) === "live";
+    };
+    const resizeAllCharts = () => {
+      for (const ch of Object.values(charts)) ch.resize();
+    };
+    (_d = el.querySelector("#charts-wrap")) == null ? void 0 : _d.addEventListener("toggle", (e) => {
+      if (e.target.open) requestAnimationFrame(resizeAllCharts);
+    });
     const initialize = async () => {
       await checkMtx();
       await refreshViewers();
@@ -1739,11 +1686,24 @@ HLS   ${viewers.hls ?? ""}`;
         await watch();
       }
       setInterval(() => {
-        void checkMtx();
+        if (isLiveVisible()) void checkMtx();
       }, 5e3);
       setInterval(() => {
-        void refreshPool();
+        if (isLiveVisible()) void refreshPool();
       }, 2500);
+      ctx.on("xmedia:view-activated", ({ id }) => {
+        if (id === "live") {
+          void checkMtx();
+          void refreshPool();
+          requestAnimationFrame(resizeAllCharts);
+        }
+      });
+      document.addEventListener("visibilitychange", () => {
+        if (isLiveVisible()) {
+          void checkMtx();
+          void refreshPool();
+        }
+      });
     };
     void initialize();
   }

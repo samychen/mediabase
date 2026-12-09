@@ -1,4 +1,4 @@
-import { configDiff, groupConfig, seedDraft, type ConfigDraft } from './lib/conf.js'
+import { configDiff, filterConfigGroups, groupConfig, seedDraft, type ConfigDraft } from './lib/conf.js'
 import { fmtClock, fmtDay } from './lib/_lib.js'
 import type { UiPanelDef } from '../types.ts'
 
@@ -49,11 +49,13 @@ const plugin: UiPanelDef = {
 
       <div class="panel">
         <h2>全局配置（MediaMTX 上游真相）</h2>
-        <div class="row" style="margin-bottom: 8px">
+        <div class="row" style="margin-bottom: 8px;gap:8px;flex-wrap:wrap;align-items:center">
           <button id="cf-refresh" class="btn">重读</button>
           <button id="cf-save" class="btn primary" disabled>保存 diff</button>
           <button id="cf-reset" class="btn" disabled>还原草稿</button>
           <span id="cf-dirty" class="badge pause" style="display:none"></span>
+          <input id="cf-search" type="search" placeholder="筛选配置键或分组（如 rtsp / record / webrtc）…" style="flex:1 1 240px;min-width:180px">
+          <button id="cf-toggle-all" class="btn" type="button">全部展开</button>
         </div>
         <p class="hint" id="cf-msg" style="color: var(--xm-muted)"></p>
         <div id="cf-groups" style="margin-top: 8px"></div>
@@ -69,6 +71,8 @@ const plugin: UiPanelDef = {
     let cfg: Record<string, unknown> | null = null
     let draft: ConfigDraft = {}
     let cfgSaving = false
+    let searchQuery = ''
+    let expandAll = false
 
     const numText = (v: unknown): string => (typeof v === 'number' && Number.isFinite(v) ? String(v) : '')
 
@@ -82,10 +86,16 @@ const plugin: UiPanelDef = {
       const dirtyEl = $id('cf-dirty')
       dirtyEl.style.display = dirtyCount > 0 ? '' : 'none'
       dirtyEl.textContent = `待保存 ${dirtyCount} 项`
-      const groups = groupConfig(cfg)
+      const groups = filterConfigGroups(groupConfig(cfg), searchQuery)
       wrap.innerHTML = ''
+      if (groups.length === 0) {
+        wrap.innerHTML = '<p class="hint">没有匹配的配置键，请尝试其他关键字。</p>'
+        return
+      }
+      const shouldOpen = expandAll || searchQuery.trim() !== ''
       for (const g of groups) {
         const details = document.createElement('details')
+        if (shouldOpen) details.open = true
         details.style.cssText = 'border: 1px solid var(--xm-border); border-radius: 8px; padding: 6px 10px; margin-bottom: 6px'
         const fields = g.fields.map((f) => {
           const keyHtml = `<span class="label" title="${f.key}" style="font-family: var(--xm-mono)">${f.key}</span>`
@@ -160,6 +170,15 @@ const plugin: UiPanelDef = {
       renderGroups()
     })
     $id('cf-refresh').addEventListener('click', () => { void loadConfig() })
+    $id('cf-search').addEventListener('input', (e) => {
+      searchQuery = (e.target as HTMLInputElement).value
+      renderGroups()
+    })
+    $id('cf-toggle-all').addEventListener('click', () => {
+      expandAll = !expandAll
+      $id('cf-toggle-all').textContent = expandAll ? '全部折叠' : '全部展开'
+      renderGroups()
+    })
 
     let servers: ServerEntry[] = []
     let activeServer: string | null = null

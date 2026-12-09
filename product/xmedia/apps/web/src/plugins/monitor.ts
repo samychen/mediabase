@@ -164,8 +164,19 @@ const plugin: UiPanelDef = {
       if (result && !result.error) void refreshJobs()
     })
 
+    const isVisible = (): boolean =>
+      document.visibilityState === 'visible' && ctx.activeView?.() === 'monitor'
+
     void refreshJobs()
-    setInterval(() => { void refreshJobs() }, 1000)
+    setInterval(() => {
+      if (isVisible()) void refreshJobs()
+    }, 1000)
+    ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
+      if (id === 'monitor') void refreshJobs()
+    })
+    document.addEventListener('visibilitychange', () => {
+      if (isVisible()) void refreshJobs()
+    })
   },
 }
 

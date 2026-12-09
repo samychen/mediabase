@@ -15,7 +15,7 @@ const plugin: UiPanelDef = {
   order: 50,
   icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>',
 
-  mount(el) {
+  mount(el, ctx) {
     el.innerHTML = `
       <header class="view-head">
         <h1>引擎与指标</h1>
@@ -64,9 +64,20 @@ const plugin: UiPanelDef = {
         stateEl.textContent = `health 不可用: ${msg}`
       }
     }
+    const isVisible = (): boolean =>
+      document.visibilityState === 'visible' && ctx.activeView?.() === 'engine'
+
     el.querySelector('#eng-refresh')?.addEventListener('click', () => { void refresh() })
     void refresh()
-    setInterval(() => { void refresh() }, 10_000)
+    setInterval(() => {
+      if (isVisible()) void refresh()
+    }, 10_000)
+    ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
+      if (id === 'engine') void refresh()
+    })
+    document.addEventListener('visibilitychange', () => {
+      if (isVisible()) void refresh()
+    })
   },
 }
 

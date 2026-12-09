@@ -2612,6 +2612,7 @@ const applyTheme = () => {
   const btn = document.getElementById("theme-toggle");
   if (btn) btn.textContent = theme === "dark" ? "☀ 浅色" : "🌙 深色";
   localStorage.setItem(STORAGE_THEME, theme);
+  window.dispatchEvent(new CustomEvent("xmedia:theme-changed", { detail: { theme } }));
 };
 (_a = document.getElementById("dev-mode-toggle")) == null ? void 0 : _a.addEventListener("change", (e) => {
   devMode = e.target.checked;
@@ -2809,6 +2810,7 @@ function activate(id) {
   }
   renderNav();
   if (location.hash.slice(1) !== id) history.replaceState(null, "", "#" + id);
+  shellCtx.emit("xmedia:view-activated", { id });
   copilot == null ? void 0 : copilot.refreshContext();
 }
 const refreshSideHealth = async () => {
@@ -2913,8 +2915,11 @@ mountDshClients(shellCtx);
 ui.subscribe(renderNav);
 void refreshSideHealth();
 setInterval(() => {
-  void refreshSideHealth();
+  if (document.visibilityState === "visible") void refreshSideHealth();
 }, 1e4);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") void refreshSideHealth();
+});
 const boot = () => {
   var _a2;
   const wanted = location.hash.slice(1);

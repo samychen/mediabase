@@ -135,10 +135,20 @@ const plugin = {
       show(result);
       if (result && !result.error) void refreshJobs();
     });
+    const isVisible = () => {
+      var _a;
+      return document.visibilityState === "visible" && ((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) === "monitor";
+    };
     void refreshJobs();
     setInterval(() => {
-      void refreshJobs();
+      if (isVisible()) void refreshJobs();
     }, 1e3);
+    ctx.on("xmedia:view-activated", ({ id }) => {
+      if (id === "monitor") void refreshJobs();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (isVisible()) void refreshJobs();
+    });
   }
 };
 export {

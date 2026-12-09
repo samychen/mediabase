@@ -5,7 +5,7 @@ const plugin = {
   group: "系统",
   order: 50,
   icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>',
-  mount(el) {
+  mount(el, ctx) {
     var _a;
     el.innerHTML = `
       <header class="view-head">
@@ -54,13 +54,23 @@ const plugin = {
         stateEl.textContent = `health 不可用: ${msg}`;
       }
     };
+    const isVisible = () => {
+      var _a2;
+      return document.visibilityState === "visible" && ((_a2 = ctx.activeView) == null ? void 0 : _a2.call(ctx)) === "engine";
+    };
     (_a = el.querySelector("#eng-refresh")) == null ? void 0 : _a.addEventListener("click", () => {
       void refresh();
     });
     void refresh();
     setInterval(() => {
-      void refresh();
+      if (isVisible()) void refresh();
     }, 1e4);
+    ctx.on("xmedia:view-activated", ({ id }) => {
+      if (id === "engine") void refresh();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (isVisible()) void refresh();
+    });
   }
 };
 export {

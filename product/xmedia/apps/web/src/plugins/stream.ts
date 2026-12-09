@@ -1,74 +1,7 @@
 import { fmtBytes, fmtClock, fmtDay, fmtDur, tracksSummary } from './lib/_lib.js'
+import { MiniChart } from './lib/mini-chart.js'
 import { encodeSyncPayload, type PlaybackEntry } from './lib/sync-math.js'
 import type { UiPanelDef } from '../types.ts'
-
-class MiniChart {
-  canvas: HTMLCanvasElement
-  ctx: CanvasRenderingContext2D
-  maxPoints: number
-  color: string
-  data: number[] = []
-  maxValue = 1
-
-  constructor(canvas: HTMLCanvasElement, opts: { maxPoints?: number; color?: string } = {}) {
-    this.canvas = canvas
-    this.ctx = canvas.getContext('2d')!
-    this.maxPoints = opts.maxPoints ?? 60
-    this.color = opts.color ?? 'var(--xm-accent)'
-    this.resize()
-    window.addEventListener('resize', () => this.resize())
-  }
-
-  resize(): void {
-    const parent = this.canvas.parentElement
-    if (!parent) return
-    const rect = parent.getBoundingClientRect()
-    this.canvas.width = rect.width * devicePixelRatio
-    this.canvas.height = (parent.clientHeight || 70) * devicePixelRatio
-    this.ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
-    this.draw()
-  }
-
-  push(value: number): void {
-    this.data.push(value)
-    if (this.data.length > this.maxPoints) this.data.shift()
-    this.maxValue = Math.max(1, ...this.data, this.maxValue * 0.99)
-    this.draw()
-  }
-
-  draw(): void {
-    const ctx = this.ctx
-    const w = this.canvas.width / devicePixelRatio
-    const h = this.canvas.height / devicePixelRatio
-    ctx.clearRect(0, 0, w, h)
-    if (this.data.length < 2) return
-    ctx.strokeStyle = this.color
-    ctx.lineWidth = 2
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    ctx.beginPath()
-    const stepX = w / (this.maxPoints - 1)
-    this.data.forEach((v, i) => {
-      const x = i * stepX
-      const y = h - (v / this.maxValue) * h * 0.9 - h * 0.05
-      if (i === 0) ctx.moveTo(x, y)
-      else ctx.lineTo(x, y)
-    })
-    ctx.stroke()
-    const last = this.data[this.data.length - 1] ?? 0
-    ctx.fillStyle = this.color
-    ctx.font = '10px monospace'
-    ctx.textAlign = 'right'
-    ctx.fillText(this.formatValue(last), w - 4, 14)
-  }
-
-  formatValue(v: number): string {
-    if (v >= 1e9) return (v / 1e9).toFixed(1) + 'G'
-    if (v >= 1e6) return (v / 1e6).toFixed(1) + 'M'
-    if (v >= 1e3) return (v / 1e3).toFixed(1) + 'K'
-    return String(Math.round(v))
-  }
-}
 
 const $id = <T extends HTMLElement = HTMLElement>(root: HTMLElement, id: string): T =>
   root.querySelector('#' + id)!
@@ -268,7 +201,24 @@ const plugin: UiPanelDef = {
       <details class="panel">
         <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🚨 告警规则（码率突变/掉线/高延迟/观看者激增）</summary>
         <div style="margin-top:12px">
-          <div class="row" style="margin-bottom:8px;gap:8px"><button id="alert-add" class="btn primary">新建规则</button></div>
+          <div class="row" style="margin-bottom:8px;gap:8px"><button id="alert-add" class="btn primary" type="button">新建规则</button></div>
+          <form id="alert-form" style="display:none;padding:12px;margin-bottom:10px;border:1px solid var(--xm-border);border-radius:8px;background:var(--xm-panel-soft)">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:8px">
+              <div><label class="label" for="af-name">规则名称</label><input id="af-name" required placeholder="例如：入流码率骤降" style="width:100%"></div>
+              <div><label class="label" for="af-metric">监控指标</label><select id="af-metric" class="btn" style="width:100%"><option value="inboundBps">inboundBps（入流码率）</option><option value="outboundBps">outboundBps（出流码率）</option><option value="readers">readers（观看者数）</option><option value="latencyMs">latencyMs（控制面延迟）</option><option value="droppedFrames">droppedFrames（丢帧）</option></select></div>
+              <div><label class="label" for="af-op">触发条件</label><select id="af-op" class="btn" style="width:100%"><option value="drop_pct">骤降百分比 (drop_pct)</option><option value="rise_pct">骤升百分比 (rise_pct)</option><option value="gt">高于阈值 (gt)</option><option value="lt">低于阈值 (lt)</option></select></div>
+              <div><label class="label" for="af-threshold">阈值</label><input id="af-threshold" type="number" step="any" value="50" style="width:100%"></div>
+              <div><label class="label" for="af-unit">单位</label><input id="af-unit" value="%" placeholder="% / bps / ms" style="width:100%"></div>
+              <div><label class="label" for="af-duration">持续(秒)</label><input id="af-duration" type="number" min="1" max="3600" value="30" style="width:100%"></div>
+              <div><label class="label" for="af-severity">严重级</label><select id="af-severity" class="btn" style="width:100%"><option value="info">info</option><option value="warning" selected>warning</option><option value="critical">critical</option></select></div>
+              <div><label class="label" for="af-webhook">Webhook URL（可选）</label><input id="af-webhook" placeholder="https://..." style="width:100%"></div>
+            </div>
+            <div class="row" style="gap:8px;align-items:center">
+              <label class="label" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input id="af-enabled" type="checkbox" checked> 启用该规则</label>
+              <button id="af-save" class="btn primary" type="submit">保存规则</button>
+              <button id="af-cancel" class="btn" type="button">取消</button>
+            </div>
+          </form>
           <div id="alert-list"></div>
         </div>
       </details>
@@ -661,6 +611,9 @@ const plugin: UiPanelDef = {
       if (sessionDetailTimer !== null) { clearInterval(sessionDetailTimer); sessionDetailTimer = null }
     }
 
+    const isStreamVisible = (): boolean =>
+      document.visibilityState === 'visible' && ctx.activeView?.() === 'stream'
+
     const selectSession = (id: string): void => {
       const sess = allSessions.find((s) => s.id === id)
       if (!sess) return
@@ -670,6 +623,7 @@ const plugin: UiPanelDef = {
       $id(el, 'sess-info').textContent = JSON.stringify(sess, null, 2)
       if (sessionDetailTimer !== null) clearInterval(sessionDetailTimer)
       sessionDetailTimer = setInterval(async () => {
+        if (!isStreamVisible()) return
         try {
           const sessions = await call<{ sessions?: SessionInfo[] }>('mediamtx.sessions.list')
           const updated = (sessions?.sessions ?? []).find((s) => s.id === sess.id)
@@ -679,28 +633,30 @@ const plugin: UiPanelDef = {
       }, 2000)
     }
 
+    let editingAlertIndex: number | null = null
+
+    const closeAlertForm = (): void => {
+      editingAlertIndex = null
+      $id(el, 'alert-form').style.display = 'none'
+    }
+
     const openAlertModal = (index: number | null = null): void => {
-      const editing = index !== null
-      const a: AlertRule = editing ? (alerts[index] ?? {
-        name: '', metric: 'inboundBps', op: 'drop_pct', threshold: 50, unit: '%', duration: 30, severity: 'warning', webhook: '', enabled: true,
-      }) : {
+      editingAlertIndex = index
+      const a: AlertRule = (index !== null ? alerts[index] : undefined) ?? {
         name: '', metric: 'inboundBps', op: 'drop_pct', threshold: 50, unit: '%', duration: 30, severity: 'warning', webhook: '', enabled: true,
       }
-      const name = prompt('规则名称:', a.name)
-      if (!name) return
-      const metric = prompt('监控指标 (inboundBps/outboundBps/readers/latencyMs/droppedFrames):', a.metric) || a.metric
-      const op = prompt('条件 (gt/lt/drop_pct/rise_pct):', a.op) || a.op
-      const threshold = parseFloat(prompt('阈值:', String(a.threshold)) || String(a.threshold))
-      const unit = prompt('单位:', a.unit) || a.unit
-      const duration = parseInt(prompt('持续(秒):', String(a.duration)) || String(a.duration), 10)
-      const severity = prompt('严重级 (info/warning/critical):', a.severity) || a.severity
-      const webhook = prompt('Webhook URL (可选):', a.webhook) || ''
-      const enabled = confirm('启用该规则？')
-      const newAlert: AlertRule = { name, metric, op, threshold, unit, duration, severity, webhook, enabled }
-      if (editing && index !== null) alerts[index] = newAlert
-      else alerts.push(newAlert)
-      saveAlerts(alerts)
-      renderAlerts()
+      $id<HTMLInputElement>(el, 'af-name').value = a.name
+      $id<HTMLSelectElement>(el, 'af-metric').value = a.metric
+      $id<HTMLSelectElement>(el, 'af-op').value = a.op
+      $id<HTMLInputElement>(el, 'af-threshold').value = String(a.threshold)
+      $id<HTMLInputElement>(el, 'af-unit').value = a.unit
+      $id<HTMLInputElement>(el, 'af-duration').value = String(a.duration)
+      $id<HTMLSelectElement>(el, 'af-severity').value = a.severity
+      $id<HTMLInputElement>(el, 'af-webhook').value = a.webhook
+      $id<HTMLInputElement>(el, 'af-enabled').checked = a.enabled
+      $id(el, 'af-save').textContent = index !== null ? '更新规则' : '保存规则'
+      $id(el, 'alert-form').style.display = ''
+      $id<HTMLInputElement>(el, 'af-name').focus()
     }
 
     const renderAlerts = (): void => {
@@ -927,6 +883,28 @@ const plugin: UiPanelDef = {
     })
 
     $id(el, 'alert-add').addEventListener('click', () => openAlertModal(null))
+    $id(el, 'af-cancel').addEventListener('click', closeAlertForm)
+    $id(el, 'alert-form').addEventListener('submit', (e) => {
+      e.preventDefault()
+      const name = $id<HTMLInputElement>(el, 'af-name').value.trim()
+      if (!name) return
+      const newAlert: AlertRule = {
+        name,
+        metric: $id<HTMLSelectElement>(el, 'af-metric').value,
+        op: $id<HTMLSelectElement>(el, 'af-op').value,
+        threshold: parseFloat($id<HTMLInputElement>(el, 'af-threshold').value) || 0,
+        unit: $id<HTMLInputElement>(el, 'af-unit').value.trim() || '%',
+        duration: parseInt($id<HTMLInputElement>(el, 'af-duration').value, 10) || 30,
+        severity: $id<HTMLSelectElement>(el, 'af-severity').value,
+        webhook: $id<HTMLInputElement>(el, 'af-webhook').value.trim(),
+        enabled: $id<HTMLInputElement>(el, 'af-enabled').checked,
+      }
+      if (editingAlertIndex !== null) alerts[editingAlertIndex] = newAlert
+      else alerts.push(newAlert)
+      saveAlerts(alerts)
+      renderAlerts()
+      closeAlertForm()
+    })
     renderAlerts()
 
     $id(el, 'export-csv').addEventListener('click', () => { void exportCSV() })
@@ -936,13 +914,32 @@ const plugin: UiPanelDef = {
       if ((e.target as HTMLElement | null)?.matches('.path-check')) updateBatchButtons()
     })
 
+    const resizeAllCharts = (): void => {
+      for (const ch of Object.values(charts)) ch.resize()
+    }
+
     initCharts()
+    let pollTick = 0
     void refreshAll().then(() => {
-      setInterval(() => { void refreshAll() }, 5000)
       setInterval(async () => {
-        await Promise.allSettled([refreshPaths(), refreshSessions()])
-        await refreshMetrics()
-      }, 3000)
+        if (!isStreamVisible()) return
+        pollTick += 1
+        if (pollTick % 3 === 0) {
+          await refreshAll()
+        } else {
+          await Promise.allSettled([refreshPaths(), refreshSessions()])
+          await refreshMetrics()
+        }
+      }, 4000)
+    })
+    ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
+      if (id === 'stream') {
+        requestAnimationFrame(resizeAllCharts)
+        void refreshAll()
+      }
+    })
+    document.addEventListener('visibilitychange', () => {
+      if (isStreamVisible()) void refreshAll()
     })
   },
 }

@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { deriveOutputPath, diagnoseLiveError } from '../apps/web/src/plugins/lib/live-diagnose.ts'
+import { resolveCanvasColor } from '../apps/web/src/plugins/lib/mini-chart.ts'
+import { filterConfigGroups, groupConfig } from '../apps/web/src/plugins/lib/conf.ts'
 
 describe('live error diagnosis & one-click fixes', () => {
   it('translates SourceOpenFailed into MediaMTX restart action', () => {
@@ -45,6 +47,59 @@ describe('deriveOutputPath helper', () => {
     expect(deriveOutputPath('rtsp://cam.local/live')).toBe('')
     expect(deriveOutputPath('https://example.com/live.m3u8')).toBe('')
     expect(deriveOutputPath('   ')).toBe('')
+  })
+})
+
+describe('resolveCanvasColor helper (dark/light theme canvas fix)', () => {
+  it('resolves CSS custom properties via lookup callback', () => {
+    const tokens: Record<string, string> = {
+      '--xm-accent': '#60a5fa',
+      '--xm-ok': '#34d399',
+    }
+    const lookup = (name: string) => tokens[name] ?? ''
+    expect(resolveCanvasColor('var(--xm-accent)', lookup)).toBe('#60a5fa')
+    expect(resolveCanvasColor('var(--xm-ok)', lookup)).toBe('#34d399')
+  })
+
+  it('uses inline fallback or default fallback when CSS var is missing', () => {
+    const emptyLookup = () => ''
+    expect(resolveCanvasColor('var(--xm-missing, #f59e0b)', emptyLookup)).toBe('#f59e0b')
+    expect(resolveCanvasColor('var(--xm-missing)', emptyLookup, '#ef4444')).toBe('#ef4444')
+  })
+
+  it('passes through literal hex/rgb colors unchanged', () => {
+    expect(resolveCanvasColor('#06b6d4')).toBe('#06b6d4')
+    expect(resolveCanvasColor('rgb(16, 185, 129)')).toBe('rgb(16, 185, 129)')
+    expect(resolveCanvasColor('   ', undefined, '#123456')).toBe('#123456')
+  })
+})
+
+describe('filterConfigGroups helper', () => {
+  const sampleGroups = groupConfig({
+    rtspAddress: ':8554',
+    rtspEncryption: 'no',
+    webrtcAddress: ':8889',
+    recordPath: './recordings/%path',
+    logLevel: 'info',
+  })
+
+  it('returns all groups when query is blank', () => {
+    expect(filterConfigGroups(sampleGroups, '   ')).toEqual(sampleGroups)
+  })
+
+  it('matches by group name or specific key name case-insensitively', () => {
+    const byGroup = filterConfigGroups(sampleGroups, 'RTSP')
+    expect(byGroup).toHaveLength(1)
+    expect(byGroup[0]?.group).toBe('rtsp')
+    expect(byGroup[0]?.fields).toHaveLength(2)
+
+    const byKey = filterConfigGroups(sampleGroups, 'Encryption')
+    expect(byKey).toHaveLength(1)
+    expect(byKey[0]?.fields.map((f) => f.key)).toEqual(['rtspEncryption'])
+  })
+
+  it('returns empty array when nothing matches', () => {
+    expect(filterConfigGroups(sampleGroups, 'nonexistent_key_xyz')).toEqual([])
   })
 })
 

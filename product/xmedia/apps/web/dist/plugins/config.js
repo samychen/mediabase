@@ -70,6 +70,20 @@ function configDiff(config, draft) {
   }
   return out;
 }
+function filterConfigGroups(groups, query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return groups;
+  const matched = [];
+  for (const g of groups) {
+    if (g.group.toLowerCase().includes(q)) {
+      matched.push(g);
+      continue;
+    }
+    const fields = g.fields.filter((f) => f.key.toLowerCase().includes(q));
+    if (fields.length > 0) matched.push({ group: g.group, fields });
+  }
+  return matched;
+}
 const TOKEN_SOON_MS = 10 * 60 * 1e3;
 const plugin = {
   id: "mtxconfig",
@@ -108,11 +122,13 @@ const plugin = {
 
       <div class="panel">
         <h2>全局配置（MediaMTX 上游真相）</h2>
-        <div class="row" style="margin-bottom: 8px">
+        <div class="row" style="margin-bottom: 8px;gap:8px;flex-wrap:wrap;align-items:center">
           <button id="cf-refresh" class="btn">重读</button>
           <button id="cf-save" class="btn primary" disabled>保存 diff</button>
           <button id="cf-reset" class="btn" disabled>还原草稿</button>
           <span id="cf-dirty" class="badge pause" style="display:none"></span>
+          <input id="cf-search" type="search" placeholder="筛选配置键或分组（如 rtsp / record / webrtc）…" style="flex:1 1 240px;min-width:180px">
+          <button id="cf-toggle-all" class="btn" type="button">全部展开</button>
         </div>
         <p class="hint" id="cf-msg" style="color: var(--xm-muted)"></p>
         <div id="cf-groups" style="margin-top: 8px"></div>
@@ -126,6 +142,8 @@ const plugin = {
     let cfg = null;
     let draft = {};
     let cfgSaving = false;
+    let searchQuery = "";
+    let expandAll = false;
     const numText = (v) => typeof v === "number" && Number.isFinite(v) ? String(v) : "";
     const renderGroups = () => {
       const wrap = $id("cf-groups");
@@ -140,10 +158,16 @@ const plugin = {
       const dirtyEl = $id("cf-dirty");
       dirtyEl.style.display = dirtyCount > 0 ? "" : "none";
       dirtyEl.textContent = `待保存 ${dirtyCount} 项`;
-      const groups = groupConfig(cfg);
+      const groups = filterConfigGroups(groupConfig(cfg), searchQuery);
       wrap.innerHTML = "";
+      if (groups.length === 0) {
+        wrap.innerHTML = '<p class="hint">没有匹配的配置键，请尝试其他关键字。</p>';
+        return;
+      }
+      const shouldOpen = expandAll || searchQuery.trim() !== "";
       for (const g of groups) {
         const details = document.createElement("details");
+        if (shouldOpen) details.open = true;
         details.style.cssText = "border: 1px solid var(--xm-border); border-radius: 8px; padding: 6px 10px; margin-bottom: 6px";
         const fields = g.fields.map((f) => {
           const keyHtml = `<span class="label" title="${f.key}" style="font-family: var(--xm-mono)">${f.key}</span>`;
@@ -216,6 +240,15 @@ const plugin = {
     });
     $id("cf-refresh").addEventListener("click", () => {
       void loadConfig();
+    });
+    $id("cf-search").addEventListener("input", (e) => {
+      searchQuery = e.target.value;
+      renderGroups();
+    });
+    $id("cf-toggle-all").addEventListener("click", () => {
+      expandAll = !expandAll;
+      $id("cf-toggle-all").textContent = expandAll ? "全部折叠" : "全部展开";
+      renderGroups();
     });
     let servers = [];
     let activeServer = null;
