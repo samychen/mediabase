@@ -559,6 +559,49 @@ function fmtClock(ts) {
   const ss = String(d.getSeconds()).padStart(2, "0");
   return `${hh}:${mm}:${ss}`;
 }
+const RESTREAM_PLATFORMS = [
+  { id: "bilibili", label: "哔哩哔哩 (Bilibili)", hint: "在 B站直播中心 → 开始直播 中复制「服务器地址」与「串流密钥」（支持 ? 开头参数密钥）" },
+  { id: "douyin", label: "抖音直播", hint: "在抖音直播伴侣 / 开播页获取「推流地址」与「推流码」并粘贴" },
+  { id: "kuaishou", label: "快手直播", hint: "在快手直播伴侣中获取 RTMP 推流地址与串流密钥" },
+  { id: "wechat", label: "微信视频号", hint: "在视频号助手「直播管理」中获取动态 RTMP 推流地址与推流码" },
+  { id: "youtube", label: "YouTube Live", hint: "在 YouTube Studio 直播控制台中复制 Stream URL 与 Stream Key" },
+  { id: "twitch", label: "Twitch", hint: "在 Twitch 创作者仪表板中复制 Ingest Server 与 Stream Key" },
+  { id: "custom", label: "自定义 RTMP / SRT", hint: "支持任意开源 MediaMTX / SRS / Nginx-RTMP 或私有流媒体服务器" }
+];
+const RESTREAM_STORAGE_KEY = "xmedia:live:restream-channels";
+function loadRestreamChannels() {
+  try {
+    const raw = localStorage.getItem(RESTREAM_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((c) => !!c && typeof c.id === "string" && typeof c.serverUrl === "string");
+  } catch {
+    return [];
+  }
+}
+function saveRestreamChannels(channels) {
+  try {
+    localStorage.setItem(RESTREAM_STORAGE_KEY, JSON.stringify(channels));
+  } catch {
+  }
+}
+function buildRestreamOutputUrl(serverUrl, streamKey) {
+  const base = serverUrl.trim();
+  const key = streamKey.trim();
+  if (!base) return key;
+  if (!key) return base;
+  if (key.startsWith("?") || key.startsWith("&")) return `${base}${key}`;
+  const cleanBase = base.replace(/\/+$/, "");
+  const cleanKey = key.replace(/^\/+/, "");
+  return `${cleanBase}/${cleanKey}`;
+}
+function maskStreamKey(key) {
+  const k = key.trim();
+  if (!k) return "（未填密钥）";
+  if (k.length <= 8) return "••••••••";
+  return `${k.slice(0, 4)}••••${k.slice(-4)}`;
+}
 const DEFAULT_OVERLAY_CONFIG = {
   enabled: false,
   mode: "builtin-ograf",
@@ -878,12 +921,18 @@ const plugin = {
     let rightTab = "overlay";
     let tlWindowMin = 10;
     let lastPoolRows = [];
+    let restreamChannels = loadRestreamChannels();
+    const restreamJobs = /* @__PURE__ */ new Map();
+    const restreamErrors = /* @__PURE__ */ new Map();
+    const revealedChannels = /* @__PURE__ */ new Set();
+    let channelsFormPlatform = "bilibili";
     const $ = (id) => el.querySelector("#" + id);
     const escHtml = (v) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const updateRightCount = () => {
       const cnt = el.querySelector("#studio-right-count");
       if (!cnt) return;
-      if (rightTab === "pool") cnt.textContent = String(lastPoolRows.length);
+      if (rightTab === "channels") cnt.textContent = `${restreamJobs.size}/${restreamChannels.length}`;
+      else if (rightTab === "pool") cnt.textContent = String(lastPoolRows.length);
       else if (rightTab === "events") cnt.textContent = String(studioEvents.length);
       else cnt.textContent = cfg.overlay.enabled ? cfg.overlay.visible ? "ON" : "HIDE" : "OFF";
     };
@@ -1289,6 +1338,7 @@ const plugin = {
             <div class="xm-st-card-head">
               <div class="xm-st-segmented">
                 <button type="button" class="xm-st-seg-btn active" data-right-tab="overlay">🎭 包装</button>
+                <button type="button" class="xm-st-seg-btn" data-right-tab="channels">🚀 推流渠道</button>
                 <button type="button" class="xm-st-seg-btn" data-right-tab="pool">📡 多流池</button>
                 <button type="button" class="xm-st-seg-btn" data-right-tab="events">🕒 事件</button>
               </div>
@@ -1297,6 +1347,9 @@ const plugin = {
             <div class="xm-st-right-body">
               <div id="studio-tab-overlay">
                 <div id="overlay-panel"></div>
+              </div>
+              <div id="studio-tab-channels" style="display:none">
+                <div id="channels-panel"></div>
               </div>
               <div id="studio-tab-pool" style="display:none">
                 <table class="jobs" id="pool-table">
@@ -1550,9 +1603,252 @@ const plugin = {
         void pushOverlayCommand("action", { action: "stop" });
       });
     };
+    const startRestreamChannel = async (ch) => {
+      const outUrl = buildRestreamOutputUrl(ch.serverUrl, ch.streamKey);
+      if (!outUrl) {
+        restreamErrors.set(ch.id, "推流地址或密钥为空");
+        renderChannelsPanel();
+        return;
+      }
+      if (!(viewers == null ? void 0 : viewers.publish)) {
+        await refreshViewers();
+      }
+      const ingestUrl = viewers == null ? void 0 : viewers.publish;
+      if (!ingestUrl) {
+        restreamErrors.set(ch.id, "主画面尚未就绪，请先点「开播」");
+        renderChannelsPanel();
+        return;
+      }
+      restreamErrors.delete(ch.id);
+      const jobId = `restream-${ch.id}-${Date.now().toString(36)}`;
+      try {
+        const res = await call("xmedia.publish.start", {
+          input: ingestUrl,
+          output: outUrl,
+          jobId,
+          format: "flv",
+          realtime: false,
+          videoCodec: ch.copyCodec ? "copy" : void 0,
+          audioCodec: ch.copyCodec ? "copy" : void 0
+        });
+        if (res && !res.error) {
+          restreamJobs.set(ch.id, res.jobId ?? jobId);
+          pushStudioEvent("live", "RESTREAM", `开始转推 · ${ch.name}`, ch.platform);
+          void refreshPool();
+        } else {
+          const err = typeof (res == null ? void 0 : res.error) === "string" ? res.error : JSON.stringify((res == null ? void 0 : res.error) ?? "启动失败");
+          restreamErrors.set(ch.id, err);
+          pushStudioEvent("error", "RESTREAM", `转推失败 · ${ch.name}`, err);
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        restreamErrors.set(ch.id, msg);
+        pushStudioEvent("error", "RESTREAM", `转推异常 · ${ch.name}`, msg);
+      }
+      renderChannelsPanel();
+      updateRightCount();
+    };
+    const stopRestreamChannel = async (chId) => {
+      const jobId = restreamJobs.get(chId);
+      if (jobId) {
+        try {
+          await call("xmedia.publish.stop", { jobId });
+        } catch {
+        }
+        restreamJobs.delete(chId);
+        const ch = restreamChannels.find((c) => c.id === chId);
+        pushStudioEvent("live", "RESTREAM", `停止转推 · ${(ch == null ? void 0 : ch.name) ?? chId}`);
+      }
+      renderChannelsPanel();
+      updateRightCount();
+      void refreshPool();
+    };
+    const startEnabledRestreams = async () => {
+      const targets = restreamChannels.filter((c) => c.enabled && !restreamJobs.has(c.id));
+      if (targets.length === 0) return;
+      await Promise.all(targets.map((c) => startRestreamChannel(c)));
+    };
+    const stopAllRestreams = async () => {
+      const entries = Array.from(restreamJobs.entries());
+      if (entries.length === 0) return;
+      await Promise.all(entries.map(([, jobId]) => call("xmedia.publish.stop", { jobId }).catch(() => null)));
+      restreamJobs.clear();
+      renderChannelsPanel();
+      updateRightCount();
+    };
+    const renderChannelsPanel = () => {
+      var _a2, _b2, _c2, _d, _e;
+      const host = el.querySelector("#channels-panel");
+      if (!host) return;
+      const activePreset = RESTREAM_PLATFORMS.find((p) => p.id === channelsFormPlatform) ?? RESTREAM_PLATFORMS[0];
+      const activeCount = restreamJobs.size;
+      host.innerHTML = `
+        <div style="padding:10px;border-radius:10px;background:var(--st-glass-soft);border:1px solid var(--st-border);margin-bottom:10px">
+          <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px;flex-wrap:wrap">
+            <strong style="font-size:12.5px">➕ 添加推流渠道（商业免费 · 本地零转码转发）</strong>
+            <span class="badge ${activeCount > 0 ? "run" : "pause"}">${activeCount > 0 ? `正在转推 ${activeCount} 路` : "待机"}</span>
+          </div>
+          <div class="row" style="gap:6px;margin-bottom:6px;flex-wrap:wrap">
+            <select id="rs-platform" style="flex:1 1 140px">
+              ${RESTREAM_PLATFORMS.map((p) => `<option value="${p.id}" ${p.id === channelsFormPlatform ? "selected" : ""}>${escHtml(p.label)}</option>`).join("")}
+            </select>
+            <input id="rs-name" style="flex:1 1 120px" placeholder="渠道别名（如 主号）">
+          </div>
+          <input id="rs-server" style="width:100%;margin-bottom:6px" placeholder="RTMP 服务器地址（如 rtmp://...）">
+          <div class="row" style="gap:6px;margin-bottom:6px">
+            <input id="rs-key" type="password" class="grow" placeholder="串流密钥 / 推流码（支持 ? 参数）">
+            <button type="button" class="btn" id="rs-key-eye" title="显示/隐藏密钥">👁</button>
+          </div>
+          <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <label class="row" style="gap:5px;align-items:center;font-size:11.5px;cursor:pointer">
+              <input id="rs-copy-codec" type="checkbox" checked> 零转码直推（copy，推荐）
+            </label>
+            <button type="button" class="btn primary" id="rs-add">＋ 添加渠道</button>
+          </div>
+          <div class="hint" style="margin-top:6px;font-size:11px">${escHtml(activePreset.hint)}</div>
+        </div>
+        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px;flex-wrap:wrap">
+          <span class="label" style="font-size:12px">已配置渠道 (${restreamChannels.length})</span>
+          <div class="row" style="gap:6px">
+            <button type="button" class="btn" id="rs-start-all" ${restreamChannels.length === 0 ? "disabled" : ""}>▶ 全部开推</button>
+            <button type="button" class="btn danger" id="rs-stop-all" ${activeCount === 0 ? "disabled" : ""}>■ 全部停止</button>
+          </div>
+        </div>
+        <div id="rs-list">
+          ${restreamChannels.length === 0 ? '<div class="hint" style="padding:10px;text-align:center">暂无推流渠道 —— 支持哔哩哔哩、抖音、快手、微信视频号及任意开源 RTMP 服务器，开播后自动同步转推</div>' : restreamChannels.map((ch) => {
+        var _a3;
+        const pLabel = ((_a3 = RESTREAM_PLATFORMS.find((p) => p.id === ch.platform)) == null ? void 0 : _a3.label) ?? ch.platform;
+        const isLive = restreamJobs.has(ch.id);
+        const err = restreamErrors.get(ch.id) ?? "";
+        const revealed = revealedChannels.has(ch.id);
+        const keyDisplay = revealed ? ch.streamKey : maskStreamKey(ch.streamKey);
+        return `
+                  <div class="xm-clip-card" style="flex-direction:column;align-items:stretch;gap:6px">
+                    <div class="row" style="justify-content:space-between;align-items:center;gap:6px">
+                      <div class="xm-clip-badges" style="margin:0">
+                        <span class="xm-clip-tag ${isLive ? "kind-live" : err ? "kind-error" : ""}">${escHtml(pLabel)}</span>
+                        <strong class="xm-clip-title">${escHtml(ch.name)}</strong>
+                        ${ch.copyCodec ? '<span class="badge pause" style="font-size:10px">copy</span>' : ""}
+                      </div>
+                      <label class="row" style="gap:4px;font-size:11px;cursor:pointer" title="主画面开播时自动同步推流">
+                        <input type="checkbox" data-rs-enable="${escHtml(ch.id)}" ${ch.enabled ? "checked" : ""}> 自动随播
+                      </label>
+                    </div>
+                    <div class="xm-clip-meta" style="word-break:break-all">${escHtml(ch.serverUrl || "（直填完整地址）")} · ${escHtml(keyDisplay)}</div>
+                    ${err ? `<div style="font-size:11px;color:var(--st-red)">⚠ ${escHtml(err)}</div>` : ""}
+                    <div class="row" style="gap:6px;flex-wrap:wrap">
+                      ${isLive ? `<button type="button" class="btn danger" data-rs-stop="${escHtml(ch.id)}">■ 停止</button>` : `<button type="button" class="btn primary" data-rs-start="${escHtml(ch.id)}">▶ 推流</button>`}
+                      <button type="button" class="btn" data-rs-reveal="${escHtml(ch.id)}">${revealed ? "🙈 隐藏" : "👁 密钥"}</button>
+                      <button type="button" class="btn" data-rs-copy="${escHtml(ch.id)}">📋 复制</button>
+                      <button type="button" class="btn" data-rs-del="${escHtml(ch.id)}" style="margin-left:auto">🗑 删除</button>
+                    </div>
+                  </div>
+                `;
+      }).join("")}
+        </div>
+      `;
+      (_a2 = host.querySelector("#rs-platform")) == null ? void 0 : _a2.addEventListener("change", (e) => {
+        channelsFormPlatform = e.target.value;
+        renderChannelsPanel();
+      });
+      (_b2 = host.querySelector("#rs-key-eye")) == null ? void 0 : _b2.addEventListener("click", () => {
+        const keyInput = host.querySelector("#rs-key");
+        if (keyInput) keyInput.type = keyInput.type === "password" ? "text" : "password";
+      });
+      (_c2 = host.querySelector("#rs-add")) == null ? void 0 : _c2.addEventListener("click", () => {
+        var _a3, _b3, _c3, _d2, _e2;
+        const platform = channelsFormPlatform;
+        const presetLabel = ((_a3 = RESTREAM_PLATFORMS.find((p) => p.id === platform)) == null ? void 0 : _a3.label) ?? platform;
+        const name = ((_b3 = host.querySelector("#rs-name")) == null ? void 0 : _b3.value.trim()) || presetLabel;
+        const serverUrl = ((_c3 = host.querySelector("#rs-server")) == null ? void 0 : _c3.value.trim()) || "";
+        const streamKey = ((_d2 = host.querySelector("#rs-key")) == null ? void 0 : _d2.value.trim()) || "";
+        const copyCodec = ((_e2 = host.querySelector("#rs-copy-codec")) == null ? void 0 : _e2.checked) ?? true;
+        if (!serverUrl && !streamKey) {
+          note("请至少填写推流服务器地址或串流密钥", true);
+          return;
+        }
+        restreamChannels.push({
+          id: `ch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          platform,
+          name,
+          serverUrl,
+          streamKey,
+          enabled: true,
+          copyCodec
+        });
+        saveRestreamChannels(restreamChannels);
+        renderChannelsPanel();
+        updateRightCount();
+      });
+      (_d = host.querySelector("#rs-start-all")) == null ? void 0 : _d.addEventListener("click", () => {
+        void Promise.all(restreamChannels.filter((c) => !restreamJobs.has(c.id)).map((c) => startRestreamChannel(c)));
+      });
+      (_e = host.querySelector("#rs-stop-all")) == null ? void 0 : _e.addEventListener("click", () => {
+        void stopAllRestreams();
+      });
+      host.querySelectorAll("input[data-rs-enable]").forEach((chk) => {
+        chk.addEventListener("change", () => {
+          const id = chk.dataset.rsEnable ?? "";
+          const ch = restreamChannels.find((c) => c.id === id);
+          if (ch) {
+            ch.enabled = chk.checked;
+            saveRestreamChannels(restreamChannels);
+          }
+        });
+      });
+      host.querySelectorAll("button[data-rs-start]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const ch = restreamChannels.find((c) => c.id === btn.dataset.rsStart);
+          if (ch) void startRestreamChannel(ch);
+        });
+      });
+      host.querySelectorAll("button[data-rs-stop]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.rsStop ?? "";
+          if (id) void stopRestreamChannel(id);
+        });
+      });
+      host.querySelectorAll("button[data-rs-reveal]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.rsReveal ?? "";
+          if (revealedChannels.has(id)) revealedChannels.delete(id);
+          else revealedChannels.add(id);
+          renderChannelsPanel();
+        });
+      });
+      host.querySelectorAll("button[data-rs-copy]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const ch = restreamChannels.find((c) => c.id === btn.dataset.rsCopy);
+          if (!ch) return;
+          const full = buildRestreamOutputUrl(ch.serverUrl, ch.streamKey);
+          try {
+            await navigator.clipboard.writeText(full);
+            btn.textContent = "✓ 已复制";
+            setTimeout(() => {
+              btn.textContent = "📋 复制";
+            }, 1500);
+          } catch {
+            note("复制失败，请检查浏览器剪贴板权限", true);
+          }
+        });
+      });
+      host.querySelectorAll("button[data-rs-del]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const id = btn.dataset.rsDel ?? "";
+          if (restreamJobs.has(id)) await stopRestreamChannel(id);
+          restreamChannels = restreamChannels.filter((c) => c.id !== id);
+          restreamErrors.delete(id);
+          revealedChannels.delete(id);
+          saveRestreamChannels(restreamChannels);
+          renderChannelsPanel();
+          updateRightCount();
+        });
+      });
+    };
     el.innerHTML = renderHTML(cfg);
     renderTranscodePanel(cfg);
     renderOverlayPanel(cfg);
+    renderChannelsPanel();
     renderWatermarkPanel(cfg);
     renderAuthPanel(cfg);
     renderRecordPanel(cfg);
@@ -2304,6 +2600,7 @@ HLS   ${viewers.hls ?? ""}`;
         }, cfg.monitor.interval);
         await watch();
         void refreshPool();
+        void startEnabledRestreams();
       } else {
         const started = await startPublish();
         if (started && !started.error) {
@@ -2312,6 +2609,7 @@ HLS   ${viewers.hls ?? ""}`;
             void refreshPublish();
           }, cfg.monitor.interval);
           await watch();
+          void startEnabledRestreams();
         }
       }
     };
@@ -2321,6 +2619,7 @@ HLS   ${viewers.hls ?? ""}`;
       $("loop").checked = false;
       syncLoopIntent();
       stopViewer();
+      await stopAllRestreams();
       const jobsToStop = [currentJobId, ...currentMultiJobIds].filter((j) => typeof j === "string" && j !== "");
       for (const jid of jobsToStop) {
         const stopVerb = jid === currentJobId && currentJobKind === "compose" ? "xmedia.compose.stop" : "xmedia.publish.stop";
@@ -2368,6 +2667,18 @@ HLS   ${viewers.hls ?? ""}`;
         return;
       }
       lastPoolRows = rows;
+      let channelsChanged = false;
+      for (const [chId, jid] of Array.from(restreamJobs.entries())) {
+        const match = rows.find((r) => r.jobId === jid);
+        if (match && !match.running) {
+          restreamJobs.delete(chId);
+          if (match.done && !match.ok && match.error) {
+            restreamErrors.set(chId, String(match.error));
+          }
+          channelsChanged = true;
+        }
+      }
+      if (channelsChanged) renderChannelsPanel();
       renderStreamPills();
       updateRightCount();
       if (rows.length === 0) {
@@ -2786,6 +3097,7 @@ HLS   ${viewers.hls ?? ""}`;
           b.classList.toggle("active", b.dataset.rightTab === tab);
         });
         $("studio-tab-overlay").style.display = tab === "overlay" ? "" : "none";
+        $("studio-tab-channels").style.display = tab === "channels" ? "" : "none";
         $("studio-tab-pool").style.display = tab === "pool" ? "" : "none";
         $("studio-tab-events").style.display = tab === "events" ? "" : "none";
         updateRightCount();

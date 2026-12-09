@@ -570,3 +570,70 @@ export function fmtClock(ts: number): string {
   const ss = String(d.getSeconds()).padStart(2, '0')
   return `${hh}:${mm}:${ss}`
 }
+
+export type RestreamPlatformId = 'bilibili' | 'douyin' | 'kuaishou' | 'wechat' | 'youtube' | 'twitch' | 'custom'
+
+export interface RestreamPlatformPreset {
+  id: RestreamPlatformId
+  label: string
+  hint: string
+}
+
+export const RESTREAM_PLATFORMS: RestreamPlatformPreset[] = [
+  { id: 'bilibili', label: '哔哩哔哩 (Bilibili)', hint: '在 B站直播中心 → 开始直播 中复制「服务器地址」与「串流密钥」（支持 ? 开头参数密钥）' },
+  { id: 'douyin', label: '抖音直播', hint: '在抖音直播伴侣 / 开播页获取「推流地址」与「推流码」并粘贴' },
+  { id: 'kuaishou', label: '快手直播', hint: '在快手直播伴侣中获取 RTMP 推流地址与串流密钥' },
+  { id: 'wechat', label: '微信视频号', hint: '在视频号助手「直播管理」中获取动态 RTMP 推流地址与推流码' },
+  { id: 'youtube', label: 'YouTube Live', hint: '在 YouTube Studio 直播控制台中复制 Stream URL 与 Stream Key' },
+  { id: 'twitch', label: 'Twitch', hint: '在 Twitch 创作者仪表板中复制 Ingest Server 与 Stream Key' },
+  { id: 'custom', label: '自定义 RTMP / SRT', hint: '支持任意开源 MediaMTX / SRS / Nginx-RTMP 或私有流媒体服务器' },
+]
+
+export interface RestreamChannel {
+  id: string
+  platform: RestreamPlatformId
+  name: string
+  serverUrl: string
+  streamKey: string
+  enabled: boolean
+  copyCodec: boolean
+}
+
+const RESTREAM_STORAGE_KEY = 'xmedia:live:restream-channels'
+
+export function loadRestreamChannels(): RestreamChannel[] {
+  try {
+    const raw = localStorage.getItem(RESTREAM_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((c): c is RestreamChannel => !!c && typeof c.id === 'string' && typeof c.serverUrl === 'string')
+  } catch {
+    return []
+  }
+}
+
+export function saveRestreamChannels(channels: RestreamChannel[]): void {
+  try {
+    localStorage.setItem(RESTREAM_STORAGE_KEY, JSON.stringify(channels))
+  } catch { /* ignore */ }
+}
+
+export function buildRestreamOutputUrl(serverUrl: string, streamKey: string): string {
+  const base = serverUrl.trim()
+  const key = streamKey.trim()
+  if (!base) return key
+  if (!key) return base
+  if (key.startsWith('?') || key.startsWith('&')) return `${base}${key}`
+  const cleanBase = base.replace(/\/+$/, '')
+  const cleanKey = key.replace(/^\/+/, '')
+  return `${cleanBase}/${cleanKey}`
+}
+
+export function maskStreamKey(key: string): string {
+  const k = key.trim()
+  if (!k) return '（未填密钥）'
+  if (k.length <= 8) return '••••••••'
+  return `${k.slice(0, 4)}••••${k.slice(-4)}`
+}
+
