@@ -353,7 +353,9 @@ const plugin: UiPanelDef = {
     let currentJobKind: 'publish' | 'compose' = 'publish'
     let currentMultiJobIds: string[] = []
     let loopIntent = false
+    let watchingBusy = false
     let autoRepublishBusy = false
+    let consecutiveAutoRepublishFailures = 0
     let engineStale = false
     let charts: Record<string, MiniChart> = {}
     let monLast: { in: number; out: number } | null = null
@@ -908,7 +910,7 @@ const plugin: UiPanelDef = {
         bar.innerHTML = ''
         return
       }
-      const diag = diagnoseLiveError(text)
+      const diag = diagnoseLiveError(text, { loopEnabled: loopIntent })
       if (!diag) {
         bar.classList.remove('show')
         bar.innerHTML = ''
@@ -1379,64 +1381,80 @@ const plugin: UiPanelDef = {
       return { running: true, auto: true }
     }
 
-    async function watch(path?: string): Promise<void> {
+    async function watch(path?: string, isAutoRepublish = false): Promise<boolean> {
       const seq = ++watchSeq
       const live = (): boolean => seq === watchSeq
-      const external = typeof path === 'string' && path !== ''
-      if (external) {
-        const v = await call<ViewersInfo>('xmedia.publish.viewers', { path })
-        if (!v || v.error) { note(`观看地址获取失败: ${JSON.stringify(v?.error ?? v)}`, true); return }
-        viewers = v
-        renderUrls()
-      }
-      if (!viewers) { note('观看地址尚未就绪', true); return }
-      stopViewer()
-
-      let ready: { running: boolean; reason?: string; auto?: boolean } = { running: true }
-      if (!external) {
-        ready = await ensurePublishing()
-        if (!ready.running) { note(ready.reason ?? '未开播', true); return }
-      }
-      note(`等待首帧并连接 WHEP… ${viewers.whep ?? ''}`, false)
-
-      const deadline = Date.now() + 12000
-      const startGrace = ready.auto ? Date.now() + 3000 : 0
-      let detail = ''
-      while (Date.now() < deadline && live()) {
-        try {
-          const handle = await startWhep(viewers.whep ?? '', $<HTMLVideoElement>('video'), { audio: false })
-          if (!live()) { void handle.close(); return }
-          whep = handle
-          note(`直播中（低延迟，媒体直连 MediaMTX）· ${viewers.path ?? path ?? ''}${ready.auto ? ' · 已自动重启发布' : ''}`, false)
-          const observed = handle
-          void waitForFrames($<HTMLVideoElement>('video'), 12000, () => live() && whep === observed).then((ok) => {
-            if (ok || !live() || whep !== observed) return
-            note('已连接但迟迟未出现画面（>12s）：请确认浏览器允许本地 WebRTC/UDP。', true)
-          })
-          return
-        } catch (e) {
-          whep = null
-          detail = e instanceof Error ? e.message : String(e)
-          if (!/no stream/i.test(detail)) break
-          if (external) break
-          const statusVerb = currentJobKind === 'compose' ? 'xmedia.compose.status' : 'xmedia.publish.status'
-          const status = await call<PublishStatus>(statusVerb, jobParam())
-          if (!live()) return
-          if ((!status || status.error || !status.running) && Date.now() >= startGrace) {
-            detail = '推流已结束（片源播完）'
-            break
-          }
-          note(`等待首帧到达 MediaMTX… ${detail}`, false)
-          await wait(400)
+      watchingBusy = true
+      try {
+        const external = typeof path === 'string' && path !== ''
+        if (external) {
+          const v = await call<ViewersInfo>('xmedia.publish.viewers', { path })
+          if (!v || v.error) { note(`观看地址获取失败: ${JSON.stringify(v?.error ?? v)}`, true); return false }
+          viewers = v
+          renderUrls()
         }
-      }
-      if (!live()) return
-      const streamEnded = /推流已结束|播完/.test(detail)
-      if ((isHlsSupported() || nativeHlsSupported()) && !streamEnded) {
-        playHls(`${external ? 'WHEP 失败' : 'WHEP 无可用流'}：${detail} · 自动回退 HLS（hls.js / 原生）· ${viewers.hls ?? ''}`, false, true)
-      } else {
+        if (!viewers) { note('观看地址尚未就绪', true); return false }
+        stopViewer()
+
+        let ready: { running: boolean; reason?: string; auto?: boolean } = { running: true }
+        if (!external) {
+          ready = await ensurePublishing()
+          if (!ready.running) { note(ready.reason ?? '未开播', true); return false }
+        }
+        note(`等待首帧并连接 WHEP… ${viewers.whep ?? ''}`, false)
+
+        const deadline = Date.now() + 12000
+        const startGrace = ready.auto ? Date.now() + 3000 : 0
+        let detail = ''
+        while (Date.now() < deadline && live()) {
+          try {
+            const handle = await startWhep(viewers.whep ?? '', $<HTMLVideoElement>('video'), { audio: false })
+            if (!live()) { void handle.close(); return false }
+            whep = handle
+            consecutiveAutoRepublishFailures = 0
+            note(`直播中（低延迟，媒体直连 MediaMTX）· ${viewers.path ?? path ?? ''}${ready.auto ? ' · 已自动重启发布' : ''}`, false)
+            const observed = handle
+            void waitForFrames($<HTMLVideoElement>('video'), 12000, () => live() && whep === observed).then((ok) => {
+              if (ok || !live() || whep !== observed) return
+              note('已连接但迟迟未出现画面（>12s）：请确认浏览器允许本地 WebRTC/UDP。', true)
+            })
+            return true
+          } catch (e) {
+            whep = null
+            detail = e instanceof Error ? e.message : String(e)
+            if (!/no stream/i.test(detail)) break
+            if (external) break
+            const statusVerb = currentJobKind === 'compose' ? 'xmedia.compose.status' : 'xmedia.publish.status'
+            const status = await call<PublishStatus>(statusVerb, jobParam())
+            if (!live()) return false
+            if ((!status || status.error || !status.running) && Date.now() >= startGrace) {
+              detail = '推流已结束（片源播完）'
+              break
+            }
+            note(`等待首帧到达 MediaMTX… ${detail}`, false)
+            await wait(400)
+          }
+        }
+        if (!live()) return false
+        const streamEnded = /推流已结束|播完/.test(detail)
+        if ((isHlsSupported() || nativeHlsSupported()) && !streamEnded) {
+          consecutiveAutoRepublishFailures = 0
+          playHls(`${external ? 'WHEP 失败' : 'WHEP 无可用流'}：${detail} · 自动回退 HLS（hls.js / 原生）· ${viewers.hls ?? ''}`, false, true)
+          return true
+        }
+        if (streamEnded && loopIntent && !external) {
+          consecutiveAutoRepublishFailures += 1
+          if (isAutoRepublish || consecutiveAutoRepublishFailures >= 2) {
+            if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+            note('片源过短或推流在首帧接通前已结束，已停止自动重推。请更换较长片源或检查输入源后重新「开播」。', true)
+            return false
+          }
+        }
         const hint = external ? '该路径可能已断开。' : '片源播完后 MediaMTX 会移除该 path，请重新点「开播」。'
         note(`WHEP 无可用流/失败：${detail}。${hint}`, true)
+        return false
+      } finally {
+        watchingBusy = false
       }
     }
 
@@ -1499,11 +1517,11 @@ const plugin: UiPanelDef = {
             note('片源已播完（未开启循环推流）。如需反复播放，请勾选「循环推流」后重新开播。', false)
             return value
           }
-          if (autoRepublishBusy) return value
+          if (watchingBusy || autoRepublishBusy) return value
           autoRepublishBusy = true
           note('片源已播完，自动重新发布并重连画面…', false)
           if (whep) { void whep.close(); whep = null }
-          void (async () => { try { await watch() } finally { autoRepublishBusy = false } })()
+          void (async () => { try { await watch(undefined, true) } finally { autoRepublishBusy = false } })()
           return value
         }
         if (!value.running && !value.done && statusTimer !== null) {
@@ -1544,6 +1562,7 @@ const plugin: UiPanelDef = {
 
     const goLive = async (): Promise<void> => {
       syncLoopIntent()
+      consecutiveAutoRepublishFailures = 0
       const input = $<HTMLInputElement>('input').value.trim()
       if (!input) {
         note('请先选择本地视频文件或填写输入流地址', true)
@@ -1582,6 +1601,7 @@ const plugin: UiPanelDef = {
 
     const stopAll = async (): Promise<void> => {
       watchSeq += 1
+      consecutiveAutoRepublishFailures = 0
       $<HTMLInputElement>('loop').checked = false
       syncLoopIntent()
       stopViewer()

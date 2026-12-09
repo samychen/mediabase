@@ -19,6 +19,15 @@ describe('live error diagnosis & one-click fixes', () => {
     expect(diag?.actions.map((a) => a.id)).toEqual(['enable-loop-go', 'retry-go'])
   })
 
+  it('omits enable-loop action when loop is already enabled or auto-republish stopped', () => {
+    const withLoop = diagnoseLiveError('WHEP 无可用流/失败：推流已结束（片源播完）', { loopEnabled: true })
+    expect(withLoop?.actions.map((a) => a.id)).toEqual(['retry-go'])
+
+    const stopped = diagnoseLiveError('片源过短或推流在首帧接通前已结束，已停止自动重推。', { loopEnabled: true })
+    expect(stopped?.summary).toContain('已停止自动循环重推')
+    expect(stopped?.actions.map((a) => a.id)).toEqual(['retry-go'])
+  })
+
   it('translates codec / WHEP errors into HLS fallback action', () => {
     const diag = diagnoseLiveError('WHEP SDP failed: codecs not supported')
     expect(diag).not.toBeNull()
