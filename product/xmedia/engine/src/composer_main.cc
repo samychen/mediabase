@@ -358,6 +358,10 @@ int main(int argc, char** argv) {
   EmitStatus("init", 0);
 
   // Offscreen GLFW + GlScene setup.
+#if defined(__APPLE__) && defined(GLFW_COCOA_MENUBAR)
+  // Prevent GLFW from setting NSApplicationActivationPolicyRegular (Dock icon).
+  glfwInitHint(GLFW_COCOA_MENUBAR, GLFW_FALSE);
+#endif
   if (glfwInit() != GLFW_TRUE) {
     std::fprintf(stderr, "xmedia-composer: glfwInit failed\n");
     return kExitFailure;
