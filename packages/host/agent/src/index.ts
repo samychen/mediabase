@@ -460,7 +460,9 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
       const llm = await resolveLLM()
       const cliTarget = await resolveCliTarget(llm.baseUrl, llm.model, llm.apiKey)
       if (cliTarget.explicit && !cliTarget.cli) {
-        throw RpcError.unavailable('本机未检测到已安装的 opencode / codebuddy / claude CLI；请先安装登录，或配置其他兼容模型接口。')
+        throw RpcError.unavailable('本机未检测到已安装的 opencode / codebuddy / claude CLI；请先安装登录，或配置其他兼容模型接口。', undefined, {
+          messageKey: 'agent.cli.notInstalled',
+        })
       }
       if (cliTarget.cli) {
         const cli = cliTarget.cli
@@ -505,7 +507,10 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         const isDefaultDeepSeek = llm.baseUrl.replace(/\/+$/, '') === config.baseUrl.replace(/\/+$/, '')
         const nonDeepSeekModel = isDefaultDeepSeek && llm.model && !/^deepseek/i.test(llm.model)
         if (nonDeepSeekModel) {
-          throw RpcError.unavailable(`模型 "${llm.model}" 没有独立 HTTP 地址，且本机未检测到 codebuddy/claude CLI。请安装并登录 CodeBuddy CLI（npm i -g @tencent-ai/codebuddy-code && codebuddy），或切换到「OpenCode 免费模型」（免密钥直连）。`)
+          throw RpcError.unavailable(`模型 "${llm.model}" 没有独立 HTTP 地址，且本机未检测到 codebuddy/claude CLI。请安装并登录 CodeBuddy CLI（npm i -g @tencent-ai/codebuddy-code && codebuddy），或切换到「OpenCode 免费模型」（免密钥直连）。`, undefined, {
+            messageKey: 'agent.cli.modelNoEndpoint',
+            messageParams: { model: llm.model },
+          })
         }
         const variable = `${config.envPrefix ?? 'MEDIABASE_'}LLM_KEY`
         throw RpcError.unavailable(`agent: 未配置 LLM key(设置面板或 ${variable} 环境变量；也可直接切换 OpenCode 免费模型或本机已登录 CLI)`, undefined, {
@@ -764,7 +769,9 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         const apiKey = (p.apiKey?.trim() || cur.apiKey).trim()
         const cliTarget = await resolveCliTarget(baseUrl, model, apiKey)
         if (cliTarget.explicit && !cliTarget.cli) {
-          throw RpcError.unavailable('本机未检测到 codebuddy / claude CLI；请执行 npm install -g @tencent-ai/codebuddy-code && codebuddy 登录')
+          throw RpcError.unavailable('本机未检测到 codebuddy / claude CLI；请执行 npm install -g @tencent-ai/codebuddy-code && codebuddy 登录', undefined, {
+            messageKey: 'agent.cli.installCodebuddy',
+          })
         }
         if (cliTarget.cli) {
           const t0 = Date.now()
@@ -775,16 +782,24 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
             timeoutMs: 25_000,
           })
           if (!res.ok) {
-            throw RpcError.unavailable(`${cliTarget.cli.name} 测试失败：${res.answer.slice(0, 240)}`)
+            throw RpcError.unavailable(`${cliTarget.cli.name} 测试失败：${res.answer.slice(0, 240)}`, undefined, {
+              messageKey: 'agent.cli.testFailed',
+              messageParams: { name: cliTarget.cli.name, detail: res.answer.slice(0, 240) },
+            })
           }
           return { ok: true, model: `${model || cliTarget.cli.id} (${cliTarget.cli.id} CLI)`, url: `cli://${cliTarget.cli.id}`, latencyMs: Date.now() - t0 }
         }
         if (!apiKey && requiresKey(baseUrl)) {
           const isDefaultDeepSeek = baseUrl.replace(/\/+$/, '') === config.baseUrl.replace(/\/+$/, '')
           if (isDefaultDeepSeek && model && !/^deepseek/i.test(model)) {
-            throw RpcError.unavailable(`模型 "${model}" 没有独立 HTTP 地址，且本机未检测到 codebuddy/claude CLI。请安装登录 CodeBuddy CLI，或切换到「OpenCode 免费模型」免密钥直连`)
+            throw RpcError.unavailable(`模型 "${model}" 没有独立 HTTP 地址，且本机未检测到 codebuddy/claude CLI。请安装登录 CodeBuddy CLI，或切换到「OpenCode 免费模型」免密钥直连`, undefined, {
+              messageKey: 'agent.cli.modelNoEndpoint',
+              messageParams: { model },
+            })
           }
-          throw RpcError.unavailable('当前使用官方 DeepSeek 默认接口，需填写访问密钥；或切换 OpenCode 免费模型 / 本机已登录 CLI')
+          throw RpcError.unavailable('当前使用官方 DeepSeek 默认接口，需填写访问密钥；或切换 OpenCode 免费模型 / 本机已登录 CLI', undefined, {
+            messageKey: 'agent.deepseekKeyRequired',
+          })
         }
         const url = completionsUrl(baseUrl)
         const t0 = Date.now()
@@ -802,7 +817,10 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
             signal: AbortSignal.timeout(15_000),
           })
         } catch (e) {
-          throw RpcError.unavailable(`无法连接 ${url}：${e instanceof Error ? e.message : String(e)}`)
+          throw RpcError.unavailable(`无法连接 ${url}：${e instanceof Error ? e.message : String(e)}`, undefined, {
+            messageKey: 'agent.unreachable',
+            messageParams: { url, detail: e instanceof Error ? e.message : String(e) },
+          })
         }
         if (!res.ok) {
           const body = await res.text().catch(() => '')
@@ -846,7 +864,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         tags: z.array(z.string()).description('可选标签'),
       }),
       handler: async (p) => {
-        if (!p.content.trim()) throw new RpcError(RpcCode.INVALID_PARAMS, 'agent.memory.add: content 不能为空')
+        if (!p.content.trim()) throw new RpcError(RpcCode.INVALID_PARAMS, 'agent.memory.add: content 不能为空', undefined, { messageKey: 'agent.memoryAddEmpty' })
         return { item: await store.addMemory({ content: p.content, ...(p.category ? { category: p.category } : {}), ...(p.tags ? { tags: p.tags } : {}) }) }
       },
     }),
@@ -877,7 +895,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
       handler: async (p) => {
         const t = p.thread as AgentThreadRecord | undefined
         if (!t || typeof t.id !== 'string' || !Array.isArray(t.messages)) {
-          throw new RpcError(RpcCode.INVALID_PARAMS, 'agent.threads.save: 缺少合法 thread 对象')
+          throw new RpcError(RpcCode.INVALID_PARAMS, 'agent.threads.save: 缺少合法 thread 对象', undefined, { messageKey: 'agent.threadsSaveInvalid' })
         }
         return { thread: await store.saveThread(t) }
       },

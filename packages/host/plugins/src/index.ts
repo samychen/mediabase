@@ -926,7 +926,12 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
       }),
       handler: async (p) => {
         const detail = await market.fetchPackageDetail(p.packageName)
-        if (!detail) throw RpcError.notFound(`未在 npm 找到包详情: ${p.packageName}`)
+        if (!detail) {
+          throw RpcError.notFound(`未在 npm 找到包详情: ${p.packageName}`, undefined, {
+            messageKey: 'plugins.market.packageNotFound',
+            messageParams: { name: p.packageName },
+          })
+        }
         return { detail } }
     }),
     ctx.api.register({
@@ -943,15 +948,15 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
       handler: (p) => {
         const action = p.action ?? 'list'
         if (action === 'add') {
-          if (!p.url) throw RpcError.invalidParams('plugins.market.sources: add 需要 url')
+          if (!p.url) throw RpcError.invalidParams('plugins.market.sources: add 需要 url', undefined, { messageKey: 'plugins.market.sourcesAddNeedsUrl' })
           return { sources: market.addSource({ name: p.name ?? '', url: p.url }) }
         }
         if (action === 'remove') {
-          if (!p.id) throw RpcError.invalidParams('plugins.market.sources: remove 需要 id')
+          if (!p.id) throw RpcError.invalidParams('plugins.market.sources: remove 需要 id', undefined, { messageKey: 'plugins.market.sourcesRemoveNeedsId' })
           return { sources: market.removeSource(p.id) }
         }
         if (action === 'toggle') {
-          if (!p.id || p.enabled === undefined) throw RpcError.invalidParams('plugins.market.sources: toggle 需要 id 与 enabled')
+          if (!p.id || p.enabled === undefined) throw RpcError.invalidParams('plugins.market.sources: toggle 需要 id 与 enabled', undefined, { messageKey: 'plugins.market.sourcesToggleNeedsArgs' })
           return { sources: market.toggleSource(p.id, p.enabled) }
         }
         return { sources: market.listSources() }
@@ -1058,6 +1063,7 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
         try {
           rec = await market.install(p.packageName, p.source)
         } catch (e) {
+          // i18n: forwards
           throw RpcError.invalidParams(e instanceof Error ? e.message : String(e))
         }
         let hotLoaded = false
@@ -1106,7 +1112,12 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
       }),
       handler: async (p) => {
         const rec = market.setEnabled(p.id, p.enabled)
-        if (!rec) throw RpcError.notFound(`未找到已安装插件: ${p.id}`)
+        if (!rec) {
+          throw RpcError.notFound(`未找到已安装插件: ${p.id}`, undefined, {
+            messageKey: 'plugins.market.notInstalled',
+            messageParams: { id: p.id },
+          })
+        }
         let runtimeState = 'not-loaded'
         let adaptedTools: string[] = []
         if (registerMarketEntry(rec)) {
@@ -1142,7 +1153,12 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
       }),
       handler: async (p) => {
         const existing = market.listInstalled().find((r) => r.id === p.id || r.packageName === p.id)
-        if (!existing) throw RpcError.notFound(`未找到已安装插件: ${p.id}`)
+        if (!existing) {
+          throw RpcError.notFound(`未找到已安装插件: ${p.id}`, undefined, {
+            messageKey: 'plugins.market.notInstalled',
+            messageParams: { id: p.id },
+          })
+        }
         const prevEnabled = existing.enabled
         if (loaded.has(existing.id)) await unload(existing.id)
         dshAdapter?.unmount(existing.id)
@@ -1150,6 +1166,7 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
         try {
           rec = await market.install(`${existing.packageName}@latest`, existing.source)
         } catch (e) {
+          // i18n: forwards
           throw RpcError.invalidParams(e instanceof Error ? e.message : String(e))
         }
         if (rec.enabled !== prevEnabled) {
@@ -1194,7 +1211,7 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
       }),
       handler: (p) => {
         ensureToolsServices()
-        if (!cuaBridge) throw new RpcError(RpcCode.UNAVAILABLE, 'tools 服务未就绪，无法配置 Cua Driver')
+        if (!cuaBridge) throw new RpcError(RpcCode.UNAVAILABLE, 'tools 服务未就绪，无法配置 Cua Driver', undefined, { messageKey: 'plugins.cua.toolsUnavailable' })
         cuaBridge.setConfig({
           ...(p.autoConnect !== undefined ? { autoConnect: p.autoConnect } : {}),
           ...(p.autoReconnect !== undefined ? { autoReconnect: p.autoReconnect } : {}),
@@ -1212,10 +1229,11 @@ export function apply(ctx: Context, rawConfig: PluginsConfig = {}): void {
       }),
       handler: async (p) => {
         ensureToolsServices()
-        if (!cuaBridge) throw new RpcError(RpcCode.UNAVAILABLE, 'tools 服务未就绪，无法桥接 Cua Driver')
+        if (!cuaBridge) throw new RpcError(RpcCode.UNAVAILABLE, 'tools 服务未就绪，无法桥接 Cua Driver', undefined, { messageKey: 'plugins.cua.bridgeUnavailable' })
         try {
           return await cuaBridge.connect({ ...(p.binary ? { binary: p.binary } : {}) })
         } catch (e) {
+          // i18n: forwards
           throw new RpcError(RpcCode.UNAVAILABLE, e instanceof Error ? e.message : String(e))
         }
       },

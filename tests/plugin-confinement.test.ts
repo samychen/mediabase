@@ -14,8 +14,9 @@
 //   4. a policy marked `required` FAILS CLOSED when a denial is unavailable, so a
 //      plugin can never run with less confinement than it declared.
 
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { networkInterfaces } from 'node:os'
 import { join, sep } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -294,6 +295,10 @@ export const api = {
       // A refused connection still proves the OS allowed the socket to be opened.
       socket.on('error', (e) => e.code === 'ECONNREFUSED' ? resolve('socket allowed') : reject(e))
     }))
+    // bubblewrap isolates by NAMESPACE, not by denying socket(): loopback is alive
+    // inside the fresh netns, so a refused connect proves nothing there. The honest
+    // observable is the interface SET: an isolated netns has only loopback.
+    await attempt('netns', () => JSON.stringify(Object.keys(networkInterfaces()).sort()))
     return rows
   },
 }
@@ -309,7 +314,7 @@ export function apply(ctx) { ctx.log.info('confined probe started') }
 function probeModule(): string {
   mkdirSync(join(ROOT, 'tests/.tmp-plugins'), { recursive: true })
   const file = join(ROOT, 'tests/.tmp-plugins', `probe-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`)
-  writeFileSync(file, `import { readFileSync, writeFileSync } from 'node:fs'\nimport { execSync } from 'node:child_process'\nimport { join, sep } from 'node:path'\nimport { connect } from 'node:net'\nimport { Worker } from 'node:worker_threads'\n${PROBE_PLUGIN}`)
+  writeFileSync(file, `import { readFileSync, writeFileSync } from 'node:fs'\nimport { networkInterfaces } from 'node:os'\nimport { execSync } from 'node:child_process'\nimport { join, sep } from 'node:path'\nimport { connect } from 'node:net'\nimport { Worker } from 'node:worker_threads'\n${PROBE_PLUGIN}`)
   made.push(file)
   return file
 }
@@ -422,13 +427,34 @@ describe('a confined sandboxed plugin', () => {
       // probe must show that rather than hide it.
       const plan = planConfinement({ read: [ROOT], write: [join(ROOT, '.tmp')], denyNetwork: true })
       if (plan.enforced.network === 'deny') {
-        expect(by('network').allowed, 'network must be denied when the OS layer is active').toBe(false)
+        if (process.platform === 'linux') {
+          // bubblewrap's denial is a fresh network namespace: the child must see ONLY
+          // loopback, and only while this (parent) process itself has an external
+          // interface that makes the comparison meaningful.
+          const parentExternal = Object.keys(networkInterfaces())
+            .filter((n) => n !== 'lo' && !n.startsWith('lo:'))
+          if (parentExternal.length > 0) {
+            const childNs = by('netns')
+            expect(childNs.allowed, 'the child must report its interface set').toBe(true)
+            const childExternal = (JSON.parse(childNs.detail!) as string[])
+              .filter((n) => n !== 'lo' && !n.startsWith('lo:'))
+            expect(childExternal, 'the isolated child must have NO external interface').toEqual([])
+          }
+          // else: the parent itself has no external NIC — namespace comparison is
+          // inconclusive, and pretending to have measured it would be the real lie.
+        } else {
+          expect(by('network').allowed, 'network must be denied when the OS layer is active').toBe(false)
+        }
       } else {
         // Not confined: the child IS allowed to open a socket (nothing listens on
         // port 1, so the connection itself is refused). Reporting this honestly is
         // the point — a plan that cannot deny network must not look like it did.
         expect(by('network').allowed).toBe(true)
         expect(by('network').detail).toBe('socket allowed')
+        if (process.platform === 'linux') {
+          // ...and the child really is in THIS namespace: same interface set as ours.
+          expect(by('netns').detail).toBe(JSON.stringify(Object.keys(networkInterfaces()).sort()))
+        }
         expect(plan.unavailable.some((u) => u.mechanism === 'seatbelt' || u.mechanism === 'bubblewrap')).toBe(true)
       }
 
