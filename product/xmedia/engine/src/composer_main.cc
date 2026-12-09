@@ -53,6 +53,9 @@
 #include "media/ffmpeg/av_includes.h"
 #include "media/ffmpeg/compat.h"
 #include "media/ffmpeg/video_convert.h"
+extern "C" {
+#include <libswscale/swscale.h>
+}
 #include "media/gl/gl_present.h"
 #include "media/gl/gl_scene.h"
 #include "media/media_export.h"
@@ -223,12 +226,14 @@ class BaseVideoReader {
   // Returns nullptr on EOF (unless loop_file_ is enabled) or transient read failure.
   xmedia::base::scoped_refptr<VideoFrame> NextFrame(int64_t pts_ms, int64_t dur_ms) {
     if (!fmt_ || !dec_ || !pkt_ || !raw_) return nullptr;
-    for (int attempts = 0; attempts < 64; ++attempts) {
+    int video_packets = 0;
+    for (int reads = 0; reads < 2048; ++reads) {
       const int recv = avcodec_receive_frame(dec_, raw_);
       if (recv == 0) {
         return ConvertToVideoFrame(pts_ms, dur_ms);
       }
       if (recv != AVERROR(EAGAIN) && recv != AVERROR_EOF) {
+        std::fprintf(stderr, "xmedia-composer: avcodec_receive_frame failed: %d\n", recv);
         return nullptr;
       }
       const int read_ret = av_read_frame(fmt_, pkt_);
@@ -241,14 +246,27 @@ class BaseVideoReader {
         return nullptr;
       }
       if (pkt_->stream_index == video_stream_) {
-        avcodec_send_packet(dec_, pkt_);
+        const int sret = avcodec_send_packet(dec_, pkt_);
+        if (sret < 0 && sret != AVERROR(EAGAIN)) {
+          std::fprintf(stderr, "xmedia-composer: avcodec_send_packet failed: %d\n", sret);
+        }
+        if (++video_packets >= 256) {
+          std::fprintf(stderr, "xmedia-composer: too many video packets without decoded frame\n");
+          av_packet_unref(pkt_);
+          return nullptr;
+        }
       }
       av_packet_unref(pkt_);
     }
+    std::fprintf(stderr, "xmedia-composer: NextFrame exceeded max reads\n");
     return nullptr;
   }
 
   void Close() {
+    if (sws_) {
+      sws_freeContext(sws_);
+      sws_ = nullptr;
+    }
     if (raw_) av_frame_free(&raw_);
     if (pkt_) av_packet_free(&pkt_);
     if (dec_) avcodec_free_context(&dec_);
@@ -258,14 +276,14 @@ class BaseVideoReader {
 
  private:
   xmedia::base::scoped_refptr<VideoFrame> ConvertToVideoFrame(int64_t pts_ms, int64_t dur_ms) {
-    if (!conv_ready_ || src_w_ != raw_->width || src_h_ != raw_->height ||
-        src_fmt_ != raw_->format) {
-      src_w_ = raw_->width;
-      src_h_ = raw_->height;
-      src_fmt_ = raw_->format;
-      conv_ready_ = conv_.Configure(src_w_, src_h_, static_cast<AVPixelFormat>(src_fmt_),
-                                    target_w_, target_h_, AV_PIX_FMT_YUV420P);
-      if (!conv_ready_) return nullptr;
+    if (raw_->width <= 0 || raw_->height <= 0 || raw_->format < 0) return nullptr;
+    sws_ = sws_getCachedContext(
+        sws_, raw_->width, raw_->height, static_cast<AVPixelFormat>(raw_->format),
+        target_w_, target_h_, AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    if (!sws_) {
+      std::fprintf(stderr, "xmedia-composer: sws_getCachedContext failed (%dx%d fmt=%d -> %dx%d)\n",
+                   raw_->width, raw_->height, raw_->format, target_w_, target_h_);
+      return nullptr;
     }
     auto out = VideoFrame::CreateBlackFrame(
         VideoFormat::kI420, Size{target_w_, target_h_},
@@ -280,7 +298,13 @@ class BaseVideoReader {
     dst_ls[1] = out->stride(VideoFrame::kUPlane);
     dst[2] = out->mutable_data(VideoFrame::kVPlane).data();
     dst_ls[2] = out->stride(VideoFrame::kVPlane);
-    if (!conv_.Convert(*raw_, dst.data(), dst_ls.data())) return nullptr;
+    const int scaled_h = sws_scale(
+        sws_, raw_->data, raw_->linesize, 0, raw_->height, dst.data(), dst_ls.data());
+    if (scaled_h != target_h_) {
+      std::fprintf(stderr, "xmedia-composer: sws_scale failed (%dx%d -> %dx%d, got=%d)\n",
+                   raw_->width, raw_->height, target_w_, target_h_, scaled_h);
+      return nullptr;
+    }
     return out;
   }
 
@@ -293,11 +317,7 @@ class BaseVideoReader {
   AVPacket* pkt_ = nullptr;
   AVFrame* raw_ = nullptr;
   int video_stream_ = -1;
-  ff::VideoConverter conv_;
-  bool conv_ready_ = false;
-  int src_w_ = 0;
-  int src_h_ = 0;
-  int src_fmt_ = AV_PIX_FMT_NONE;
+  SwsContext* sws_ = nullptr;
 };
 
 }  // namespace
@@ -550,6 +570,11 @@ int main(int argc, char** argv) {
       if (IsNetworkUrl(args.input)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         continue;
+      }
+      if (frame_index == 0) {
+        std::fprintf(stderr, "xmedia-composer: failed to decode first video frame from %s\n",
+                     args.input.c_str());
+        mux_ok = false;
       }
       break;  // finite non-looping file finished
     }
