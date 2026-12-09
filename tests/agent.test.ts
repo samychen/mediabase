@@ -252,7 +252,11 @@ describe('@mediabase/agent: what it sends', () => {
       expect(sent.body.tool_choice).toBe('auto')
       // OpenAI function names cannot contain dots — the registry name is mapped, and
       // the map is what the loop uses to resolve the call back to a real tool.
-      expect(sent.body.tools?.map((t) => t.function.name).sort()).toEqual(['media_probe', 'python_run'])
+      // The agent plugin ships its own memory tools (agent.memory.*), so they are
+      // part of the live surface too.
+      expect(sent.body.tools?.map((t) => t.function.name).sort()).toEqual([
+        'agent_memory_delete', 'agent_memory_list', 'agent_memory_save', 'media_probe', 'python_run',
+      ])
       const probe = sent.body.tools?.find((t) => t.function.name === 'media_probe')
       expect(probe?.function.description).toBe('读取媒体文件时长与分辨率')
       expect(probe?.function.parameters).toMatchObject({ type: 'object' })
@@ -269,7 +273,10 @@ describe('@mediabase/agent: what it sends', () => {
     const llm = new MockLLM().answer('never')
     await llm.start()
     // No env key and no stored key: the failure must be immediate and local.
-    const fx = await compose(llm.url, { apiKey: '' })
+    // The refusal is scoped to the DEFAULT REMOTE endpoint (requiresKey) — local
+    // endpoints, OpenCode free models and logged-in CLIs need no key — so the
+    // stale test must name that endpoint to reach the refusal path at all.
+    const fx = await compose('https://api.deepseek.com/v1', { apiKey: '', model: 'deepseek-chat' })
     try {
       const failure = await rejection(() => fx.agent.run({ prompt: 'x' }))
       expect(failure.code).toBe(RpcCode.UNAVAILABLE)

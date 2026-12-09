@@ -251,6 +251,7 @@ describe('the shipped rows state the deployment environment', () => {
       envPrefix: 'ctx.env.prefix',
     },
     server: {
+      host: "ctx.env.str('HOST') ?? '0.0.0.0'",
       port: "ctx.env.rawNum('PORT')",
       distIndex: "ctx.env.str('DIST_INDEX')",
       token: "ctx.env.str('TOKEN')",
@@ -272,6 +273,7 @@ describe('the shipped rows state the deployment environment', () => {
     [`${PREFIX}LOG_LEVEL`]: 'debug',
     PORT: '4444',
     [`${PREFIX}DIST_INDEX`]: '/opt/dist/index.html',
+    [`${PREFIX}HOST`]: '10.0.0.5',
     [`${PREFIX}TOKEN`]: 'shared-secret',
     [`${PREFIX}READONLY`]: '1',
     [`${PREFIX}ACL_ALLOW`]: 'api.*, plugins.*',
