@@ -23,6 +23,16 @@
 //       The prompt references {ROOT_DIR}/docs/COMPOSE.md and
 //       {ROOT_DIR}/skills/launch/SKILL.md, hence docs/ + skills/ are
 //       vendored below to keep those references resolvable in-product.
+//   T3  tools/brand_capture.mjs — CORE SEAM. Upstream's loadPlaywright()
+//       only knows the kit layout (web/node_modules/playwright) and a global
+//       npm install; the product image has neither — its Playwright lives in
+//       the Python venv driver, exposed as XMEDIA_PLAYWRIGHT_CORE (the same
+//       seam pw_bake.mjs already uses). The transform injects the CORE
+//       lookup in front of the existing chain and ASSERTS the upstream
+//       function shape, so an upstream rewording turns the gate red.
+//       Missing this file (or Node < 20 for the driver bundle) makes
+//       brand scan silently degrade to static-only rendering — the sync
+//       gate + the Dockerfile node bump keep both halves honest.
 //
 // Usage:  node scripts/sync-studio.mjs            (sync; needs XMEDIA_KIT_SOURCE_DIR)
 //         node scripts/sync-studio.mjs --check    (drift gate: exit 1 on drift)
@@ -75,6 +85,10 @@ const FILES = [
   'tools/studio.py',
   'tools/xmedia.py',
   'tools/xmedia_mcp.py',
+  // brand scan 的无头浏览器捕获器（xmedia.py _browser_brand_capture 的
+  // 子进程脚本）。缺失时品牌扫描静默回退 static——重 JS 站点只剩色板。
+  // 清单里必须带上它：上游 kit 有此文件，产品切片曾因此丢动态渲染。
+  'tools/brand_capture.mjs',
   // server-side feature modules (import closure of the server)
   'tools/agent.py',
   'tools/asr.py',
@@ -133,8 +147,49 @@ function transformHfStudioPy(text) {
   return text
 }
 
+function transformBrandCaptureMjs(text) {
+  // T3 (CORE seam): the product image keeps Playwright in the Python venv
+  // driver (XMEDIA_PLAYWRIGHT_CORE) and has NO global npm playwright — the
+  // same seam pw_bake.mjs resolves first. Inject the CORE lookup ahead of
+  // the kit's web/node_modules → global chain; assert the upstream shape so
+  // a rewording turns the gate red instead of silently losing the seam.
+  const needle = 'function loadPlaywright() {'
+  const occurrences = countOccurrences(text, needle)
+  if (occurrences !== 1) {
+    throw new Error(`T3 守卫: brand_capture.mjs 的 loadPlaywright 出现 ${occurrences} 次（期望 1）——上游结构调整后请重写本变换`)
+  }
+  const orig = [
+    'function loadPlaywright() {',
+    '  const localPw = join(__dir, "web", "node_modules", "playwright");',
+    '  if (existsSync(localPw)) return require(localPw);',
+    '  return require("playwright");',
+    '}',
+  ].join('\n')
+  if (!text.includes(orig)) {
+    throw new Error('T3 守卫: brand_capture.mjs 的 loadPlaywright 原文不匹配——上游调整后请重写本变换')
+  }
+  const patched = [
+    'function loadPlaywright() {',
+    '  // T3 (product): vendored 切片没有自己的 node_modules——与 pw_bake.mjs',
+    '  // 同一接缝：先 XMEDIA_PLAYWRIGHT_CORE（Python playwright 自带的 Node',
+    '  // driver 完整包），再 web/node_modules，最后全局 require。',
+    '  const coreDir = process.env.XMEDIA_PLAYWRIGHT_CORE;',
+    '  if (coreDir) {',
+    '    const corePkg = join(coreDir, "package");',
+    '    if (existsSync(join(corePkg, "package.json"))) return require(corePkg);',
+    '    if (existsSync(coreDir)) return require(coreDir);',
+    '  }',
+    '  const localPw = join(__dir, "web", "node_modules", "playwright");',
+    '  if (existsSync(localPw)) return require(localPw);',
+    '  return require("playwright");',
+    '}',
+  ].join('\n')
+  return text.replace(orig, patched)
+}
+
 const TRANSFORMS = {
   'tools/studio.py': transformHfStudioPy,
+  'tools/brand_capture.mjs': transformBrandCaptureMjs,
 }
 
 // ---- upstream commit (provenance; null when the kit has no commits) ----------
@@ -188,7 +243,7 @@ function syncOnce() {
   }
   const commit = upstreamCommit()
   writeFileSync(SYNC_JSON, `${JSON.stringify({
-    comment: 'HF Studio 切片的同步副本——上游 kit 是唯一真源：改上游 → 重跑 sync-studio → 提交 diff。两处机械变换（T1 bake 接缝 / T2 机器路径守卫）见脚本头注释，--check 闸门盯漂移。',
+    comment: 'HF Studio 切片的同步副本——上游 kit 是唯一真源：改上游 → 重跑 sync-studio → 提交 diff。机械变换（T3 品牌捕获 CORE 接缝 / T2 机器路径守卫）见脚本头注释，--check 闸门盯漂移。',
     upstream: kitSource,
     upstreamCommit: commit,
     syncedAt: new Date().toISOString(),

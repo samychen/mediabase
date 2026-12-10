@@ -58,10 +58,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libatomic1 \
     # For health check
     curl \
-    # Node.js for pw_bake.mjs (iframe export)
-    nodejs \
-    npm \
     && rm -rf /var/lib/apt/lists/*
+
+# Node.js ≥20 for the Playwright driver bundle (pw_bake.mjs / brand_capture.mjs):
+# Ubuntu 24.04 apt only ships node18, and the venv playwright driver refuses to
+# load on it ("Playwright requires Node.js 20 or higher") — brand scan then
+# silently degrades to static-only rendering. Ship a real Node LTS instead.
+RUN curl -fsSL https://registry.npmmirror.com/-/binary/node/v22.14.0/node-v22.14.0-linux-x64.tar.gz \
+    | tar -xz -C /usr/local --strip-components=1 \
+    && node --version && npm --version
 
 # Create Python venv and install deps
 WORKDIR /app

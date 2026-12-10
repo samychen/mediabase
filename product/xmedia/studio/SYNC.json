@@ -1,5 +1,5 @@
 {
-  "comment": "HF Studio 切片的同步副本——上游 kit 是唯一真源：改上游 → 重跑 sync-studio → 提交 diff。两处机械变换（T1 bake 接缝 / T2 机器路径守卫）见脚本头注释，--check 闸门盯漂移。",
+  "comment": "HF Studio 切片的同步副本——上游 kit 是唯一真源：改上游 → 重跑 sync-studio → 提交 diff。机械变换（T3 品牌捕获 CORE 接缝 / T2 机器路径守卫）见脚本头注释，--check 闸门盯漂移。",
   "upstream": "/Users/chensi/develop/xmedia-kit",
   "upstreamCommit": "b98f6c709b6bb5ec3b28ca8bdc7b1c1f85efcce3",
   "syncedAt": "2026-12-05T07:29:52.146Z",
@@ -7,6 +7,7 @@
     "tools/studio.py",
     "tools/xmedia.py",
     "tools/xmedia_mcp.py",
+    "tools/brand_capture.mjs",
     "tools/agent.py",
     "tools/asr.py",
     "tools/compose.py",
