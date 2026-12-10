@@ -269,6 +269,33 @@ describe('@mediabase/agent: what it sends', () => {
     }
   })
 
+  it('refuses the WorkBuddy "auto" pseudo-model locally when no CLI exists', async () => {
+    const llm = new MockLLM().answer('never')
+    await llm.start()
+    // "auto" is a WorkBuddy router name: with no CLI and no models.json endpoint
+    // there is NOTHING that serves it — the old behavior POSTed it to whatever
+    // default endpoint was configured and surfaced an opaque upstream 400.
+    // A deterministically CLI-less machine: empty HOME (no models.json, no
+    // ~/.local/bin) and a stripped PATH (homedir() reads $HOME live).
+    const prevHome = process.env.HOME
+    const prevPath = process.env.PATH
+    process.env.HOME = mkdtempSync(join(tmpdir(), 'agent-no-cli-'))
+    process.env.PATH = '/usr/bin:/bin'
+    try {
+      const fx = await compose('https://api.deepseek.com/v1', { apiKey: '', model: 'auto' })
+      const failure = await rejection(() => fx.agent.run({ prompt: 'x' }))
+      expect(failure.code).toBe(RpcCode.UNAVAILABLE)
+      expect(failure.message).toContain('auto')
+      // the refusal names the paths that CAN work instead of a raw upstream body
+      expect(failure.message).toContain('codebuddy')
+      expect(llm.requests).toHaveLength(0)
+    } finally {
+      await llm.stop()
+      process.env.HOME = prevHome
+      process.env.PATH = prevPath
+    }
+  })
+
   it('refuses without a key, and does not touch the network', async () => {
     const llm = new MockLLM().answer('never')
     await llm.start()

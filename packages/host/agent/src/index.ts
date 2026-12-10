@@ -392,6 +392,25 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
     return ''
   }
 
+  /** WorkBuddy built-in ids ("auto", "hy4", ...) are ROUTER-side names: they are
+    * served either by the local CLI or by an endpoint from a local models.json.
+    * When neither exists, the request would go to whatever default endpoint is
+    * configured and die there as an opaque upstream 400 ("Model is unavailable") —
+    * refuse locally instead, with the paths that can actually work. */
+  async function workBuddyModelNeedsCli(model: string): Promise<boolean> {
+    const target = model.trim().toLowerCase()
+    if (!target) return false
+    try {
+      const wb = await scanWorkBuddyModels()
+      const hit = wb.models.find((m) => m.id.toLowerCase() === target)
+      // CLI-mapped models carry a `cli://` baseUrl and are handled by resolveCliTarget;
+      // a models.json entry carries a real URL. Neither here => nothing can serve it.
+      return hit !== undefined && !hit.baseUrl
+    } catch {
+      return false
+    }
+  }
+
   function requiresKey(baseUrl: string): boolean {
     if (isLocalEndpoint(baseUrl)) return false
     return baseUrl.replace(/\/+$/, '') === config.baseUrl.replace(/\/+$/, '')
@@ -502,6 +521,15 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         } finally {
           activeRuns.delete(run)
         }
+      }
+      if (await workBuddyModelNeedsCli(llm.model) || await workBuddyModelNeedsCli(config.model)) {
+        // Auto/builtin WorkBuddy names are CLI-routed; without a CLI the HTTP
+        // request below would fail as an opaque upstream 400. Say so here.
+        throw RpcError.unavailable(
+            `模型 "${llm.model}" 是 WorkBuddy/CodeBuddy 侧的内置名称，由本机 CLI 或其 models.json 提供端点；当前环境两者都没有，请求注定被网关拒绝（上游 400 "Model is unavailable"）。可行动项：① 本机安装并登录 codebuddy CLI（npm i -g @tencent-ai/codebuddy-code）；② 改选一个有真实端点的模型——OpenCode 免费模型免密钥但按 IP 限流，额度可能已用尽；③ 在下方填入自备密钥的兼容接口。`, undefined, {
+          messageKey: 'agent.modelNeedsCli',
+          messageParams: { model: llm.model },
+        })
       }
       if (!llm.apiKey && requiresKey(llm.baseUrl)) {
         const isDefaultDeepSeek = llm.baseUrl.replace(/\/+$/, '') === config.baseUrl.replace(/\/+$/, '')
@@ -788,6 +816,13 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
             })
           }
           return { ok: true, model: `${model || cliTarget.cli.id} (${cliTarget.cli.id} CLI)`, url: `cli://${cliTarget.cli.id}`, latencyMs: Date.now() - t0 }
+        }
+        if (await workBuddyModelNeedsCli(model)) {
+          throw RpcError.unavailable(
+              `模型 "${model}" 是 WorkBuddy/CodeBuddy 侧的内置名称，由本机 CLI 或其 models.json 提供端点；当前环境两者都没有（上游会直接 400 "Model is unavailable"）。请改选 OpenCode 免费模型（免密钥，按 IP 限流）或自备密钥的兼容接口。`, undefined, {
+            messageKey: 'agent.modelNeedsCli',
+            messageParams: { model },
+          })
         }
         if (!apiKey && requiresKey(baseUrl)) {
           const isDefaultDeepSeek = baseUrl.replace(/\/+$/, '') === config.baseUrl.replace(/\/+$/, '')
