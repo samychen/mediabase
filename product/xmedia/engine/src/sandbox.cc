@@ -56,9 +56,15 @@ void LimitResources() {
 // fails loudly) instead of being permitted. Audit against your xmedia-kit build
 // — a missing entry here surfaces as a (correctly refused) encode failure.
 bool ApplySeccomp() {
+  // __NR_fstat64 exists only on 32-bit ABIs (x86_64 glibc headers name it
+  // __NR_fstat), so each arch-specific alias is gated on its own macro.
   static const int allowed[] = {
       __NR_read, __NR_write, __NR_open, __NR_openat, __NR_close, __NR_lseek,
-      __NR_stat, __NR_lstat, __NR_fstat, __NR_fstat64, __NR_mmap, __NR_munmap,
+      __NR_stat, __NR_lstat, __NR_fstat,
+#ifdef __NR_fstat64
+      __NR_fstat64,
+#endif
+      __NR_mmap, __NR_munmap,
       __NR_brk, __NR_mprotect, __NR_madvise, __NR_futex, __NR_sched_yield,
       __NR_sched_getaffinity, __NR_clone, __NR_clone3, __NR_rt_sigprocmask,
       __NR_rt_sigaction, __NR_rt_sigreturn, __NR_sigaltstack, __NR_getpid,

@@ -55,3 +55,8 @@ packages/**/LICENSE
 
 # the ffmpeg copy prepare-ffmpeg.mjs stages for the packaged app
 packaging/desktop-electron/vendor-ffmpeg/
+
+# local engine build artifacts (xmedia-kit Linux deployment)
+product/xmedia/engine/build-kit/
+product/xmedia/engine/build-linux/
+xmedia-kit-linux/
