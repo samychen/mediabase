@@ -675,3 +675,24 @@ describe('@mediabase/agent: config vocabulary and registration', () => {
     }
   })
 })
+
+describe('WorkBuddy gateway discovery (container deployments)', () => {
+  it('scanWorkBuddyModels falls back to a reachable gateway catalog with real baseUrls', async () => {
+    const { createServer } = await import('node:http')
+    const catalog = { data: [{ id: 'workbuddy-ai/deepseek-v4.1-flash', display_name: 'DeepSeek V4.1 Flash' }] }
+    const srv = createServer((_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(catalog)) })
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r))
+    try {
+      const port = (srv.address() as { port: number }).port
+      const { scanWorkBuddyModels } = await import('../packages/host/agent/src/scanner.ts')
+      // An empty HOME: this branch is the CONTAINER case (no local models.json
+      // anywhere) — on a dev machine the local file would win, as it should.
+      const emptyHome = mkdtempSync(join(tmpdir(), 'wb-gateway-'))
+      const wb = await scanWorkBuddyModels(emptyHome, false, { workbuddyGateway: `http://127.0.0.1:${port}/v1` })
+      const hit = wb.models.find((m) => m.id === 'workbuddy-ai/deepseek-v4.1-flash')
+      expect(hit?.baseUrl).toBe(`http://127.0.0.1:${port}/v1`)
+    } finally {
+      srv.close()
+    }
+  })
+})

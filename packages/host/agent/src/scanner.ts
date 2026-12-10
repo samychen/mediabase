@@ -46,6 +46,14 @@ export interface ScanOptions {
 
 const DEFAULT_OPENCODE_CATALOG_URL = 'https://opencode.ai/inference/v1/models'
 const SCAN_TIMEOUT_MS = 5000
+/**
+ * Where a container deployment can reach the HOST-side WorkBuddy gateway, if the
+ * deployment ships the loopback relay (deploy/wb-relay.mjs + host-gateway).
+ * Probed ONLY when no local models.json exists, with a short timeout: a dev
+ * machine without the relay fails this in milliseconds and falls back to the
+ * builtin preset list exactly as before.
+ */
+const WORKBUDDY_GATEWAY_DISCOVERY = 'http://host.docker.internal:34250/v1'
 
 export const WORKBUDDY_BUILTIN_MODELS: ScannedModel[] = [
   { id: 'auto', name: 'Auto', provider: 'workbuddy', vendor: 'auto', source: 'workbuddy-builtin' },
@@ -187,7 +195,7 @@ export function parseOpenCodeCliOutput(stdout: string): ScannedModel[] {
 /** Parse an OpenAI-compatible `/models` response into ScannedModel items. */
 export function parseModelsApiPayload(
   payload: unknown,
-  provider: 'opencode' | 'endpoint',
+  provider: 'opencode' | 'endpoint' | 'workbuddy',
   sourceLabel: string,
   baseUrl?: string,
   freeOnly = false,
@@ -226,7 +234,7 @@ export function parseModelsApiPayload(
   return out
 }
 
-export async function scanWorkBuddyModels(home = homedir(), includeBuiltin = true): Promise<{ models: ScannedModel[]; sources: string[] }> {
+export async function scanWorkBuddyModels(home = homedir(), includeBuiltin = true, opts: { workbuddyGateway?: string } = {}): Promise<{ models: ScannedModel[]; sources: string[] }> {
   const candidates = [
     { path: join(home, '.workbuddy-ai', 'models.json'), label: '~/.workbuddy-ai/models.json' },
     { path: join(home, '.workbuddy', 'models.json'), label: '~/.workbuddy/models.json' },
@@ -251,6 +259,33 @@ export async function scanWorkBuddyModels(home = homedir(), includeBuiltin = tru
         if (localByKey.has(key)) continue
         localByKey.set(key, m)
         localList.push(m)
+      }
+    }
+  }
+
+  // Container deployments have no ~/.workbuddy*: the models.json lives on the HOST,
+  // whose magpie gateway binds 127.0.0.1 only. When a reachable gateway is known
+  // (deployments relay it), its live catalog REPLACES the builtin preset list —
+  // real ids with real baseUrls, so the presets are usable without any CLI.
+  if (localList.length === 0) {
+    const gateway = (opts.workbuddyGateway ?? WORKBUDDY_GATEWAY_DISCOVERY).trim().replace(/\/+$/, '')
+    if (gateway) {
+      try {
+        const res = await fetch(modelsUrlFrom(gateway), {
+          method: 'GET',
+          headers: { accept: 'application/json' },
+          signal: AbortSignal.timeout(2500),
+        })
+        if (res.ok) {
+          const json = await res.json() as unknown
+          const found = parseModelsApiPayload(json, 'workbuddy', 'workbuddy-gateway', gateway, false)
+          if (found.length > 0) {
+            sources.push(gateway)
+            return { models: found, sources }
+          }
+        }
+      } catch {
+        // no relay / no gateway — fall through to the builtin preset list
       }
     }
   }

@@ -114,6 +114,10 @@ services:
       - LLM_BASE=${LLM_BASE:-}
       - LLM_KEY=${LLM_KEY:-}
       - LLM_MODEL=${LLM_MODEL:-}
+      # The host-side WorkBuddy gateway (magpie, 127.0.0.1:3425) is relayed by
+      # the wb-relay service below; the agent probes it when no models.json
+      # exists in-container, so the WorkBuddy presets become REAL models here.
+      - XMEDIA_WORKBUDDY_GATEWAY=http://host.docker.internal:34250/v1
       # The Studio runs as its own compose container (studio service, :8120):
       # the in-host supervisor would spawn `python3 studio.py` here, and this
       # image has no python3 — disable it instead of duplicating the process.
@@ -122,9 +126,11 @@ services:
       # a coded answer); the bridge binary ships in the image for later use.
       - XMEDIA_ENGINE_AUTO_RESTART=0
       - NODE_ENV=production
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
-      - host-data:/data/mediabase
-      - host-recordings:/data/mediabase/recordings
+      - host-data:/data/xmedia
+      - host-recordings:/data/xmedia/recordings
     ports:
       - "3088:3088"
     depends_on:
@@ -178,6 +184,27 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  # WorkBuddy gateway relay: magpie-gui binds 127.0.0.1:3425 on the HOST and no
+  # docker network path reaches a loopback bind. This one TCP hop (plain Node,
+  # no deps) listens on the bridge network and forwards to the host loopback,
+  # so the agent's WorkBuddy scan finds 35 REAL models inside the container.
+  wb-relay:
+    image: node:22-slim
+    container_name: mediabase-wb-relay
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./deploy/wb-relay.mjs:/relay.mjs:ro
+    command: ["node", "/relay.mjs"]
+    networks:
+      - mediabase-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
 
   # xmedia-bake builder (optional - for Linux export binary)
   # Run separately: docker compose run --rm xmedia-bake-builder

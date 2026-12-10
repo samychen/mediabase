@@ -382,7 +382,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
     const target = modelId.trim().toLowerCase()
     if (!target) return ''
     try {
-      const wb = await scanWorkBuddyModels()
+      const wb = await scanWorkBuddyModels(undefined, true, { workbuddyGateway: workbuddyGatewayFromEnv() })
       const hitWb = wb.models.find((m) => m.id.toLowerCase() === target)
       if (hitWb?.baseUrl) return hitWb.baseUrl
       const oc = await scanOpenCodeFreeModels({ skipCli: true })
@@ -401,7 +401,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
     const target = model.trim().toLowerCase()
     if (!target) return false
     try {
-      const wb = await scanWorkBuddyModels()
+      const wb = await scanWorkBuddyModels(undefined, true, { workbuddyGateway: workbuddyGatewayFromEnv() })
       const hit = wb.models.find((m) => m.id.toLowerCase() === target)
       // CLI-mapped models carry a `cli://` baseUrl and are handled by resolveCliTarget;
       // a models.json entry carries a real URL. Neither here => nothing can serve it.
@@ -409,6 +409,14 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
     } catch {
       return false
     }
+  }
+
+  /** The deployment-relayed WorkBuddy gateway, if this identity configures one
+    * (XMEDIA_WORKBUDDY_GATEWAY / MEDIABASE_WORKBUDDY_GATEWAY). Scanned as a
+    * models.json replacement inside containers. */
+  function workbuddyGatewayFromEnv(): string {
+    const v = process.env[`${config.envPrefix}WORKBUDDY_GATEWAY`]
+    return typeof v === 'string' ? v.trim() : ''
   }
 
   function requiresKey(baseUrl: string): boolean {
@@ -876,6 +884,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         const endpoint = p.endpoint?.trim() || (cur.baseUrl !== config.baseUrl ? cur.baseUrl : '')
         const apiKey = p.apiKey?.trim() || cur.apiKey
         return scanAllModels({
+          ...(workbuddyGatewayFromEnv() ? { workbuddyGateway: workbuddyGatewayFromEnv() } : {}),
           ...(endpoint ? { endpoint } : {}),
           ...(apiKey ? { apiKey } : {}),
         })
