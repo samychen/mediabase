@@ -46,6 +46,11 @@ services:
       dockerfile: Dockerfile.studio
     container_name: mediabase-studio
     restart: unless-stopped
+    # 模型设置公用 xmedia 模型：与 host 服务共用同一套部署环境变量
+    # （LLM_BASE/LLM_KEY/LLM_MODEL，在 .env 或环境中声明）。Studio 内的
+    # 「API 设置」仍可显式覆盖；留空走 Studio 自身回退链。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       - XMEDIA_STUDIO_PROJECTS=/data/projects
       - XMEDIA_PLAYWRIGHT_CORE=/app/venv/lib/python3.12/site-packages/playwright/driver

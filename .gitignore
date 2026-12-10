@@ -23,6 +23,9 @@ product/highlight/engine/models/
 
 # Logs / runtime
 *.log
+
+# Compose deployment overrides (model endpoints/keys live here, never in git)
+.env
 # MediaMTX 运行时产物：自动生成的证书与录像段都是本地产物，不进版本库
 product/xmedia/auto.crt
 product/xmedia/auto.key
