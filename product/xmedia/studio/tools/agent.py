@@ -3,7 +3,8 @@
 #
 # 两级设计（无密钥也能跑完整闭环）：
 #   1. 本地规则引擎：常用中文/英文编辑指令直接改 spec，确定性、零依赖。
-#   2. 可选 LLM：设置 XMEDIA_LLM_ENDPOINT（OpenAI 兼容 /chat/completions）、
+#   2. 可选 LLM：设置 XMEDIA_LLM_ENDPOINT（OpenAI 兼容 /chat/completions 完整
+#      地址，或 base URL——不含路径时自动补 /chat/completions）、
 #      XMEDIA_LLM_API_KEY、XMEDIA_LLM_MODEL 后，规则未命中时转发给模型，
 #      要求模型只回 JSON {"reply", "spec"}；密钥只在服务端，不下发浏览器。
 #      XMEDIA_LLM_BASE / XMEDIA_LLM_KEY 是宿主（mediabase 行级词汇 LLM_BASE /
@@ -231,6 +232,12 @@ def _call_llm_json(messages, llm_config=None, timeout=90, temperature=0.35,
         "XMEDIA_LLM_BASE", "")).strip()
     if not endpoint:
         raise LlmUnavailable("未配置大模型接口地址")
+    # 端点语义归一：kit 约定 XMEDIA_LLM_ENDPOINT 是完整 /chat/completions
+    # 地址，而宿主 LLM_BASE 是 base URL（如 https://api.example.com/v1）。
+    # 模型设置公用 xmedia 模型时同一份配置要同时喂给宿主 agent（自动拼
+    # 路径）与 Studio（此处直接 POST）——不含路径时自动补全，两种形式都兼容。
+    if "chat/completions" not in endpoint:
+        endpoint = endpoint.rstrip("/") + "/chat/completions"
     key = str(cfg.get("api_key") or os.environ.get(
         "XMEDIA_LLM_API_KEY", "") or os.environ.get(
         "XMEDIA_LLM_KEY", "")).strip()
