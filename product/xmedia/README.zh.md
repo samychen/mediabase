@@ -166,7 +166,12 @@ kit 按 `avcodec_find_encoder_by_name` 查找，要的是**编码器名**而非�
 - **监督**：spawn/崩溃事件（`xmedia.studio`）/重启上限/秒退判定都在能力包，
   `ctx.effect` 清理；`python3` 缺失时如实报告未运行（verify 断言）。
 - **agent 对话**：规则引擎开箱即用；`claude`/`codex` CLI 在 PATH 上时自动启用子进程
-  模式（5 轮历史 + 每轮 undo 快照）；可选 LLM 走 `XMEDIA_LLM_ENDPOINT/_API_KEY/_MODEL`。
+  模式（5 轮历史 + 每轮 undo 快照）；可选 LLM 走
+  `XMEDIA_LLM_ENDPOINT/_API_KEY/_MODEL`（`XMEDIA_LLM_BASE/_KEY` 为宿主
+  `LLM_BASE/LLM_KEY` 的等价别名）。**模型设置公用 xmedia 模型**：不再内置
+  DeepSeek 默认型号——宿主能力把 `settings llm.*`（其次行级 `LLM_BASE/LLM_KEY/
+  LLM_MODEL`）经 `XMEDIA_LLM_*` 接缝下发给 Studio 子进程；模型未配置时给出
+  明确的「未配置模型名」错误，DeepSeek 只是 UI 中的一个显式可选项。
 
 **为什么用 `TranscodeJob` 而不是同步 `Transcode()`**：桥接是单线程 stdin 循环，
 同步调用会冻结整条命令通道，导致 `status` / `stop` 无人应答。`TranscodeJob`

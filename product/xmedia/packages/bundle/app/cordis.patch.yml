@@ -69,6 +69,12 @@
         # The Studio's export/storyboard features shell out to the bake CLI;
         # XMEDIA_BAKE_BIN is its documented seam (vendored xmedia.py bake_bin()).
         bakeBinary: !!js ctx.env.str('BAKE_BIN')
+        # 模型设置公用 xmedia 模型：Studio 不再默认 DeepSeek——宿主把模型端点/
+        # 密钥/模型名（settings llm.* 优先，行级 LLM_BASE/LLM_KEY/LLM_MODEL 兜底）
+        # 经 XMEDIA_LLM_* 接缝下发给 Studio 子进程；空字段不下发。
+        llmEndpoint: !!js ctx.env.str('LLM_BASE')
+        llmApiKey: !!js ctx.env.str('LLM_KEY')
+        llmModel: !!js ctx.env.str('LLM_MODEL')
         autoStart: !!js ctx.env.flag('STUDIO_AUTO_START') ?? true
         autoRestart: !!js ctx.env.flag('STUDIO_AUTO_RESTART')
         maxRestarts: !!js ctx.env.num('STUDIO_MAX_RESTARTS')

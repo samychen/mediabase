@@ -6,6 +6,9 @@
 #   2. 可选 LLM：设置 XMEDIA_LLM_ENDPOINT（OpenAI 兼容 /chat/completions）、
 #      XMEDIA_LLM_API_KEY、XMEDIA_LLM_MODEL 后，规则未命中时转发给模型，
 #      要求模型只回 JSON {"reply", "spec"}；密钥只在服务端，不下发浏览器。
+#      XMEDIA_LLM_BASE / XMEDIA_LLM_KEY 是宿主（mediabase 行级词汇 LLM_BASE /
+#      LLM_KEY）的等价别名，按 ENDPOINT/API_KEY → BASE/KEY 顺序回退；
+#      模型名不再内置默认——未配置就明确报错，不悄悄落回任何 DeepSeek 型号。
 #
 # 任何来源的 spec 都必须过 validate_spec() 才允许写回——对应
 # docs/COMPOSE.md 里「agent 不手写 HTML、按 schema 填 spec JSON」的约定。
@@ -221,14 +224,22 @@ def _call_llm_json(messages, llm_config=None, timeout=90, temperature=0.35,
 
     _check_cancel()
     cfg = llm_config if isinstance(llm_config, dict) else {}
+    # XMEDIA_LLM_BASE / XMEDIA_LLM_KEY 是宿主行级词汇的等价别名（Studio 模型
+    # 设置公用 xmedia 模型）；模型名不内置默认——未配置就明确报错。
     endpoint = str(cfg.get("endpoint") or os.environ.get(
-        "XMEDIA_LLM_ENDPOINT", "")).strip()
+        "XMEDIA_LLM_ENDPOINT", "") or os.environ.get(
+        "XMEDIA_LLM_BASE", "")).strip()
     if not endpoint:
         raise LlmUnavailable("未配置大模型接口地址")
     key = str(cfg.get("api_key") or os.environ.get(
-        "XMEDIA_LLM_API_KEY", "")).strip()
+        "XMEDIA_LLM_API_KEY", "") or os.environ.get(
+        "XMEDIA_LLM_KEY", "")).strip()
     model = str(cfg.get("model") or os.environ.get(
-        "XMEDIA_LLM_MODEL", "deepseek-v4-flash")).strip() or "deepseek-v4-flash"
+        "XMEDIA_LLM_MODEL", "")).strip()
+    if not model:
+        raise LlmUnavailable(
+            "未配置模型名：请在 Studio「API 设置」选择模型，或设置 XMEDIA_LLM_MODEL"
+            "（也可由宿主设置 llm.model 统一下发）")
 
     headers = {"Content-Type": "application/json"}
     if key:
@@ -1530,7 +1541,8 @@ def handle(message, spec, spec_dir="", context=None, history=None,
 
     # 8k. Framey 式宽泛意图方向卡片（选项先于开放式追问）
     has_llm_early = bool((llm_config or {}).get("endpoint") or
-                         os.environ.get("XMEDIA_LLM_ENDPOINT", "").strip())
+                         os.environ.get("XMEDIA_LLM_ENDPOINT", "").strip() or
+                         os.environ.get("XMEDIA_LLM_BASE", "").strip())
     if not has_llm_early and re.search(
             r"^(?:帮我)?(?:想|策划|构思|怎么拍).{0,8}(?:视频|短片)?|"
             r"^(?:我想做|打算做|要做)(?:一个|个)?(?:产品)?(?:视频|短片|宣传片)$|"
@@ -1622,7 +1634,8 @@ def handle(message, spec, spec_dir="", context=None, history=None,
 
     # 10. 可选 LLM 兜底（环境变量或 Studio 运行时配置的 OpenAI 兼容 API）
     has_llm = bool((llm_config or {}).get("endpoint") or
-                   os.environ.get("XMEDIA_LLM_ENDPOINT", "").strip())
+                   os.environ.get("XMEDIA_LLM_ENDPOINT", "").strip() or
+                   os.environ.get("XMEDIA_LLM_BASE", "").strip())
     if has_llm:
         try:
             import compose

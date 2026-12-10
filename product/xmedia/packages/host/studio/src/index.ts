@@ -23,6 +23,7 @@ import { RpcCode, RpcError } from '@mediabase/rpc'
 import { parse, z, type Schema } from '@mediabase/schema'
 import type {} from '@mediabase/api'
 import type {} from '@mediabase/log'
+import type {} from '@mediabase/settings'
 import type {} from '@mediabase/tools'
 
 declare module '@deepseek-ai/cordis' {
@@ -51,7 +52,7 @@ export interface XmediaStudioService {
 
 export const name = 'xmedia-studio'
 
-export const inject = ['api', 'capabilities', 'tools', 'log'] as const
+export const inject = ['api', 'capabilities', 'settings', 'tools', 'log'] as const
 
 export interface XmediaStudioConfig {
   /** Interpreter for the vendored Studio server. */
@@ -66,6 +67,12 @@ export interface XmediaStudioConfig {
    *  storyboard-frame features shell out to the bake CLI. Empty = the
    *  Studio's own bake_bin() seam (env > product sibling probe). */
   bakeBinary: string
+  /** 模型设置公用宿主配置：经 XMEDIA_LLM_ENDPOINT/API_KEY/MODEL 下发给 Studio
+   *  子进程。空字段不下发，Studio 走自身三级回退（内存 → 环境变量 → llm.json）；
+   *  模型名不再内置 DeepSeek 默认。 */
+  llmEndpoint: string
+  llmApiKey: string
+  llmModel: string
   autoStart: boolean
   autoRestart: boolean
   maxRestarts: number
@@ -80,6 +87,12 @@ export const Config: Schema<XmediaStudioConfig, XmediaStudioConfig> = z.object({
   homeMode: z.boolean().default(true).description('以 --home 启动:/ 为项目管理页'),
   bakeBinary: z.string().default('')
     .description('烘焙 CLI 绝对路径,经 XMEDIA_BAKE_BIN 传给 Studio(导出/分镜帧);空 = Studio 自身 bake_bin 接缝'),
+  llmEndpoint: z.string().default('')
+    .description('模型端点(模型设置公用宿主配置,经 XMEDIA_LLM_ENDPOINT 下发);空 = Studio 自身回退链'),
+  llmApiKey: z.string().default('')
+    .description('模型密钥(公用宿主配置,经 XMEDIA_LLM_API_KEY 下发);空 = Studio 自身回退链'),
+  llmModel: z.string().default('')
+    .description('模型名(公用宿主配置,经 XMEDIA_LLM_MODEL 下发);不内置默认,未配置由 Studio 明确报错'),
   autoStart: z.boolean().default(true).description('宿主启动时拉起 Studio'),
   autoRestart: z.boolean().default(true).description('Studio 进程退出后自动重启'),
   maxRestarts: z.number().default(3).description('重启次数上限'),
@@ -115,9 +128,48 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
   let child: ChildProcess | null = null
   let restarts = 0
   let disposed = false
+  let starting = false
 
-  function startStudio(): void {
-    if (disposed) return
+  /** Studio 模型设置公用 xmedia 模型：与 @mediabase/agent 的 resolveLLM 同序——
+   *  settings llm.*（设置面板 / Copilot「模型配置」）覆盖行级环境值
+   *  （LLM_BASE/LLM_KEY/LLM_MODEL）；两者皆空的字段不下发——Studio 保持
+   *  自身三级回退；读取失败不阻断启动。 */
+  async function resolveSharedModel(): Promise<Record<string, string>> {
+    const shared: Record<string, string> = {
+      XMEDIA_LLM_ENDPOINT: '',
+      XMEDIA_LLM_API_KEY: '',
+      XMEDIA_LLM_MODEL: '',
+    }
+    try {
+      const [base, key, model] = await Promise.all([
+        ctx.settings.get('llm.base'), ctx.settings.get('llm.key'), ctx.settings.get('llm.model'),
+      ])
+      const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+      shared.XMEDIA_LLM_ENDPOINT = s(base) || config.llmEndpoint
+      shared.XMEDIA_LLM_API_KEY = s(key) || config.llmApiKey
+      shared.XMEDIA_LLM_MODEL = s(model) || config.llmModel
+    } catch (e) {
+      log.warn('读取宿主模型设置失败，Studio 模型走行级配置/自身回退链', { error: String(e) })
+      shared.XMEDIA_LLM_ENDPOINT = config.llmEndpoint
+      shared.XMEDIA_LLM_API_KEY = config.llmApiKey
+      shared.XMEDIA_LLM_MODEL = config.llmModel
+    }
+    return shared
+  }
+
+  async function startStudio(): Promise<void> {
+    if (disposed || starting) return
+    starting = true
+    try {
+      const sharedModel = await resolveSharedModel()
+      if (disposed) return
+      launch(sharedModel)
+    } finally {
+      starting = false
+    }
+  }
+
+  function launch(sharedModel: Record<string, string>): void {
     const args = [config.scriptPath, '--serve', '--home', '--port', String(config.port)]
     // The Studio shells out to ffmpeg/ffprobe and the bake CLI; XMEDIA_BAKE_BIN
     // is its documented seam for the latter (upstream xmedia.py bake_bin()).
@@ -125,6 +177,11 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
     // so the platform default is the bundle entry on macOS and the bare
     // binary on Linux. An explicit BAKE_BIN always wins.
     const env: NodeJS.ProcessEnv = { ...process.env }
+    // 只下发非空的共享模型字段——空值不覆盖继承到的 XMEDIA_LLM_* 环境变量，
+    // 让「未声明的部署环境配置」仍能沿 Studio 自身回退链生效。
+    for (const [name, value] of Object.entries(sharedModel)) {
+      if (value !== '') env[name] = value
+    }
     let bake = config.bakeBinary
     if (bake === '') {
       const appRoot = (ctx.get('appPaths') as { root?: string } | undefined)?.root
@@ -160,7 +217,7 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
       restarts += 1
       const timer = setTimeout(() => {
         timers.delete(timer)
-        if (!disposed) startStudio()
+        if (!disposed) void startStudio()
       }, config.restartDelayMs)
       timers.add(timer)
     })
@@ -192,7 +249,7 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
         throw new RpcError(RpcCode.ENGINE, 'xmedia-studio: capability already disposed')
       }
       stopStudio()
-      startStudio()
+      await startStudio()
       return service.state()
     },
   }
@@ -254,7 +311,7 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
     studio: service.state(),
   })))
 
-  if (config.autoStart) startStudio()
+  if (config.autoStart) void startStudio()
 
   ctx.effect(() => () => {
     disposed = true

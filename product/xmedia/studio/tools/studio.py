@@ -3894,11 +3894,15 @@ class StudioServer:
             except (OSError, ValueError):
                 pass
         ep = str(cfg.get("endpoint") or os.environ.get(
-            "XMEDIA_LLM_ENDPOINT", "")).strip()
+            "XMEDIA_LLM_ENDPOINT", "") or os.environ.get(
+            "XMEDIA_LLM_BASE", "")).strip()
         key = str(cfg.get("api_key") or os.environ.get(
-            "XMEDIA_LLM_API_KEY", "")).strip()
+            "XMEDIA_LLM_API_KEY", "") or os.environ.get(
+            "XMEDIA_LLM_KEY", "")).strip()
+        # 模型设置公用宿主配置：不再内置 DeepSeek 默认型号，未配置即为空，
+        # 由 agent 层在调用时给出明确的「未配置模型名」错误。
         model = str(cfg.get("model") or os.environ.get(
-            "XMEDIA_LLM_MODEL", "deepseek-v4-flash")).strip() or "deepseek-v4-flash"
+            "XMEDIA_LLM_MODEL", "")).strip()
         return {"endpoint": ep, "api_key": key, "model": model,
                 "configured": bool(ep)}
 
@@ -4285,7 +4289,7 @@ class StudioServer:
         return {"job": job_id, "agent": probe["cli"]}
 
     def _llm_agent_chat_thread(self, job, message, model_name, context=None):
-        """后台线程调用已配置的 OpenAI 兼容 API 模型（如 DeepSeek）完成多步创作、TTS 合成与热重组。"""
+        """后台线程调用已配置的 OpenAI 兼容 API 模型完成多步创作、TTS 合成与热重组。"""
         import agent
 
         def _cancelled():

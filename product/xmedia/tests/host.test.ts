@@ -459,6 +459,86 @@ describe('the xmedia HF Studio capability', () => {
   })
 })
 
+// ---- world 1c: the studio SHARES the host model config -----------------------
+//
+// The Studio no longer defaults to any DeepSeek model: the capability hands the
+// host's model config to the child through the XMEDIA_LLM_* env seams. Nothing
+// is stated → nothing is injected (the Studio keeps its own fallback chain and
+// reports "not configured"). Settings (llm.*) override the row env, and a
+// studio restart re-resolves them — the same precedence the agent applies.
+
+/** Poll the fake studio's /api/agent/config until the server answers. */
+async function studioConfig(url: string): Promise<{
+  endpoint: string
+  model: string
+  configured: boolean
+  has_key: boolean
+}> {
+  return waitFor(async () => {
+    const r = await fetch(`${url}api/agent/config`).catch(() => null)
+    return r?.ok
+      ? await r.json() as { endpoint: string; model: string; configured: boolean; has_key: boolean }
+      : false
+  }, 20_000)
+}
+
+describe('the studio shares the xmedia host model config', () => {
+  it('injects nothing when the host states no model (no DeepSeek default)', async () => {
+    const host = await bootXmedia()
+    try {
+      const { url } = await host.rpc.call<{ url: string }>('xmedia.studio.url')
+      expect(await studioConfig(url)).toMatchObject({
+        endpoint: '', model: '', configured: false, has_key: false,
+      })
+    } finally {
+      await host.stop()
+    }
+  })
+
+  it('passes the row env (LLM_BASE/LLM_KEY/LLM_MODEL) to the studio child', async () => {
+    const host = await bootXmedia({
+      XMEDIA_LLM_BASE: 'https://llm.example.com/v1',
+      XMEDIA_LLM_KEY: 'sk-studio-shared',
+      XMEDIA_LLM_MODEL: 'xmedia-shared-model',
+    })
+    try {
+      const { url } = await host.rpc.call<{ url: string }>('xmedia.studio.url')
+      expect(await studioConfig(url)).toMatchObject({
+        endpoint: 'https://llm.example.com/v1',
+        model: 'xmedia-shared-model',
+        configured: true,
+        has_key: true,
+      })
+    } finally {
+      await host.stop()
+    }
+  })
+
+  it('prefers runtime settings (llm.*) and re-resolves them on studio restart', async () => {
+    const host = await bootXmedia({ XMEDIA_LLM_MODEL: 'env-model' })
+    try {
+      const { url } = await host.rpc.call<{ url: string }>('xmedia.studio.url')
+      // 初始 spawn：行级环境值先到（只有模型名，端点未配置）。
+      expect(await studioConfig(url)).toMatchObject({
+        endpoint: '', model: 'env-model', configured: false,
+      })
+      // 运行期改宿主设置 → 重启 Studio：restart 重新解析一次 settings llm.*。
+      await host.rpc.call('settings.set', { key: 'llm.base', value: 'https://settings.example/v1' })
+      await host.rpc.call('settings.set', { key: 'llm.model', value: 'settings-model' })
+      await host.rpc.call('settings.set', { key: 'llm.key', value: 'sk-settings' })
+      await host.rpc.call<{ running: boolean }>('xmedia.studio.restart')
+      expect(await studioConfig(url)).toMatchObject({
+        endpoint: 'https://settings.example/v1',
+        model: 'settings-model',
+        configured: true,
+        has_key: true,
+      })
+    } finally {
+      await host.stop()
+    }
+  })
+})
+
 // ---- world 2: engine binary missing -----------------------------------------
 
 describe('the xmedia host with no engine binary', () => {

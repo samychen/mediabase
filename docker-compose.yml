@@ -52,6 +52,12 @@ services:
       - PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
       - PYTHONUNBUFFERED=1
       - XMEDIA_STUDIO_BIND_HOST=0.0.0.0
+      # 模型设置公用 xmedia 模型：与 host 服务共用同一套部署环境变量
+      # （LLM_BASE/LLM_KEY/LLM_MODEL，在 .env 或环境中声明）。Studio 内的
+      # 「API 设置」仍可显式覆盖；留空走 Studio 自身回退链。
+      - XMEDIA_LLM_ENDPOINT=${LLM_BASE:-}
+      - XMEDIA_LLM_API_KEY=${LLM_KEY:-}
+      - XMEDIA_LLM_MODEL=${LLM_MODEL:-}
     volumes:
       - studio-projects:/data/projects
       - studio-thumbs:/data/thumbs
@@ -103,6 +109,11 @@ services:
       # port maps to nothing.
       - XMEDIA_HOST=0.0.0.0
       - XMEDIA_SERVER_URL=http://mediamtx:9997
+      # 模型设置公用：同一套 LLM_* 变量（宿主能力行读 LLM_BASE/LLM_KEY/LLM_MODEL，
+      # Studio 容器经 XMEDIA_LLM_ENDPOINT 映射同一值，见上方 studio 服务）。
+      - LLM_BASE=${LLM_BASE:-}
+      - LLM_KEY=${LLM_KEY:-}
+      - LLM_MODEL=${LLM_MODEL:-}
       # The Studio runs as its own compose container (studio service, :8120):
       # the in-host supervisor would spawn `python3 studio.py` here, and this
       # image has no python3 — disable it instead of duplicating the process.

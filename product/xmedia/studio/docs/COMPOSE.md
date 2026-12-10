@@ -843,6 +843,11 @@ html_bake 按扩展名定封装）× 帧率（24/30/60）；后台子进程渲�
    回引导文案，不抛「目录不存在」。
 2. **可选 LLM**：环境变量 `XMEDIA_LLM_ENDPOINT`（OpenAI 兼容
    `/chat/completions`）、`XMEDIA_LLM_API_KEY`、`XMEDIA_LLM_MODEL`。
+   `XMEDIA_LLM_BASE` / `XMEDIA_LLM_KEY` 是宿主行级词汇（`LLM_BASE` /
+   `LLM_KEY`）的等价别名，按 ENDPOINT/API_KEY → BASE/KEY 顺序回退——
+   与 mediabase 宿主共用同一套模型配置（Studio 模型设置公用 xmedia 模型）。
+   **模型名不内置默认**：端点或模型未配置时给出明确的「未配置」错误，
+   不悄悄落回任何 DeepSeek 型号；DeepSeek 只是 UI 里一个显式可选项。
    规则未命中时把「指令 + 当前 spec」发给模型，要求只回
    `{"reply","spec"}` JSON。**密钥只在服务端**，不下发浏览器。
 

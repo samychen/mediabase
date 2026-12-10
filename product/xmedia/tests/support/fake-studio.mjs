@@ -13,6 +13,18 @@ const port = Number((portIdx >= 0 ? argv[portIdx + 1] : undefined) ??
   process.env.FAKE_STUDIO_PORT ?? 8120)
 const server = createServer((req, res) => {
   const url = req.url ?? '/'
+  if (url === '/api/agent/config') {
+    // Echo the shared-model env the capability injected (canonical names only;
+    // the key is reported as presence, never as plaintext).
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      endpoint: process.env.XMEDIA_LLM_ENDPOINT ?? '',
+      model: process.env.XMEDIA_LLM_MODEL ?? '',
+      configured: Boolean(process.env.XMEDIA_LLM_ENDPOINT),
+      has_key: Boolean(process.env.XMEDIA_LLM_API_KEY),
+    }))
+    return
+  }
   if (url === '/api/projects') {
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({ projects: [] }))
