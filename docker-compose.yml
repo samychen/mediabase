@@ -88,6 +88,10 @@ services:
       - MEDIABASE_HOME=/data/mediabase
       - MEDIABASE_PROFILE=web
       - MEDIABASE_PORT=3088
+      # The image lays the client out as /app/web/dist (Dockerfile.host), while the
+      # server's source-tree default is <root>/apps/web/dist/index.html — state the
+      # deployment knob or every page answers "web client not built."
+      - MEDIABASE_DIST_INDEX=/app/web/dist/index.html
       - MEDIABASE_STUDIO_URL=http://studio:8120
       - MEDIABASE_MEDIAMTX_API=http://mediamtx:9997
       - MEDIABASE_MEDIAMTX_RTMP=rtmp://mediamtx:1935
