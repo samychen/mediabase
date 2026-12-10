@@ -1397,10 +1397,14 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     if (b === "" || b.includes("deepseek")) return "deepseek";
     return "custom";
   };
+  const cliLogged = (scannedCatalog.clis ?? []).length > 0;
+  const cliOnlyIds = new Set(
+    cliLogged ? [] : scannedCatalog.workbuddy.filter((m) => !m.baseUrl).map((m) => m.id.toLowerCase())
+  );
+  const cliOnlyTag = (id) => cliOnlyIds.has(id.toLowerCase()) ? " · 需本机CLI" : "";
   const renderScannedOption = (m) => {
     const tag = m.vendor && !m.name.toLowerCase().includes(m.vendor.toLowerCase()) ? ` · ${m.vendor}` : "";
-    const noCli = m.provider === "workbuddy" && !m.baseUrl && (scannedCatalog.clis ?? []).length === 0;
-    const cliTag = noCli ? " · 需本机CLI" : "";
+    const cliTag = m.provider === "workbuddy" && !m.baseUrl ? cliOnlyTag(m.id) : "";
     const urlAttr = m.baseUrl ? ` data-base-url="${escHtml(m.baseUrl)}"` : "";
     return `<option value="${escHtml(m.id)}" data-provider="${m.provider}"${urlAttr}>${escHtml(m.name + tag + cliTag)}</option>`;
   };
@@ -1429,7 +1433,7 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
         return true;
       });
       if (uniq.length === 0) return;
-      groups.push(`<optgroup label="${escHtml(label)}">${uniq.map((m) => `<option value="${escHtml(m.id)}">${escHtml(m.label)}</option>`).join("")}</optgroup>`);
+      groups.push(`<optgroup label="${escHtml(label)}">${uniq.map((m) => `<option value="${escHtml(m.id)}">${escHtml(m.label + cliOnlyTag(m.id))}</option>`).join("")}</optgroup>`);
     };
     if (providerId === "workbuddy") {
       addScannedGroup("WorkBuddy 本机已扫描模型", scannedCatalog.workbuddy);
@@ -1455,8 +1459,9 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
       customInp.value = selectedModel;
       customInp.style.display = "none";
     } else if (!selectedModel && allOptions.length > 0) {
-      sel.value = allOptions[0].value;
-      customInp.value = allOptions[0].value;
+      const usable = allOptions.find((o) => !cliOnlyIds.has(o.value.toLowerCase())) ?? allOptions[0];
+      sel.value = usable.value;
+      customInp.value = usable.value;
       customInp.style.display = "none";
     } else {
       sel.value = "__custom__";

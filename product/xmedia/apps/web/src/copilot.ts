@@ -1563,13 +1563,22 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
     return 'custom'
   }
 
+  // Names that CANNOT work in this runtime: a WorkBuddy model with no scanned
+  // endpoint while no CLI is logged in on the host. Presets and scanned rows
+  // alike get labeled, and the preselect skips them — the default choice must
+  // be one that can actually answer.
+  const cliLogged = (scannedCatalog.clis ?? []).length > 0
+  const cliOnlyIds = new Set(
+    cliLogged ? [] : scannedCatalog.workbuddy.filter((m) => !m.baseUrl).map((m) => m.id.toLowerCase()),
+  )
+  const cliOnlyTag = (id: string): string => cliOnlyIds.has(id.toLowerCase()) ? ' · 需本机CLI' : ''
+
   const renderScannedOption = (m: ScannedModelItem): string => {
     const tag = m.vendor && !m.name.toLowerCase().includes(m.vendor.toLowerCase()) ? ` · ${m.vendor}` : ''
     // Honesty in the picker: a WorkBuddy model WITHOUT a scanned endpoint is a
     // CLI-routed name. When no CLI is logged in on the host, picking it lands on
     // the agent's "needs CLI" refusal — say so right on the option.
-    const noCli = m.provider === 'workbuddy' && !m.baseUrl && (scannedCatalog.clis ?? []).length === 0
-    const cliTag = noCli ? ' · 需本机CLI' : ''
+    const cliTag = m.provider === 'workbuddy' && !m.baseUrl ? cliOnlyTag(m.id) : ''
     const urlAttr = m.baseUrl ? ` data-base-url="${escHtml(m.baseUrl)}"` : ''
     return `<option value="${escHtml(m.id)}" data-provider="${m.provider}"${urlAttr}>${escHtml(m.name + tag + cliTag)}</option>`
   }
@@ -1592,7 +1601,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
     const addPresetGroup = (label: string, items: ModelPreset[]): void => {
       const uniq = items.filter((m) => { if (seen.has(m.id)) return false; seen.add(m.id); return true })
       if (uniq.length === 0) return
-      groups.push(`<optgroup label="${escHtml(label)}">${uniq.map((m) => `<option value="${escHtml(m.id)}">${escHtml(m.label)}</option>`).join('')}</optgroup>`)
+      groups.push(`<optgroup label="${escHtml(label)}">${uniq.map((m) => `<option value="${escHtml(m.id)}">${escHtml(m.label + cliOnlyTag(m.id))}</option>`).join('')}</optgroup>`)
     }
 
     if (providerId === 'workbuddy') {
@@ -1621,8 +1630,11 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
       customInp.value = selectedModel
       customInp.style.display = 'none'
     } else if (!selectedModel && allOptions.length > 0) {
-      sel.value = allOptions[0]!.value
-      customInp.value = allOptions[0]!.value
+      // Default to the first USABLE model: a CLI-only name (labeled as such) would
+      // refuse on the very first test/run — a default that cannot work is a trap.
+      const usable = allOptions.find((o) => !cliOnlyIds.has(o.value.toLowerCase())) ?? allOptions[0]!
+      sel.value = usable.value
+      customInp.value = usable.value
       customInp.style.display = 'none'
     } else {
       sel.value = '__custom__'
