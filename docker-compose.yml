@@ -85,18 +85,31 @@ services:
     container_name: mediabase-host
     restart: unless-stopped
     environment:
-      - MEDIABASE_HOME=/data/mediabase
-      - MEDIABASE_PROFILE=web
-      - MEDIABASE_PORT=3088
-      # The image lays the client out as /app/web/dist (Dockerfile.host), while the
-      # server's source-tree default is <root>/apps/web/dist/index.html — state the
-      # deployment knob or every page answers "web client not built."
-      - MEDIABASE_DIST_INDEX=/app/web/dist/index.html
-      - MEDIABASE_STUDIO_URL=http://studio:8120
-      - MEDIABASE_MEDIAMTX_API=http://mediamtx:9997
-      - MEDIABASE_MEDIAMTX_RTMP=rtmp://mediamtx:1935
-      - MEDIABASE_MEDIAMTX_HLS=http://mediamtx:8888
-      - MEDIABASE_MEDIAMTX_WHEP=http://mediamtx:8889
+      # XMEDIA identity: the deployed host is the xmedia product (its profile
+      # stacks @xmedia/bundle-app after the base layer, so the UI carries the
+      # product panels). Its vocabulary is XMEDIA_-prefixed; PORT is the raw
+      # environment-owned name both identities share.
+      - XMEDIA_HOME=/data/xmedia
+      - XMEDIA_PROFILE=web
+      - PORT=3088
+      # The image serves the PRODUCT client at product/xmedia/apps/web/dist
+      # (Dockerfile.host); the source-tree default resolves <root>/apps/web/...
+      # which does not exist in the image layout — state the knob explicitly.
+      - XMEDIA_DIST_INDEX=/app/product/xmedia/apps/web/dist/index.html
+      # MediaMTX control plane for the @xmedia/host-mtx-bridge capability
+      # (media bytes never flow through the host: browser ⇄ MediaMTX direct).
+      # The product patch replaces the server row WHOLE, and its config omits
+      # `host` — without this the gateway binds 127.0.0.1 and the published
+      # port maps to nothing.
+      - XMEDIA_HOST=0.0.0.0
+      - XMEDIA_SERVER_URL=http://mediamtx:9997
+      # The Studio runs as its own compose container (studio service, :8120):
+      # the in-host supervisor would spawn `python3 studio.py` here, and this
+      # image has no python3 — disable it instead of duplicating the process.
+      - XMEDIA_STUDIO_AUTO_START=0
+      # The native C++ engine is optional in this deployment (fake/degraded is
+      # a coded answer); the bridge binary ships in the image for later use.
+      - XMEDIA_ENGINE_AUTO_RESTART=0
       - NODE_ENV=production
     volumes:
       - host-data:/data/mediabase

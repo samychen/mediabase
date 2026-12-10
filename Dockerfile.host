@@ -1,9 +1,14 @@
 # mediabase Host - Node.js application (uses pre-built artifacts)
-# Pre-built artifacts are in ./build/ from local `pnpm run build:host`
+# Pre-built artifacts are in ./build/ from local `pnpm run build:host`.
+# The entry is the XMEDIA product host (build/xmedia-host.cjs): the xmedia
+# profile stacks @xmedia/bundle-app after the base layer, so the deployed UI
+# carries the product panels (live/monitor/stream/...) instead of the bare
+# base shell.
 FROM node:22-slim AS host-runtime
 
 ENV NODE_ENV=production
-ENV MEDIABASE_HOME=/data/mediabase
+ENV XMEDIA_HOME=/data/xmedia
+ENV MEDIABASE_HOME=/data/xmedia
 ENV MEDIABASE_PROFILE=web
 
 WORKDIR /app
@@ -19,8 +24,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Copy entire build directory to preserve relative paths (e.g., build/sandbox.cjs)
 COPY build/ ./build/
 
-# Copy static web assets (if built)
-COPY apps/web/dist/ ./web/dist/
+# Copy static web assets (if built): the BASE page (build/host.cjs) and the
+# PRODUCT page (build/xmedia-host.cjs serves product/xmedia/apps/web/dist).
+COPY apps/web/dist/ ./apps/web/dist/
+COPY product/xmedia/apps/web/dist/ ./product/xmedia/apps/web/dist/
+
+# xmedia engine (built for node:22-slim's glibc) + its libyuv runtime.
+# LD_LIBRARY_PATH ships libyuv.so beside the binary: the bridge is a supervised
+# sidecar, so the env var lands in its environment, not the Node host's.
+COPY xmedia-kit-linux/bin/xmedia-bridge ./product/xmedia/engine/build/xmedia-bridge
+COPY xmedia-kit-linux/lib/libyuv.so ./product/xmedia/engine/build/libyuv.so
+RUN chmod +x ./product/xmedia/engine/build/xmedia-bridge && \
+    mkdir -p ./product/xmedia/engine/build-kit
+ENV LD_LIBRARY_PATH=/app/product/xmedia/engine/build
 
 # Create data directory
 RUN mkdir -p /data/mediabase
@@ -33,4 +49,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:3088/api/health || exit 1
 
 # Use tini for proper signal handling
-ENTRYPOINT ["tini", "--", "node", "build/host.cjs"]
+ENTRYPOINT ["tini", "--", "node", "build/xmedia-host.cjs"]

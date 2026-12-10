@@ -50,6 +50,21 @@ execFileSync(
     `--outfile=${OUT}`, '--log-level=warning'],
   { stdio: 'inherit' },
 )
+// The xmedia product entry: its own identity (XMEDIA_ prefix, its own profile
+// templates) and its own web dist, so the DEPLOYED host composes the product
+// panels instead of the bare base shell.
+const XMEDIA_ENTRY = join(ROOT, 'product/xmedia/apps/cli/src/index.ts')
+const XMEDIA_SOURCE_URL = pathToFileURL(XMEDIA_ENTRY).href
+if (existsSync(XMEDIA_ENTRY)) {
+  execFileSync(
+    esbuildBin,
+    [XMEDIA_ENTRY,
+      '--bundle', '--platform=node', '--format=cjs',
+      `--define:import.meta.url=${JSON.stringify(XMEDIA_SOURCE_URL)}`,
+      '--outfile=' + join(ROOT, 'build/xmedia-host.cjs'), '--log-level=warning'],
+    { stdio: 'inherit' },
+  )
+}
 execFileSync(
   esbuildBin,
   [join(ROOT, 'examples/plugins/hello.ts'),
@@ -74,11 +89,18 @@ execFileSync(
   { stdio: 'inherit' },
 )
 // ------------------------------------------------------------------------- closed runtime
-const BUNDLE_LAYER = join(ROOT, 'packages/bundle/app/cordis.patch.yml')
+// The shipped manifest covers EVERY layer a product profile stacks: the base
+// composition plus, when present, the xmedia product layer (its bundle dir is
+// copied below for the same reason). Extra manifest entries are inert for a
+// profile that does not name those rows, so one manifest serves both identities.
+const BUNDLE_LAYERS = [
+  join(ROOT, 'packages/bundle/app/cordis.patch.yml'),
+  join(ROOT, 'product/xmedia/packages/bundle/app/cordis.patch.yml'),
+].filter((f) => existsSync(f))
 
-/** Every bare row specifier the shipped bundle layer names, in mount order, deduplicated. */
+/** Every bare row specifier the shipped bundle layers name, in mount order, deduplicated. */
 function bareRowNames() {
-  const entries = yaml.load(readFileSync(BUNDLE_LAYER, 'utf8'), { schema: entryListSchema })
+  const entries = BUNDLE_LAYERS.flatMap((f) => yaml.load(readFileSync(f, 'utf8'), { schema: entryListSchema }))
   const names = []
   const walk = (value) => {
     if (Array.isArray(value)) {
@@ -169,7 +191,7 @@ const manifestPath = join(ROOT, 'build/plugins.json')
 writeFileSync(manifestPath, `${JSON.stringify({
   // Explains itself to whoever opens the file in a packaged app.
   note: 'closed runtime for build/host.cjs: bare row specifier -> bundled module (see packages/host/boot (profile-boot))',
-  generatedFrom: 'packages/bundle/app/cordis.patch.yml',
+  generatedFrom: BUNDLE_LAYERS.map((f) => f.replace(`${ROOT}/`, '')),
   plugins,
 }, null, 2)}\n`)
 

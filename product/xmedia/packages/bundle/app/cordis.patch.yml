@@ -112,6 +112,9 @@
 - id: server
   config:
     root: !!js ctx.appPaths.root
+    # Same vocabulary as the base server row: deployments bind through HOST
+    # (a whole-row patch replaces the WHOLE config, so restating it is required).
+    host: !!js ctx.env.str('HOST') ?? '0.0.0.0'
     port: !!js ctx.env.rawNum('PORT') ?? 3092
     distIndex: !!js ctx.env.str('DIST_INDEX')
     token: !!js ctx.env.str('TOKEN')

@@ -21,6 +21,7 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <sys/syscall.h>
+#include <cstddef>  // offsetof: not transitively included on every toolchain
 #endif
 
 namespace xmedia_sandbox {
