@@ -1399,8 +1399,10 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
   };
   const renderScannedOption = (m) => {
     const tag = m.vendor && !m.name.toLowerCase().includes(m.vendor.toLowerCase()) ? ` · ${m.vendor}` : "";
+    const noCli = m.provider === "workbuddy" && !m.baseUrl && (scannedCatalog.clis ?? []).length === 0;
+    const cliTag = noCli ? " · 需本机CLI" : "";
     const urlAttr = m.baseUrl ? ` data-base-url="${escHtml(m.baseUrl)}"` : "";
-    return `<option value="${escHtml(m.id)}" data-provider="${m.provider}"${urlAttr}>${escHtml(m.name + tag)}</option>`;
+    return `<option value="${escHtml(m.id)}" data-provider="${m.provider}"${urlAttr}>${escHtml(m.name + tag + cliTag)}</option>`;
   };
   const renderModelSelect = (providerId, selectedModel) => {
     const preset = PROVIDER_PRESETS.find((p) => p.id === providerId) ?? PROVIDER_PRESETS[PROVIDER_PRESETS.length - 1];
@@ -1509,9 +1511,12 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
         renderModelSelect(curPid, curModel);
         updateModePill();
         const cliList = scannedCatalog.clis ?? [];
+        const wbDirect = scannedCatalog.workbuddy.filter((m) => Boolean(m.baseUrl)).length;
+        const wbCliOnly = scannedCatalog.workbuddy.length - wbDirect;
+        const wbCount = cliList.length === 0 && wbCliOnly > 0 ? `WorkBuddy 可直连 ${wbDirect} · 需本机CLI ${wbCliOnly}` : `WorkBuddy ${scannedCatalog.workbuddy.length} 个`;
         const parts = [
           ...cliList.length > 0 ? [`已登录 CLI(${cliList.map((c) => c.id).join("/")})`] : [],
-          `WorkBuddy ${scannedCatalog.workbuddy.length} 个`,
+          wbCount,
           `OpenCode 免费 ${scannedCatalog.opencode.length} 个`,
           ...scannedCatalog.endpoint.length > 0 ? [`当前接口 ${scannedCatalog.endpoint.length} 个`] : []
         ];

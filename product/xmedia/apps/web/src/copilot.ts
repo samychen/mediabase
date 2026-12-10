@@ -1565,8 +1565,13 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
 
   const renderScannedOption = (m: ScannedModelItem): string => {
     const tag = m.vendor && !m.name.toLowerCase().includes(m.vendor.toLowerCase()) ? ` · ${m.vendor}` : ''
+    // Honesty in the picker: a WorkBuddy model WITHOUT a scanned endpoint is a
+    // CLI-routed name. When no CLI is logged in on the host, picking it lands on
+    // the agent's "needs CLI" refusal — say so right on the option.
+    const noCli = m.provider === 'workbuddy' && !m.baseUrl && (scannedCatalog.clis ?? []).length === 0
+    const cliTag = noCli ? ' · 需本机CLI' : ''
     const urlAttr = m.baseUrl ? ` data-base-url="${escHtml(m.baseUrl)}"` : ''
-    return `<option value="${escHtml(m.id)}" data-provider="${m.provider}"${urlAttr}>${escHtml(m.name + tag)}</option>`
+    return `<option value="${escHtml(m.id)}" data-provider="${m.provider}"${urlAttr}>${escHtml(m.name + tag + cliTag)}</option>`
   }
 
   const renderModelSelect = (providerId: string, selectedModel: string): void => {
@@ -1672,9 +1677,14 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
         renderModelSelect(curPid, curModel)
         updateModePill()
         const cliList = scannedCatalog.clis ?? []
+        const wbDirect = scannedCatalog.workbuddy.filter((m) => Boolean(m.baseUrl)).length
+        const wbCliOnly = scannedCatalog.workbuddy.length - wbDirect
+        const wbCount = cliList.length === 0 && wbCliOnly > 0
+          ? `WorkBuddy 可直连 ${wbDirect} · 需本机CLI ${wbCliOnly}`
+          : `WorkBuddy ${scannedCatalog.workbuddy.length} 个`
         const parts = [
           ...(cliList.length > 0 ? [`已登录 CLI(${cliList.map((c) => c.id).join('/')})`] : []),
-          `WorkBuddy ${scannedCatalog.workbuddy.length} 个`,
+          wbCount,
           `OpenCode 免费 ${scannedCatalog.opencode.length} 个`,
           ...(scannedCatalog.endpoint.length > 0 ? [`当前接口 ${scannedCatalog.endpoint.length} 个`] : []),
         ]
