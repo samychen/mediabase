@@ -1,7 +1,7 @@
 import { MsePlayer, isSafariWebKit } from './lib/mse.js'
 import { chainLocate, chainOffsetMs, chainTotalMs } from './lib/chain.js'
 import { fmtDur } from './lib/_lib.js'
-import { addClipMarker, attachPanZoom, isTypingTarget, loadClipMarkers, removeClipMarker, type PanZoomHandle } from './lib/replay-tools.js'
+import { addClipMarker, attachPanZoom, isTypingTarget, loadClipMarkers, removeClipMarker, runClipExportFlow, type ClipExportPreset, type PanZoomHandle } from './lib/replay-tools.js'
 import type { PlaybackEntry } from './lib/sync-math.js'
 import type { UiPanelDef } from '../types.ts'
 
@@ -65,7 +65,14 @@ const plugin: UiPanelDef = {
           <span id="pl-mark-range" class="label" style="font-family: var(--xm-mono)">入/出点：—</span>
           <input id="pl-mark-tag" size="16" placeholder="标签（如 进球 / 精彩瞬间）">
           <button id="pl-mark-save" class="btn primary" type="button">💾 保存打点片段</button>
+          <select id="pl-export-preset" class="btn" title="剪辑导出预设模板">
+            <option value="lossless">无损快剪 (lossless)</option>
+            <option value="archive_1080p">1080p 归档 (archive_1080p)</option>
+            <option value="social_9x16">竖屏 9:16 (social_9x16)</option>
+          </select>
+          <button id="pl-export-selected" class="btn" type="button" title="导出勾选的打点片段（单段快剪或多段合成集锦 MP4）">✂️ 导出选中 / 合成集锦</button>
         </div>
+        <div id="pl-export-status" style="margin-top: 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px"></div>
         <div id="pl-markers-list" style="margin-top: 10px"></div>
       </div>
 
@@ -149,14 +156,16 @@ const plugin: UiPanelDef = {
         wrap.innerHTML = '<p class="hint">暂无打点片段。播放时按 I / O 标记入出点并保存。</p>'
         return
       }
-      wrap.innerHTML = `<table class="jobs"><thead><tr><th>路径</th><th>区间</th><th>时长</th><th>标签</th><th>操作</th></tr></thead><tbody>` +
+      wrap.innerHTML = `<table class="jobs"><thead><tr><th style="width:28px">选</th><th>路径</th><th>区间</th><th>时长</th><th>标签</th><th>操作</th></tr></thead><tbody>` +
         markers.map((m) => `<tr>
+          <td><input type="checkbox" data-mk-chk="${m.id}"></td>
           <td class="path">${m.path}</td>
           <td class="path">${fmtDur(m.startMs / 1000)} → ${fmtDur(m.endMs / 1000)}</td>
           <td>${fmtDur(m.durationSec)}</td>
           <td>${m.tag || '—'}</td>
           <td>
             <button class="btn" type="button" data-mk-jump="${m.id}">定位</button>
+            <button class="btn" type="button" data-mk-export="${m.id}">导出</button>
             <button class="btn" type="button" data-mk-del="${m.id}" style="color:var(--xm-danger)">删除</button>
           </td>
         </tr>`).join('') + '</tbody></table>'
@@ -339,12 +348,45 @@ const plugin: UiPanelDef = {
       renderMarkers()
     })
 
+    const exportPreset = (): ClipExportPreset => {
+      const v = $id<HTMLSelectElement>('pl-export-preset').value
+      return v === 'archive_1080p' || v === 'social_9x16' ? v : 'lossless'
+    }
+    $id('pl-export-selected').addEventListener('click', () => {
+      const checkedIds = Array.from(el.querySelectorAll<HTMLInputElement>('input[data-mk-chk]:checked'))
+        .map((c) => c.dataset.mkChk)
+        .filter((x): x is string => Boolean(x))
+      const all = loadClipMarkers()
+      const picked = checkedIds.length > 0 ? all.filter((m) => checkedIds.includes(m.id)) : all.slice(0, 1)
+      void runClipExportFlow({
+        call: ctx.call,
+        markers: picked,
+        preset: exportPreset(),
+        statusEl: $id('pl-export-status'),
+        activate: ctx.activate,
+      })
+    })
+
     $id('pl-markers-list').addEventListener('click', (event) => {
       const target = event.target as HTMLElement | null
       const jumpBtn = target?.closest<HTMLButtonElement>('button[data-mk-jump]')
       if (jumpBtn && jumpBtn.dataset.mkJump) {
         const m = loadClipMarkers().find((x) => x.id === jumpBtn.dataset.mkJump)
         if (m) seekToChainMs(m.startMs)
+        return
+      }
+      const expBtn = target?.closest<HTMLButtonElement>('button[data-mk-export]')
+      if (expBtn && expBtn.dataset.mkExport) {
+        const m = loadClipMarkers().find((x) => x.id === expBtn.dataset.mkExport)
+        if (m) {
+          void runClipExportFlow({
+            call: ctx.call,
+            markers: [m],
+            preset: exportPreset(),
+            statusEl: $id('pl-export-status'),
+            activate: ctx.activate,
+          })
+        }
         return
       }
       const delBtn = target?.closest<HTMLButtonElement>('button[data-mk-del]')

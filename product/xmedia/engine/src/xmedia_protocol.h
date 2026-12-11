@@ -28,6 +28,9 @@ inline constexpr std::string_view kComposeStart = "compose.start";
 inline constexpr std::string_view kComposeOverlay = "compose.overlay";
 inline constexpr std::string_view kComposeStatus = "compose.status";
 inline constexpr std::string_view kComposeStop = "compose.stop";
+inline constexpr std::string_view kClipExport = "clip.export";
+inline constexpr std::string_view kClipStatus = "clip.status";
+inline constexpr std::string_view kClipCancel = "clip.cancel";
 
 // Framing per verb (kVerb: reply starts with the verb token, e.g. "hello\t1\t..";
 // kOk: reply starts with "ok\t", e.g. "ok\t{...}").
@@ -48,6 +51,9 @@ inline constexpr Framing kFraming_ComposeStart = Framing::kOk;
 inline constexpr Framing kFraming_ComposeOverlay = Framing::kOk;
 inline constexpr Framing kFraming_ComposeStatus = Framing::kOk;
 inline constexpr Framing kFraming_ComposeStop = Framing::kOk;
+inline constexpr Framing kFraming_ClipExport = Framing::kOk;
+inline constexpr Framing kFraming_ClipStatus = Framing::kOk;
+inline constexpr Framing kFraming_ClipCancel = Framing::kOk;
 
 // Request / response column indices, per verb. Indices are 0-based over the
 // PAYLOAD columns only: a wire line is "<verb>\t<col0>\t<col1>…" (request) or
@@ -205,6 +211,34 @@ enum class ComposeStopReq : int {
 };
 
 enum class ComposeStopRes : int {
+  kStatusJson = 0,
+};
+
+enum class ClipExportReq : int {
+  kJobId = 0,
+  kInputsJson = 1,
+  kOutput = 2,
+  kPreset = 3,
+  kOptionsJson = 4,
+};
+
+enum class ClipExportRes : int {
+  kStatusJson = 0,
+};
+
+enum class ClipStatusReq : int {
+  kJobId = 0,
+};
+
+enum class ClipStatusRes : int {
+  kStatusJson = 0,
+};
+
+enum class ClipCancelReq : int {
+  kJobId = 0,
+};
+
+enum class ClipCancelRes : int {
   kStatusJson = 0,
 };
 

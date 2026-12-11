@@ -283,6 +283,46 @@ export interface XmediaComposeResult extends XmediaComposeStatus {
   viewers: XmediaViewers
 }
 
+export type XmediaClipPreset = 'lossless' | 'archive_1080p' | 'social_9x16'
+
+export interface XmediaClipSegment {
+  url?: string | undefined
+  path?: string | undefined
+  startIso?: string | undefined
+  durationSec?: number | undefined
+}
+
+export interface XmediaClipExportOptions {
+  jobId?: string | undefined
+  inputs?: string[] | undefined
+  clips?: XmediaClipSegment[] | undefined
+  output?: string | undefined
+  preset?: XmediaClipPreset | undefined
+  startSec?: number | undefined
+  durationSec?: number | undefined
+}
+
+export interface XmediaClipStatus {
+  kind: 'clip'
+  running: boolean
+  done: boolean
+  ok: boolean
+  cancelled: boolean
+  progress: number
+  stage: string
+  preset: string
+  output: string
+  inputCount: number
+  error: string
+  elapsedMs: number
+  jobId?: string | undefined
+}
+
+export interface XmediaClipResult extends XmediaClipStatus {
+  jobId: string
+  url: string
+}
+
 export interface XmediaService {
   hello(): Promise<{ protocol: number; engine: string }>
   drainEvents(): Promise<XmediaEvent[]>
@@ -300,6 +340,9 @@ export interface XmediaService {
   composeStatus(options?: { jobId?: string | undefined }): Promise<XmediaComposeResult>
   composeStop(options?: { jobId?: string | undefined }): Promise<XmediaComposeResult>
   composeJobs(): Promise<XmediaComposeResult[]>
+  clipExport(options: XmediaClipExportOptions): Promise<XmediaClipResult>
+  clipStatus(options?: { jobId?: string | undefined }): Promise<XmediaClipResult>
+  clipCancel(options?: { jobId?: string | undefined }): Promise<XmediaClipResult>
   viewers(path?: string): XmediaViewers
   engineState(): XmediaEngineState
   metrics(): MetricsSnapshot & { bake: MetricsSnapshot; compose: MetricsSnapshot }
@@ -408,6 +451,9 @@ export const API_NAMES = [
   'xmedia.compose.status',
   'xmedia.compose.stop',
   'xmedia.compose.jobs',
+  'xmedia.clip.export',
+  'xmedia.clip.status',
+  'xmedia.clip.cancel',
   'xmedia.metrics',
 ] as const
 
@@ -461,6 +507,9 @@ export const TOOL_NAMES = [
   'xmedia.compose.overlay',
   'xmedia.compose.status',
   'xmedia.compose.stop',
+  'xmedia.clip.export',
+  'xmedia.clip.status',
+  'xmedia.clip.cancel',
 ] as const
 
 /**
@@ -555,6 +604,22 @@ const ComposeOverlayParamsS = z.object({
   command: z.union([z.const('data'), z.const('action'), z.const('visible'), z.const('url')])
     .required().description('热控指令:data(更新数据)/action(OGraf 动效)/visible(显隐)/url(热切地址)'),
   payload: z.dict(z.any()).description('指令负载 JSON 对象'),
+})
+const ClipSegmentS = z.object({
+  url: z.string().description('直接输入 URI（本地文件或 MediaMTX playback URL）'),
+  path: z.string().description('MediaMTX 录制路径名（配合 startIso + durationSec 自动拼接 playback URL）'),
+  startIso: z.string().description('片段起始 ISO 时间戳'),
+  durationSec: z.number().min(0.1).max(86400).description('片段时长（秒）'),
+})
+const ClipExportParamsS = z.object({
+  jobId: z.string().description('导出任务 ID;省略则由宿主生成'),
+  inputs: z.array(z.string()).description('直接传入的输入 URI 列表（单段快剪或多段拼接）'),
+  clips: z.array(ClipSegmentS).description('结构化录像片段列表（自动展开为 MediaMTX playback URL）'),
+  output: z.string().description('输出 MP4 绝对路径;省略则输出到宿主临时导出目录'),
+  preset: z.union([z.const('lossless'), z.const('archive_1080p'), z.const('social_9x16')])
+    .description('导出模板:lossless(无损快剪)/archive_1080p(1080p归档)/social_9x16(竖屏9:16)'),
+  startSec: z.number().min(0).description('单段本地文件裁切起始秒数（可选）'),
+  durationSec: z.number().min(0).description('单段本地文件裁切时长秒数（可选）'),
 })
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1828,6 +1893,145 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     return list.filter((item): item is XmediaComposeResult => item !== null)
   }
 
+  // ---- clip: offline fast-cut, highlight concat & preset transcode ----------
+  const clips = new Map<string, { output: string }>()
+  const clipRoutes = new Map<string, { dispose: () => void }>()
+  let lastClipId: string | null = null
+
+  function playbackBaseUrl(): string {
+    try {
+      const u = new URL(config.mtxApiBase)
+      u.port = '9996'
+      u.pathname = ''
+      return trimEnd(u.toString())
+    } catch {
+      return trimEnd(config.mtxApiBase).replace(/:9997$/, ':9996')
+    }
+  }
+
+  function ensureClipRoute(jobId: string, output: string): string {
+    if (output === '' || !existsSync(output)) return ''
+    if (clipRoutes.has(jobId)) return `/api/xmedia.clip.${jobId}`
+    const dispose = ctx.api.route({
+      name: `xmedia.clip.${jobId}`,
+      description: `剪辑导出任务 ${jobId} 的成片(支持 Range)`,
+      handler: (range) => serveFile(output, range),
+    })
+    clipRoutes.set(jobId, { dispose })
+    while (clipRoutes.size > MAX_BAKE_ROUTES) {
+      const oldest = clipRoutes.keys().next()
+      if (oldest.done === true) break
+      clipRoutes.get(oldest.value)?.dispose()
+      clipRoutes.delete(oldest.value)
+    }
+    return `/api/xmedia.clip.${jobId}`
+  }
+
+  function asClipStatus(parts: string[], verb: string): XmediaClipStatus {
+    const raw = asRecord(jsonColumn(parts, verb), verb)
+    const str = (key: string): string => typeof raw[key] === 'string' ? raw[key] as string : ''
+    const num = (key: string): number => typeof raw[key] === 'number' ? raw[key] as number : 0
+    return {
+      kind: 'clip',
+      running: raw.running === true,
+      done: raw.done === true,
+      ok: raw.ok === true,
+      cancelled: raw.cancelled === true,
+      progress: num('progress'),
+      stage: str('stage'),
+      preset: str('preset') || 'lossless',
+      output: str('output'),
+      inputCount: num('inputCount'),
+      error: str('error'),
+      elapsedMs: num('elapsedMs'),
+      jobId: str('jobId') || undefined,
+    }
+  }
+
+  function resolveClipInputs(options: XmediaClipExportOptions): string[] {
+    const urls: string[] = []
+    if (Array.isArray(options.inputs)) {
+      for (const u of options.inputs) {
+        if (typeof u === 'string' && u.trim() !== '') urls.push(u.trim())
+      }
+    }
+    if (Array.isArray(options.clips)) {
+      const base = playbackBaseUrl()
+      for (const seg of options.clips) {
+        if (typeof seg.url === 'string' && seg.url.trim() !== '') {
+          urls.push(seg.url.trim())
+          continue
+        }
+        if (typeof seg.path === 'string' && seg.path.trim() !== '' && typeof seg.startIso === 'string' && seg.startIso.trim() !== '') {
+          const dur = typeof seg.durationSec === 'number' && seg.durationSec > 0 ? seg.durationSec : 10
+          const qs = new URLSearchParams({
+            path: sanitizePath(seg.path),
+            start: seg.startIso.trim(),
+            duration: String(Number(dur.toFixed(3))),
+            format: 'mp4',
+          })
+          urls.push(`${base}/get?${qs.toString()}`)
+        }
+      }
+    }
+    return urls
+  }
+
+  async function clipExport(options: XmediaClipExportOptions): Promise<XmediaClipResult> {
+    const resolvedInputs = resolveClipInputs(options)
+    if (resolvedInputs.length === 0) {
+      throw new RpcError(RpcCode.INVALID_PARAMS, 'xmedia: clip.export 需要至少 1 个有效输入 URI 或含 startIso 的录像片段')
+    }
+    const jobId = options.jobId && options.jobId.trim() ? options.jobId.trim() : `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    const preset: XmediaClipPreset = options.preset ?? 'lossless'
+    let output = options.output?.trim() ?? ''
+    if (output === '') {
+      const outDir = join(tmpdir(), 'xmedia-clips')
+      mkdirSync(outDir, { recursive: true })
+      output = join(outDir, `${jobId}-${preset}.mp4`)
+    }
+    if (!output.startsWith('/') || output.endsWith('/')) {
+      throw new RpcError(RpcCode.INVALID_PARAMS, 'xmedia: clip.export output 必须是本地文件绝对路径')
+    }
+    const optionsJson = JSON.stringify({
+      ...(options.startSec !== undefined ? { startSec: options.startSec } : {}),
+      ...(options.durationSec !== undefined ? { durationSec: options.durationSec } : {}),
+    })
+    const parts = await call([
+      VERB.CLIP_EXPORT,
+      jobId,
+      wire(JSON.stringify(resolvedInputs)),
+      wire(output),
+      wire(preset),
+      wire(optionsJson),
+    ])
+    const status = asClipStatus(parts, VERB.CLIP_EXPORT)
+    clips.set(jobId, { output })
+    lastClipId = jobId
+    ctx.events.emit('xmedia.clip', { phase: 'start', jobId, ...status })
+    return { ...status, jobId, url: '' }
+  }
+
+  async function clipControl(
+    verb: string,
+    options: { jobId?: string | undefined },
+    phase?: 'cancel',
+  ): Promise<XmediaClipResult> {
+    const jobId = options.jobId ?? lastClipId ?? ''
+    const status = asClipStatus(await call([verb, jobId]), verb)
+    const url = status.done && status.ok
+      ? ensureClipRoute(jobId, status.output || clips.get(jobId)?.output || '')
+      : ''
+    if (phase !== undefined) ctx.events.emit('xmedia.clip', { phase, jobId, ...status })
+    return { ...status, jobId, url }
+  }
+
+  const clipStatusFn = (options: { jobId?: string | undefined } = {}): Promise<XmediaClipResult> =>
+    clipControl(VERB.CLIP_STATUS, options)
+
+  const clipCancelFn = (options: { jobId?: string | undefined } = {}): Promise<XmediaClipResult> =>
+    clipControl(VERB.CLIP_CANCEL, options, 'cancel')
+
   // 原生文件选择对话框：浏览器无法获取完整文件路径，由宿主进程代开系统对话框。
   // 失败必须显式抛错，否则前端「选文件」按钮表现为点了没反应。
   // 语义约定：
@@ -1933,6 +2137,9 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     composeStatus: composeStatusFn,
     composeStop: composeStopFn,
     composeJobs,
+    clipExport,
+    clipStatus: clipStatusFn,
+    clipCancel: clipCancelFn,
     viewers: (path) => viewerUrls(path ?? config.publishPath),
     engineState: () => {
       let binaryMtimeMs: number | null = null
@@ -2404,6 +2611,34 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     description: '查询所有实时透明合成推流任务快照',
     handler: () => composeJobs(),
   }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.clip.export',
+    description: '离线剪辑/集锦合成导出（支持无损快剪 lossless、1080p 归档 archive_1080p 与竖屏 9:16 social_9x16）',
+    mutates: true,
+    params: ClipExportParamsS,
+    handler: (p) => clipExport({
+      jobId: p.jobId,
+      inputs: p.inputs,
+      clips: p.clips,
+      output: p.output,
+      preset: p.preset,
+      startSec: p.startSec,
+      durationSec: p.durationSec,
+    }),
+  }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.clip.status',
+    description: '查询剪辑导出任务状态（进度/阶段/本地路径/下载路由）',
+    params: JobIdParamsS,
+    handler: (p) => clipStatusFn({ jobId: p.jobId }),
+  }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.clip.cancel',
+    description: '取消正在执行的剪辑导出任务',
+    mutates: true,
+    params: JobIdParamsS,
+    handler: (p) => clipCancelFn({ jobId: p.jobId }),
+  }))
 
   // ---- agent / MCP tools -----------------------------------------------------
   const tool = (method: Parameters<typeof ctx.tools.register>[0]): void => {
@@ -2561,16 +2796,42 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     params: JobIdParamsS,
     execute: (a) => composeStopFn({ jobId: a.jobId === undefined ? undefined : String(a.jobId) }),
   })
+  tool({
+    name: 'xmedia.clip.export',
+    description: '导出单段录像快剪或多段打点集锦 MP4（支持 lossless / archive_1080p / social_9x16 模板）',
+    mutates: true,
+    params: ClipExportParamsS,
+    execute: (a) => clipExport({
+      jobId: a.jobId === undefined ? undefined : String(a.jobId),
+      inputs: Array.isArray(a.inputs) ? a.inputs.map(String) : undefined,
+      clips: Array.isArray(a.clips) ? a.clips as XmediaClipSegment[] : undefined,
+      output: a.output === undefined ? undefined : String(a.output),
+      preset: a.preset === undefined ? undefined : String(a.preset) as XmediaClipPreset,
+      startSec: a.startSec === undefined ? undefined : Number(a.startSec),
+      durationSec: a.durationSec === undefined ? undefined : Number(a.durationSec),
+    }),
+  })
+  tool({
+    name: 'xmedia.clip.status', description: '查询剪辑导出任务状态与成片下载地址',
+    params: JobIdParamsS,
+    execute: (a) => clipStatusFn({ jobId: a.jobId === undefined ? undefined : String(a.jobId) }),
+  })
+  tool({
+    name: 'xmedia.clip.cancel', description: '取消剪辑导出任务',
+    mutates: true,
+    params: JobIdParamsS,
+    execute: (a) => clipCancelFn({ jobId: a.jobId === undefined ? undefined : String(a.jobId) }),
+  })
 
   // ---- self-description, health, cleanup ------------------------------------
   disposers.push(ctx.capabilities.register({
     id: name,
     title: 'xmedia-kit 原生引擎',
-    description: 'C++20 媒体 SDK 作为独立进程;命令走 @mediabase/engine-client 线协议,编码码流直推 MediaMTX,浏览器直连 WHEP/HLS 播放;离线烘焙(HyperFrames 对齐 HTML→MP4)经 xmedia-bake 子进程执行,成片经拉取路由取回;实时透明包装合成(视频 + CEF OGraf/SPX-GC 图层)经 xmedia-composer 执行;支持多任务并发与进程沙箱',
+    description: 'C++20 媒体 SDK 作为独立进程;命令走 @mediabase/engine-client 线协议,编码码流直推 MediaMTX,浏览器直连 WHEP/HLS 播放;离线烘焙(HyperFrames 对齐 HTML→MP4)经 xmedia-bake 子进程执行,成片经拉取路由取回;实时透明包装合成(视频 + CEF OGraf/SPX-GC 图层)经 xmedia-composer 执行;离线剪辑与集锦导出(clip.*)支持无损快剪、1080p 归档与竖屏 9:16 转码;支持多任务并发与进程沙箱',
     services: ['xmedia'],
     api: [...API_NAMES],
     tools: [...TOOL_NAMES],
-    events: ['xmedia.engine', 'xmedia.event', 'xmedia.publish', 'xmedia.bake', 'xmedia.compose'],
+    events: ['xmedia.engine', 'xmedia.event', 'xmedia.publish', 'xmedia.bake', 'xmedia.compose', 'xmedia.clip'],
   }))
   disposers.push(ctx.api.health(() => ({
     [name]: {

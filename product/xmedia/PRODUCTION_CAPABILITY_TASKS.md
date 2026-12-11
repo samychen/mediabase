@@ -18,9 +18,9 @@
 - [x] **时间轴 In/Out 打点与片段列表**：在 `player.ts` 与 `sync.ts` 增加快捷键/按钮设入点（`I`）、设出点（`O`）、打标签与持久化打点片段列表（`localStorage`），支持点击跳转回看和删除。
 
 ## Phase 3：模板化剪辑导出与集锦交付（轻量 XPort）
-- [ ] **协议契约扩展**：编辑 `product/xmedia/protocol/contract.json` 新增 `clip.export`、`clip.status`、`clip.cancel` 增量 verb，运行 `node product/xmedia/scripts/gen-protocol.mjs` 重新生成 `product/xmedia/engine/src/xmedia_protocol.h`。
-- [ ] **C++ 引擎实现快剪、拼接与转码导出**：在 `product/xmedia/engine/src/mediabase_bridge.cc` 实现 `clip.export` / `status` / `cancel`（支持拉取 MediaMTX playback 时间窗 fMP4，单段无损快剪走 `FFmpegRemuxer` 或 `FFmpegTranscodeJob`，多段集锦拼接走 `FFmpegConcatJob`，支持预设模板：`lossless` / `archive_1080p` / `social_9x16`），重新编译 `xmedia-bridge` 并通过 `ctest`。
-- [ ] **Host RPC 与前端导出交付闭环**：在 `packages/host/engine/src/index.ts` 注册 `xmedia.clip.export` / `status` / `cancel`；在 `player.ts` / `sync.ts` 的打点列表增加预设选择、「导出选中片段」「合成集锦 MP4」按钮、实时进度显示以及完成后「一键送到直播台推流」。
+- [x] **协议契约扩展**：编辑 `product/xmedia/protocol/contract.json` 新增 `clip.export`、`clip.status`、`clip.cancel` 增量 verb，运行 `node product/xmedia/scripts/gen-protocol.mjs` 重新生成 `product/xmedia/engine/src/xmedia_protocol.h`。
+- [x] **C++ 引擎实现快剪、拼接与转码导出**：在 `product/xmedia/engine/src/mediabase_bridge.cc` 实现 `clip.export` / `status` / `cancel`（支持拉取 MediaMTX playback 时间窗 fMP4，单段无损快剪走 `FFmpegRemuxer` 或 `FFmpegTranscodeJob`，多段集锦拼接走 `FFmpegConcatJob`，支持预设模板：`lossless` / `archive_1080p` / `social_9x16`），重新编译 `xmedia-bridge` 并通过 `ctest`。
+- [x] **Host RPC 与前端导出交付闭环**：在 `packages/host/engine/src/index.ts` 注册 `xmedia.clip.export` / `status` / `cancel`；在 `player.ts` / `sync.ts` 的打点列表增加预设选择、「导出选中片段」「合成集锦 MP4」按钮、实时进度显示以及完成后「一键送到直播台推流」。
 
 ## Phase 4：VDR 回放转播出与节目延时（Playback-to-Live & Delay）
 - [ ] **回放/集锦推入播出通道**：在 `player.ts` / `sync.ts` 打点列表与录像分段列表中增加「📡 推入播出通道」按钮，复用 `xmedia.publish.start`（`realtime: true`）或 `xmedia.compose.start` 将录像时间窗或导出的集锦 MP4 推送到指定播出路径（默认 `pgm-replay`），并支持一键切到 `live` 监看。

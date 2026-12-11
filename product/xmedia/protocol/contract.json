@@ -86,6 +86,21 @@
       "framing": "ok",
       "request": ["jobId"],
       "response": ["statusJson"]
+    },
+    "clip.export": {
+      "framing": "ok",
+      "request": ["jobId", "inputsJson", "output", "preset", "optionsJson"],
+      "response": ["statusJson"]
+    },
+    "clip.status": {
+      "framing": "ok",
+      "request": ["jobId"],
+      "response": ["statusJson"]
+    },
+    "clip.cancel": {
+      "framing": "ok",
+      "request": ["jobId"],
+      "response": ["statusJson"]
     }
   }
 }

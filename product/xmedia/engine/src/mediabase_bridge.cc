@@ -64,6 +64,8 @@
 #include "base/logging.h"
 #include "base/synchronization/lock.h"
 #include "base/time/time.h"
+#include "media/transcode/ffmpeg_concat_job.h"
+#include "media/transcode/ffmpeg_remuxer.h"
 #include "media/transcode/ffmpeg_transcode_job.h"
 #include "player/public/global.h"
 #include "sandbox.h"
@@ -351,6 +353,77 @@ std::string ComposeStatusJson(const ComposeSnapshot& snap, bool sandboxed,
   return os.str();
 }
 
+struct ClipSnapshot {
+  bool running = false;
+  bool done = false;
+  bool ok = false;
+  bool cancelled = false;
+  int progress = 0;
+  std::string stage = "queued";
+  std::string preset = "lossless";
+  std::string output;
+  int input_count = 0;
+  std::string error;
+  xb::TimeTicks started_at;
+  xb::TimeTicks finished_at;
+};
+
+struct ClipJob {
+  xb::Lock lock;
+  ClipSnapshot snap GUARDED_BY(lock);
+  xmedia::media::TranscodeCancelToken cancel_token;
+  std::thread worker;
+};
+
+std::string ClipStatusJson(const ClipSnapshot& snap, const std::string& jobId = "") {
+  const xb::TimeTicks end = snap.running ? xb::TimeTicks::Now() : snap.finished_at;
+  const int64_t elapsed_ms =
+      !snap.started_at.is_null() ? std::max<int64_t>(0, (end - snap.started_at).InMilliseconds()) : 0;
+  std::ostringstream os;
+  os << "{\"kind\":\"clip\""
+     << ",\"running\":" << (snap.running ? "true" : "false")
+     << ",\"done\":" << (snap.done ? "true" : "false")
+     << ",\"ok\":" << (snap.ok ? "true" : "false")
+     << ",\"cancelled\":" << (snap.cancelled ? "true" : "false")
+     << ",\"progress\":" << snap.progress
+     << ",\"stage\":\"" << JsonEscape(snap.stage) << "\""
+     << ",\"preset\":\"" << JsonEscape(snap.preset) << "\""
+     << ",\"output\":\"" << JsonEscape(snap.output) << "\""
+     << ",\"inputCount\":" << snap.input_count
+     << ",\"error\":\"" << JsonEscape(snap.error) << "\""
+     << ",\"elapsedMs\":" << elapsed_ms
+     << ",\"jobId\":\"" << JsonEscape(jobId) << "\""
+     << "}";
+  return os.str();
+}
+
+std::vector<std::string> JsonStringArray(const std::string& json) {
+  std::vector<std::string> out;
+  size_t cursor = json.find('[');
+  if (cursor == std::string::npos) return out;
+  ++cursor;
+  while (cursor < json.size()) {
+    while (cursor < json.size() && (json[cursor] == ' ' || json[cursor] == ',' || json[cursor] == '\t' || json[cursor] == '\n' || json[cursor] == '\r')) {
+      ++cursor;
+    }
+    if (cursor >= json.size() || json[cursor] == ']') break;
+    if (json[cursor] != '"') break;
+    ++cursor;
+    std::string item;
+    while (cursor < json.size() && json[cursor] != '"') {
+      if (json[cursor] == '\\' && cursor + 1 < json.size()) {
+        ++cursor;
+        if (cursor < json.size()) item += json[cursor++];
+        continue;
+      }
+      item += json[cursor++];
+    }
+    if (cursor < json.size() && json[cursor] == '"') ++cursor;
+    if (!item.empty()) out.push_back(std::move(item));
+  }
+  return out;
+}
+
 std::string JsonStringField(const std::string& json, const std::string& key) {
   const std::string needle = "\"" + key + "\":";
   size_t at = json.find(needle);
@@ -557,15 +630,33 @@ class Bridge {
     if (verb == xmedia_protocol::kComposeOverlay.data()) return ComposeOverlay(parts);
     if (verb == xmedia_protocol::kComposeStatus.data()) return ComposeStatus(parts);
     if (verb == xmedia_protocol::kComposeStop.data()) return ComposeStop(parts);
+    if (verb == xmedia_protocol::kClipExport.data()) return ClipExport(parts);
+    if (verb == xmedia_protocol::kClipStatus.data()) return ClipStatus(parts);
+    if (verb == xmedia_protocol::kClipCancel.data()) return ClipCancel(parts);
     return Err("UNKNOWN_COMMAND", verb);
   }
 
   void TerminateAll() {
-    // Stop offline one-shot bakes, but detach live composes so host restarts
-    // or upgrades never interrupt an active broadcast (the restarted host
-    // reattaches via each composer's Unix control socket).
+    // Stop offline one-shot bakes and clip exports, but detach live composes so
+    // host restarts never interrupt an active broadcast.
     TerminateChildJobs(&bakes_lock_, &bakes_, /*send_stop_stdin=*/false);
+    TerminateClipJobs();
     DetachComposeJobs();
+  }
+
+  void TerminateClipJobs() {
+    std::vector<std::unique_ptr<ClipJob>> all;
+    {
+      xb::AutoLock lk(clips_lock_);
+      for (auto& [id, job] : clips_) {
+        job->cancel_token.Cancel();
+        all.push_back(std::move(job));
+      }
+      clips_.clear();
+    }
+    for (auto& job : all) {
+      if (job->worker.joinable()) job->worker.join();
+    }
   }
 
   void DetachComposeJobs() {
@@ -1461,6 +1552,216 @@ class Bridge {
     return Ok({ComposeStatusJson(raw->snap, g_sandboxed, jobId)});
   }
 
+  // ------------------------------------------------------------------
+  // clip.* — offline clip export, highlight concatenation & presets.
+  // ------------------------------------------------------------------
+
+  ClipJob* FindClip(const std::string& jobId) {
+    xb::AutoLock lk(clips_lock_);
+    auto it = clips_.find(jobId);
+    return it == clips_.end() ? nullptr : it->second.get();
+  }
+
+  std::string ClipStatusOf(const std::string& jobId) {
+    ClipJob* job = FindClip(jobId);
+    if (job == nullptr) return Ok({ClipStatusJson(ClipSnapshot{}, jobId)});
+    xb::AutoLock l(job->lock);
+    return Ok({ClipStatusJson(job->snap, jobId)});
+  }
+
+  std::string ClipStatus(const std::vector<std::string>& parts) {
+    return ClipStatusOf(Col(parts, xmedia_protocol::ClipStatusReq::kJobId, ""));
+  }
+
+  std::string ClipCancel(const std::vector<std::string>& parts) {
+    const std::string jobId = Col(parts, xmedia_protocol::ClipCancelReq::kJobId, "");
+    if (ClipJob* job = FindClip(jobId); job != nullptr) {
+      {
+        xb::AutoLock l(job->lock);
+        job->snap.cancelled = true;
+      }
+      job->cancel_token.Cancel();
+    }
+    return ClipStatusOf(jobId);
+  }
+
+  static void ApplyClipPreset(const std::string& preset, xmedia::media::TranscodeParams* params) {
+    params->muxer_options.emplace_back("movflags", "+faststart");
+    if (preset == "archive_1080p") {
+      params->video_codec.codec = "libx264";
+      params->video_codec.bit_rate = 6000000;
+      params->video_codec.preset = "veryfast";
+      params->audio_codec.codec = "aac";
+      params->audio_codec.bit_rate = 192000;
+      params->filter_complex =
+          "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+          "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,format=yuv420p";
+    } else if (preset == "social_9x16") {
+      params->video_codec.codec = "libx264";
+      params->video_codec.bit_rate = 4500000;
+      params->video_codec.preset = "veryfast";
+      params->audio_codec.codec = "aac";
+      params->audio_codec.bit_rate = 128000;
+      params->filter_complex =
+          "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
+          "crop=1080:1920,format=yuv420p";
+    } else {
+      params->video_codec.codec = "copy";
+      params->audio_codec.codec = "copy";
+    }
+  }
+
+  std::string ClipExport(const std::vector<std::string>& parts) {
+    const std::string jobId = Col(parts, xmedia_protocol::ClipExportReq::kJobId, "");
+    const std::string inputs_json = Col(parts, xmedia_protocol::ClipExportReq::kInputsJson, "[]");
+    const std::string output = Col(parts, xmedia_protocol::ClipExportReq::kOutput, "");
+    std::string preset = Col(parts, xmedia_protocol::ClipExportReq::kPreset, "lossless");
+    if (preset.empty()) preset = "lossless";
+    const std::string options_json = Col(parts, xmedia_protocol::ClipExportReq::kOptionsJson, "{}");
+
+    if (jobId.empty() || output.empty()) {
+      return Err("INVALID_PARAMS", "clip.export requires <jobId> <inputsJson> <output> [preset] [optionsJson]");
+    }
+    if (IsNetworkUrl(output)) {
+      return Err("INVALID_PARAMS", "clip.export output must be a local file path");
+    }
+    const std::vector<std::string> inputs = JsonStringArray(inputs_json);
+    if (inputs.empty()) {
+      return Err("INVALID_PARAMS", "clip.export requires at least one input URI in inputsJson");
+    }
+    const double start_sec = JsonNumberField(options_json, "startSec", 0.0);
+    const double duration_sec = JsonNumberField(options_json, "durationSec", 0.0);
+
+    // Prune completed clip jobs before inserting a new one.
+    std::vector<std::unique_ptr<ClipJob>> retired;
+    {
+      xb::AutoLock lk(clips_lock_);
+      if (clips_.count(jobId)) return Err("BUSY", "clip job already exists: " + jobId);
+      for (auto it = clips_.begin(); it != clips_.end();) {
+        bool done = false;
+        {
+          xb::AutoLock jlk(it->second->lock);
+          done = it->second->snap.done;
+        }
+        if (done) {
+          retired.push_back(std::move(it->second));
+          it = clips_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+    for (auto& old : retired) {
+      if (old->worker.joinable()) old->worker.join();
+    }
+
+    ClipJob* raw = nullptr;
+    {
+      xb::AutoLock lk(clips_lock_);
+      if (clips_.count(jobId)) return Err("BUSY", "clip job already exists: " + jobId);
+      auto job = std::make_unique<ClipJob>();
+      {
+        xb::AutoLock jlk(job->lock);
+        job->snap.running = true;
+        job->snap.stage = inputs.size() > 1 ? "concat" : (preset == "lossless" ? "remux" : "transcode");
+        job->snap.preset = preset;
+        job->snap.output = output;
+        job->snap.input_count = static_cast<int>(inputs.size());
+        job->snap.started_at = xb::TimeTicks::Now();
+      }
+      raw = job.get();
+      clips_.emplace(jobId, std::move(job));
+    }
+
+    raw->worker = std::thread([raw, jobId, inputs, output, preset, start_sec, duration_sec]() {
+      xmedia::media::Status status = xmedia::media::OkStatus();
+      if (inputs.size() == 1) {
+        if (preset == "lossless" && start_sec <= 0.0 && duration_sec <= 0.0 && !IsNetworkUrl(inputs[0])) {
+          status = xmedia::media::RemuxContainer(inputs[0], output);
+        } else {
+          xmedia::media::TranscodeParams params;
+          params.output_path = output;
+          params.start_time_seconds = std::max(0.0, start_sec);
+          params.duration_seconds = std::max(0.0, duration_sec);
+          ApplyClipPreset(preset, &params);
+          status = xmedia::media::Transcode(
+              inputs[0], params,
+              [raw](int percent) {
+                xb::AutoLock l(raw->lock);
+                raw->snap.progress = std::max(0, std::min(100, percent));
+              },
+              &raw->cancel_token);
+        }
+      } else {
+        if (preset == "lossless") {
+          xmedia::media::ConcatParams cparams;
+          cparams.inputs = inputs;
+          cparams.output_path = output;
+          cparams.muxer_options.emplace_back("movflags", "+faststart");
+          cparams.force_reencode = false;
+          status = xmedia::media::Concat(cparams);
+        } else {
+          const std::string tmp_concat = output + ".concat.tmp.mp4";
+          xmedia::media::ConcatParams cparams;
+          cparams.inputs = inputs;
+          cparams.output_path = tmp_concat;
+          cparams.force_reencode = false;
+          status = xmedia::media::Concat(cparams);
+          if (status && !raw->cancel_token.IsCancelled()) {
+            {
+              xb::AutoLock l(raw->lock);
+              raw->snap.stage = "transcode";
+              raw->snap.progress = 50;
+            }
+            xmedia::media::TranscodeParams params;
+            params.output_path = output;
+            ApplyClipPreset(preset, &params);
+            status = xmedia::media::Transcode(
+                tmp_concat, params,
+                [raw](int percent) {
+                  xb::AutoLock l(raw->lock);
+                  raw->snap.progress = 50 + std::max(0, std::min(50, percent / 2));
+                },
+                &raw->cancel_token);
+          }
+          RemoveFileQuiet(tmp_concat);
+        }
+      }
+
+      const bool cancelled = raw->cancel_token.IsCancelled();
+      const bool ok = static_cast<bool>(status) && !cancelled;
+      std::string reason;
+      if (cancelled) reason = "cancelled";
+      else if (!status) reason = status.error().ToString();
+      if (!ok) RemoveFileQuiet(output);
+      {
+        xb::AutoLock l(raw->lock);
+        raw->snap.running = false;
+        raw->snap.done = true;
+        raw->snap.ok = ok;
+        raw->snap.cancelled = cancelled;
+        raw->snap.error = reason;
+        raw->snap.finished_at = xb::TimeTicks::Now();
+        if (ok) {
+          raw->snap.progress = 100;
+          raw->snap.stage = "done";
+        } else {
+          raw->snap.stage = cancelled ? "cancelled" : "failed";
+        }
+      }
+      QueueEvent(std::string("{\"type\":\"ClipDone\",\"jobId\":\"") + JsonEscape(jobId) +
+                 "\",\"ok\":" + (ok ? "true" : "false") +
+                 ",\"cancelled\":" + (cancelled ? "true" : "false") +
+                 ",\"output\":\"" + JsonEscape(output) +
+                 "\",\"error\":\"" + JsonEscape(reason) + "\"}");
+    });
+
+    LOG(INFO) << "[xmedia-bridge] clip.export " << jobId << " (" << inputs.size()
+              << " inputs, preset=" << preset << ") -> " << output;
+    xb::AutoLock l(raw->lock);
+    return Ok({ClipStatusJson(raw->snap, jobId)});
+  }
+
   static void RemoveFileQuiet(const std::string& path) {
     if (!path.empty()) std::remove(path.c_str());
   }
@@ -1471,6 +1772,8 @@ class Bridge {
   std::map<std::string, std::unique_ptr<BakeJob>> bakes_ GUARDED_BY(bakes_lock_);
   xb::Lock composes_lock_;
   std::map<std::string, std::unique_ptr<ComposeJob>> composes_ GUARDED_BY(composes_lock_);
+  xb::Lock clips_lock_;
+  std::map<std::string, std::unique_ptr<ClipJob>> clips_ GUARDED_BY(clips_lock_);
 };
 
 }  // namespace

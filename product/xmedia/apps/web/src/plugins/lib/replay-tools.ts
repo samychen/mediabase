@@ -166,3 +166,135 @@ export function attachPanZoom(
     },
   }
 }
+
+export type ClipExportPreset = 'lossless' | 'archive_1080p' | 'social_9x16'
+
+export interface ClipExportStatusRes {
+  jobId?: string
+  running?: boolean
+  done?: boolean
+  ok?: boolean
+  cancelled?: boolean
+  progress?: number
+  stage?: string
+  output?: string
+  url?: string
+  error?: string | { message?: string }
+}
+
+export async function runClipExportFlow(opts: {
+  call: <T = Record<string, unknown>>(method: string, params?: Record<string, unknown>) => Promise<T & { error?: { message?: string } }>
+  markers: ClipMarker[]
+  preset: ClipExportPreset
+  statusEl: HTMLElement
+  activate: (viewId: string) => void
+}): Promise<void> {
+  const { call, markers, preset, statusEl, activate } = opts
+  const valid = markers.filter((m) => typeof m.startIso === 'string' && m.startIso !== '' && m.path !== '')
+  if (valid.length === 0) {
+    statusEl.textContent = '所选打点缺少录像时间戳（startIso），无法从 MediaMTX 拉取片段。'
+    statusEl.style.color = 'var(--xm-danger)'
+    return
+  }
+  statusEl.style.color = ''
+  statusEl.innerHTML = `<span class="badge run">正在提交 ${valid.length} 段导出（${preset}）…</span>`
+
+  const clips = valid.map((m) => ({
+    path: m.path.split('+')[0] || m.path,
+    startIso: m.startIso!,
+    durationSec: Math.max(0.5, m.durationSec),
+  }))
+
+  let startRes: ClipExportStatusRes
+  try {
+    startRes = await call<ClipExportStatusRes>('xmedia.clip.export', { clips, preset })
+    if (startRes && typeof startRes.error === 'object' && startRes.error !== null) {
+      throw new Error(startRes.error.message ?? JSON.stringify(startRes.error))
+    }
+  } catch (e) {
+    statusEl.textContent = `导出启动失败：${e instanceof Error ? e.message : String(e)}`
+    statusEl.style.color = 'var(--xm-danger)'
+    return
+  }
+
+  const jobId = startRes.jobId ?? ''
+  if (jobId === '') {
+    statusEl.textContent = '导出启动失败：未返回 jobId'
+    statusEl.style.color = 'var(--xm-danger)'
+    return
+  }
+
+  const poll = async (): Promise<void> => {
+    try {
+      const st = await call<ClipExportStatusRes>('xmedia.clip.status', { jobId })
+      if (!st.done) {
+        statusEl.innerHTML = ''
+        const badge = document.createElement('span')
+        badge.className = 'badge run'
+        badge.textContent = `导出中 (${st.stage || 'working'}) · ${st.progress ?? 0}%`
+        const cancelBtn = document.createElement('button')
+        cancelBtn.className = 'btn'
+        cancelBtn.textContent = '取消'
+        cancelBtn.style.marginLeft = '8px'
+        cancelBtn.addEventListener('click', () => {
+          void call('xmedia.clip.cancel', { jobId })
+        })
+        statusEl.append(badge, cancelBtn)
+        window.setTimeout(() => void poll(), 600)
+        return
+      }
+      if (st.ok) {
+        statusEl.innerHTML = ''
+        const okBadge = document.createElement('span')
+        okBadge.className = 'badge done'
+        okBadge.textContent = `导出完成 · ${valid.length} 段 (${preset})`
+        statusEl.appendChild(okBadge)
+        if (st.url) {
+          const dl = document.createElement('a')
+          dl.className = 'btn'
+          dl.href = st.url
+          dl.download = `${jobId}.mp4`
+          dl.textContent = '⬇️ 下载 MP4'
+          dl.style.marginLeft = '8px'
+          statusEl.appendChild(dl)
+        }
+        if (st.output) {
+          const pushBtn = document.createElement('button')
+          pushBtn.className = 'btn primary'
+          pushBtn.textContent = '📡 一键送到直播台推流'
+          pushBtn.style.marginLeft = '8px'
+          pushBtn.addEventListener('click', async () => {
+            pushBtn.disabled = true
+            pushBtn.textContent = '正在推入 pgm-replay…'
+            try {
+              const pub = await call('xmedia.publish.start', {
+                input: st.output,
+                path: 'pgm-replay',
+                realtime: true,
+              })
+              if (pub && pub.error) throw new Error(pub.error.message ?? JSON.stringify(pub.error))
+              pushBtn.textContent = '✅ 已推入 pgm-replay'
+              activate('live')
+            } catch (err) {
+              pushBtn.disabled = false
+              pushBtn.textContent = '📡 一键送到直播台推流'
+              const errSpan = document.createElement('span')
+              errSpan.style.cssText = 'color:var(--xm-danger); margin-left:8px'
+              errSpan.textContent = `推流失败：${err instanceof Error ? err.message : String(err)}`
+              statusEl.appendChild(errSpan)
+            }
+          })
+          statusEl.appendChild(pushBtn)
+        }
+      } else {
+        const msg = typeof st.error === 'string' && st.error ? st.error : (st.cancelled ? '已取消' : '导出失败')
+        statusEl.innerHTML = `<span class="badge fail">${msg}</span>`
+      }
+    } catch (e) {
+      statusEl.textContent = `查询导出进度失败：${e instanceof Error ? e.message : String(e)}`
+      statusEl.style.color = 'var(--xm-danger)'
+    }
+  }
+  window.setTimeout(() => void poll(), 400)
+}
+

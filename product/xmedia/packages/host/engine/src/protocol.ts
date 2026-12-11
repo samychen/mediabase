@@ -57,12 +57,16 @@ interface VerbConst {
   COMPOSE_OVERLAY: 'compose.overlay'
   COMPOSE_STATUS: 'compose.status'
   COMPOSE_STOP: 'compose.stop'
+  CLIP_EXPORT: 'clip.export'
+  CLIP_STATUS: 'clip.status'
+  CLIP_CANCEL: 'clip.cancel'
 }
 
 for (const key of ['HELLO', 'PING', 'EVENTS', 'QUIT', 'PUBLISH_START', 'PUBLISH_STOP', 'PUBLISH_STATUS',
   'PUBLISH_PAUSE', 'PUBLISH_RESUME', 'PUBLISH_LIST',
   'BAKE_START', 'BAKE_STATUS', 'BAKE_CANCEL',
-  'COMPOSE_START', 'COMPOSE_OVERLAY', 'COMPOSE_STATUS', 'COMPOSE_STOP']) {
+  'COMPOSE_START', 'COMPOSE_OVERLAY', 'COMPOSE_STATUS', 'COMPOSE_STOP',
+  'CLIP_EXPORT', 'CLIP_STATUS', 'CLIP_CANCEL']) {
   if (!(key in verbMap)) throw new Error(`protocol: VERB.${key} missing from contract.json`)
 }
 
@@ -131,4 +135,11 @@ export const COMPOSE_VERBS = Object.freeze({
   OVERLAY: VERB.COMPOSE_OVERLAY,
   STATUS: VERB.COMPOSE_STATUS,
   STOP: VERB.COMPOSE_STOP,
+})
+
+/** The `clip.*` verbs (offline clip export, highlight concat & preset transcode). */
+export const CLIP_VERBS = Object.freeze({
+  EXPORT: VERB.CLIP_EXPORT,
+  STATUS: VERB.CLIP_STATUS,
+  CANCEL: VERB.CLIP_CANCEL,
 })

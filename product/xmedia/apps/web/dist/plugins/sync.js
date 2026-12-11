@@ -4,7 +4,7 @@ import { isSafariWebKit, MsePlayer } from "./lib/mse.js";
 import { chainOffsetMs } from "./lib/chain.js";
 import { SYNC_MAX_SLOTS, firstFreeSlot, parseSyncPayload, chainSeconds, syncRange, locateInSlot, locateInChain } from "./lib/sync-math.js";
 import { a as fmtClock, b as fmtDur } from "../assets/_lib-Bu1zt2Zh.js";
-import { i as isTypingTarget, b as attachPanZoom, l as loadClipMarkers, r as removeClipMarker, a as addClipMarker } from "../assets/replay-tools-DSTCkOY3.js";
+import { l as loadClipMarkers, r as runClipExportFlow, i as isTypingTarget, c as attachPanZoom, b as removeClipMarker, a as addClipMarker } from "../assets/replay-tools-B8xhcvBD.js";
 import "../assets/hls-DEoHuuT4.js";
 import "../assets/mp4box-B8Dr3sm0.js";
 const SYNC_DEADBAND_S = 0.08;
@@ -89,7 +89,14 @@ const plugin = {
           </select>
           <input id="sy-mark-note" class="grow" placeholder="打点备注（可选）" style="min-width: 140px">
           <button id="sy-mark-save" class="btn primary" disabled>保存打点片段</button>
+          <select id="sy-export-preset" class="btn" title="剪辑导出预设模板">
+            <option value="lossless">无损快剪 (lossless)</option>
+            <option value="archive_1080p">1080p 归档 (archive_1080p)</option>
+            <option value="social_9x16">竖屏 9:16 (social_9x16)</option>
+          </select>
+          <button id="sy-export-selected" class="btn" type="button">✂️ 导出选中 / 合成集锦</button>
         </div>
+        <div id="sy-export-status" style="margin-top: 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px"></div>
         <div id="sy-markers-list" style="margin-top: 8px"></div>
       </div>`;
     const $id = (id) => el.querySelector("#" + id);
@@ -692,6 +699,22 @@ const plugin = {
       rangeEl.textContent = `IN ${inTxt} → OUT ${outTxt}${valid ? ` (${fmtDur((markOutMs - markInMs) / 1e3)})` : ""}`;
       saveBtn.disabled = !valid;
     };
+    const syExportPreset = () => {
+      const v = $id("sy-export-preset").value;
+      return v === "archive_1080p" || v === "social_9x16" ? v : "lossless";
+    };
+    $id("sy-export-selected").addEventListener("click", () => {
+      const checkedIds = Array.from(el.querySelectorAll("input[data-sy-chk]:checked")).map((c) => c.dataset.syChk).filter((x) => Boolean(x));
+      const all = loadClipMarkers();
+      const picked = checkedIds.length > 0 ? all.filter((m) => checkedIds.includes(m.id)) : all.slice(0, 1);
+      void runClipExportFlow({
+        call,
+        markers: picked,
+        preset: syExportPreset(),
+        statusEl: $id("sy-export-status"),
+        activate: ctx.activate
+      });
+    });
     const renderMarkers = () => {
       const container = $id("sy-markers-list");
       const markers = loadClipMarkers();
@@ -700,12 +723,18 @@ const plugin = {
       const table = document.createElement("table");
       table.style.cssText = "width:100%; border-collapse:collapse; font-size:12px";
       const thead = document.createElement("thead");
-      thead.innerHTML = '<tr><th style="text-align:left; padding:4px 6px">路径</th><th style="text-align:left; padding:4px 6px">入点 → 出点</th><th style="text-align:left; padding:4px 6px">时长</th><th style="text-align:left; padding:4px 6px">标签 / 备注</th><th style="text-align:right; padding:4px 6px">操作</th></tr>';
+      thead.innerHTML = '<tr><th style="width:24px; padding:4px">选</th><th style="text-align:left; padding:4px 6px">路径</th><th style="text-align:left; padding:4px 6px">入点 → 出点</th><th style="text-align:left; padding:4px 6px">时长</th><th style="text-align:left; padding:4px 6px">标签 / 备注</th><th style="text-align:right; padding:4px 6px">操作</th></tr>';
       table.appendChild(thead);
       const tbody = document.createElement("tbody");
       for (const mk of markers.slice(0, 30)) {
         const tr = document.createElement("tr");
         tr.style.borderTop = "1px solid var(--xm-border)";
+        const tdChk = document.createElement("td");
+        tdChk.style.padding = "4px";
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.dataset.syChk = mk.id;
+        tdChk.appendChild(chk);
         const tdPath = document.createElement("td");
         tdPath.style.cssText = "padding:4px 6px; font-family:var(--xm-mono)";
         tdPath.textContent = mk.path;
@@ -731,6 +760,19 @@ const plugin = {
           paintTransport(timeMs);
           drive(timeMs, playing);
         });
+        const expBtn = document.createElement("button");
+        expBtn.className = "btn";
+        expBtn.textContent = "导出";
+        expBtn.style.marginRight = "4px";
+        expBtn.addEventListener("click", () => {
+          void runClipExportFlow({
+            call,
+            markers: [mk],
+            preset: syExportPreset(),
+            statusEl: $id("sy-export-status"),
+            activate: ctx.activate
+          });
+        });
         const delBtn = document.createElement("button");
         delBtn.className = "btn";
         delBtn.textContent = "删除";
@@ -738,8 +780,8 @@ const plugin = {
           removeClipMarker(mk.id);
           renderMarkers();
         });
-        tdAct.append(jumpBtn, delBtn);
-        tr.append(tdPath, tdRange, tdDur, tdTag, tdAct);
+        tdAct.append(jumpBtn, expBtn, delBtn);
+        tr.append(tdChk, tdPath, tdRange, tdDur, tdTag, tdAct);
         tbody.appendChild(tr);
       }
       table.appendChild(tbody);
@@ -766,13 +808,24 @@ const plugin = {
       const recSlots = visibleSlots().filter((s) => s.live !== true);
       const pathLabel = recSlots.length > 0 ? recSlots.map((s) => s.path).join("+") : "sync-wall";
       const r = range();
+      let startIso;
+      if (r == null ? void 0 : r.wall) {
+        startIso = new Date(markInMs).toISOString();
+      } else if (recSlots[0]) {
+        const loc = locateInChain(recSlots[0], markInMs / 1e3);
+        const entry = loc ? recSlots[0].entries[loc.entryIndex] : void 0;
+        if ((entry == null ? void 0 : entry.startIso) && loc && loc.rel !== null) {
+          const base = Date.parse(entry.startIso);
+          if (Number.isFinite(base)) startIso = new Date(base + loc.rel * 1e3).toISOString();
+        }
+      }
       const noteEl = $id("sy-mark-note");
       const tagEl = $id("sy-mark-tag");
       addClipMarker({
         path: pathLabel,
         startMs: markInMs,
         endMs: markOutMs,
-        ...(r == null ? void 0 : r.wall) ? { startIso: new Date(markInMs).toISOString() } : {},
+        ...startIso ? { startIso } : {},
         durationSec: Math.max(0.04, (markOutMs - markInMs) / 1e3),
         tag: tagEl.value || "精彩瞬间",
         note: noteEl.value.trim()
