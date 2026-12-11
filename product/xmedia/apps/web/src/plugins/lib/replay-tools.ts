@@ -298,3 +298,92 @@ export async function runClipExportFlow(opts: {
   window.setTimeout(() => void poll(), 400)
 }
 
+export async function pushPlaybackToLive(opts: {
+  call: <T = Record<string, unknown>>(method: string, params?: Record<string, unknown>) => Promise<T & { error?: { message?: string } }>
+  sourceUrl?: string
+  marker?: ClipMarker
+  targetPath?: string
+  statusEl?: HTMLElement
+  activate: (viewId: string) => void
+  emit?: (event: string, payload?: unknown) => void
+}): Promise<{ ok: boolean; path?: string; error?: string }> {
+  const { call, statusEl, activate, emit } = opts
+  const targetPath = (opts.targetPath || 'pgm-replay').replace(/^\/+/, '').trim() || 'pgm-replay'
+  let input = opts.sourceUrl?.trim() ?? ''
+
+  if (input === '' && opts.marker) {
+    const mk = opts.marker
+    if (!mk.startIso || !mk.path) {
+      const msg = '该打点缺少录像时间戳（startIso），无法直接推入播出通道。'
+      if (statusEl) statusEl.innerHTML = `<span class="badge fail">${msg}</span>`
+      return { ok: false, error: msg }
+    }
+    let playbackBase = ''
+    try {
+      const epRes = await call<{ endpoints?: Record<string, string | null> }>('mediamtx.endpoints')
+      const pb = epRes?.endpoints?.playback
+      if (typeof pb === 'string' && pb.trim() !== '') {
+        playbackBase = pb.replace(/\/+$/, '')
+      }
+    } catch { /* fallback below */ }
+    if (playbackBase === '') {
+      const host = typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '127.0.0.1'
+      playbackBase = `http://${host}:9996`
+    }
+    const cleanPath = (mk.path.split('+')[0] || mk.path).replace(/^\/+/, '')
+    const qs = new URLSearchParams({
+      path: cleanPath,
+      start: mk.startIso,
+      duration: String(Number(Math.max(0.5, mk.durationSec).toFixed(3))),
+      format: 'mp4',
+    })
+    input = `${playbackBase}/get?${qs.toString()}`
+  }
+
+  if (input === '') {
+    const msg = '缺少可推流的媒体源地址'
+    if (statusEl) statusEl.innerHTML = `<span class="badge fail">${msg}</span>`
+    return { ok: false, error: msg }
+  }
+
+  if (statusEl) {
+    statusEl.style.color = ''
+    statusEl.innerHTML = `<span class="badge run">正在推入播出通道 ${targetPath}…</span>`
+  }
+
+  try {
+    const pub = await call('xmedia.publish.start', {
+      input,
+      path: targetPath,
+      realtime: true,
+    })
+    if (pub && pub.error) {
+      throw new Error(pub.error.message ?? JSON.stringify(pub.error))
+    }
+    if (statusEl) {
+      statusEl.innerHTML = ''
+      const badge = document.createElement('span')
+      badge.className = 'badge done'
+      badge.textContent = `✅ 已推入播出通道 ${targetPath}`
+      const watchBtn = document.createElement('button')
+      watchBtn.className = 'btn primary'
+      watchBtn.textContent = `📺 切到直播台监看 (${targetPath})`
+      watchBtn.style.marginLeft = '8px'
+      watchBtn.addEventListener('click', () => {
+        activate('live')
+        emit?.('xmedia:watch', { path: targetPath })
+      })
+      statusEl.append(badge, watchBtn)
+    }
+    activate('live')
+    emit?.('xmedia:watch', { path: targetPath })
+    return { ok: true, path: targetPath }
+  } catch (err) {
+    const msg = `推入播出通道失败：${err instanceof Error ? err.message : String(err)}`
+    if (statusEl) {
+      statusEl.innerHTML = `<span class="badge fail">${msg}</span>`
+    }
+    return { ok: false, error: msg }
+  }
+}
+

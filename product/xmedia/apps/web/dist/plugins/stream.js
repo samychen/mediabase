@@ -1,5 +1,6 @@
 import { t as tracksSummary, c as fmtBytes, b as fmtDur, f as fmtDay, a as fmtClock } from "../assets/_lib-Bu1zt2Zh.js";
 import { M as MiniChart } from "../assets/mini-chart-CfyW60J7.js";
+import { p as pushPlaybackToLive } from "../assets/replay-tools-BRt5E0iE.js";
 import { encodeSyncPayload } from "./lib/sync-math.js";
 const $id = (root, id) => root.querySelector("#" + id);
 const fmtBitrate = (bps) => {
@@ -137,6 +138,22 @@ const plugin = {
             <button id="ingest-group-save" class="btn primary" type="button">保存编组</button>
           </div>
           <div id="ingest-group-list" class="hint">暂无收录编组</div>
+        </div>
+        <div style="margin-bottom:10px;padding:10px;border:1px solid var(--xm-border);border-radius:8px;background:var(--xm-panel-soft)">
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
+            <span class="label" style="font-weight:600">节目延时播出（Program Delay）</span>
+            <input id="delay-source" size="12" placeholder="源路径 (如 cam1)" style="font-family:var(--xm-mono)">
+            <input id="delay-target" size="14" placeholder="目标路径 (默认 -delay)" style="font-family:var(--xm-mono)">
+            <select id="delay-sec" class="btn" title="节目延时秒数">
+              <option value="15">延时 15 秒</option>
+              <option value="30" selected>延时 30 秒</option>
+              <option value="60">延时 60 秒</option>
+              <option value="120">延时 120 秒</option>
+              <option value="300">延时 5 分钟</option>
+            </select>
+            <button id="delay-start" class="btn primary" type="button">⏱ 启动延时播出</button>
+          </div>
+          <div id="delay-list" class="hint">暂无运行中的节目延时任务</div>
         </div>
         <div class="row" style="margin-bottom: 8px;gap:8px;flex-wrap:wrap">
           <select id="rec-path" style="font:inherit;padding:6px 8px;border:1px solid var(--xm-border);border-radius:8px;background:var(--xm-panel);color:var(--xm-text);flex:1 1 260px"><option value="">— 选择有录像的路径 —</option></select>
@@ -489,7 +506,7 @@ ${rows.join("\n")}` : "";
             <td class="path">${fmtClock(e.startIso)}</td>
             <td>${fmtDur(e.durationSeconds)}</td>
             <td>${fmtBytes(e.size ?? 0)}</td>
-            <td><button class="btn" data-chain="${idx}">从此播放</button><button class="btn" data-sync="${idx}">加入同步</button></td>
+            <td><button class="btn" data-chain="${idx}">从此播放</button><button class="btn" data-sync="${idx}">加入同步</button><button class="btn" data-broadcast="${idx}" title="将该录像分段实时推入 pgm-replay 播出通道">📡 推入播出通道</button></td>
           </tr>`).join("")}</tbody></table>
         </div>
       `).join("");
@@ -570,6 +587,36 @@ ${rows.join("\n")}` : "";
         $id(el, "ingest-group-list").textContent = "编组读取失败";
       }
     };
+    const renderDelays = (delays) => {
+      const wrap = $id(el, "delay-list");
+      if (!Array.isArray(delays) || delays.length === 0) {
+        wrap.innerHTML = "暂无运行中的节目延时任务。填写源路径与延时秒数后点击「启动延时播出」。";
+        return;
+      }
+      wrap.innerHTML = delays.map((d) => {
+        const badgeCls = d.state === "live" ? "done" : d.state === "buffering" ? "run" : d.state === "error" ? "fail" : "cancel";
+        const stateLabel = d.state === "live" ? "延时在播" : d.state === "buffering" ? "缓冲等待中" : d.state === "error" ? "异常" : "已停止";
+        return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--xm-border)">
+          <div>
+            <span class="badge ${badgeCls}">${stateLabel}</span>
+            <strong style="font-family:var(--xm-mono);margin-left:6px">${d.sourcePath} → ${d.targetPath}</strong>
+            <span class="label" style="margin-left:6px">延时 ${d.delaySec}s · 已播 ${d.chunksPublished} 段${d.error ? ` · ${d.error}` : ""}</span>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="btn" type="button" data-delay-watch="${d.targetPath}" style="font-size:12px">📺 监看</button>
+            ${d.state !== "stopped" ? `<button class="btn" type="button" data-delay-stop="${d.delayId}" style="font-size:12px;color:var(--xm-danger)">停止</button>` : ""}
+          </div>
+        </div>`;
+      }).join("");
+    };
+    const refreshDelays = async () => {
+      try {
+        const res = await call("xmedia.delay.list");
+        renderDelays((res == null ? void 0 : res.delays) ?? []);
+      } catch {
+        $id(el, "delay-list").textContent = "延时任务读取失败";
+      }
+    };
     const refreshAll = async () => {
       const results = await Promise.allSettled([
         refreshMtx(),
@@ -579,7 +626,8 @@ ${rows.join("\n")}` : "";
         refreshSessions(),
         refreshRecordings(),
         refreshRecordingPolicy(),
-        refreshIngestGroups()
+        refreshIngestGroups(),
+        refreshDelays()
       ]);
       await refreshMetrics();
       return { refreshed: true, failed: results.filter((r) => r.status === "rejected").length };
@@ -911,6 +959,56 @@ ${rows.join("\n")}` : "";
         const idx = Number(syncBtn.dataset.sync);
         ctx.activate("sync");
         ctx.emit("xmedia:sync-add", { slot: { path: selectedPath, entries: currentEntries.slice(idx) } });
+        return;
+      }
+      const bcBtn = target == null ? void 0 : target.closest("button[data-broadcast]");
+      if (bcBtn && selectedPath) {
+        const idx = Number(bcBtn.dataset.broadcast);
+        const entry = currentEntries[idx];
+        if (entry && entry.url) {
+          void pushPlaybackToLive({
+            call,
+            sourceUrl: entry.url,
+            targetPath: "pgm-replay",
+            activate: ctx.activate,
+            emit: ctx.emit
+          }).then((res) => show(res));
+        }
+      }
+    });
+    $id(el, "delay-start").addEventListener("click", async () => {
+      const sourcePath = $id(el, "delay-source").value.trim();
+      const targetPath = $id(el, "delay-target").value.trim();
+      const delaySec = Number($id(el, "delay-sec").value) || 30;
+      if (sourcePath === "") {
+        show({ error: "请填写需要延时播出的源路径名（如 cam1）" });
+        return;
+      }
+      const res = await call("xmedia.delay.start", {
+        sourcePath,
+        ...targetPath ? { targetPath } : {},
+        delaySec
+      });
+      show(res);
+      if (!(res == null ? void 0 : res.error)) {
+        $id(el, "delay-source").value = "";
+        $id(el, "delay-target").value = "";
+        await Promise.all([refreshDelays(), refreshPaths()]);
+      }
+    });
+    $id(el, "delay-list").addEventListener("click", async (event) => {
+      const target = event.target;
+      const watchBtn = target == null ? void 0 : target.closest("button[data-delay-watch]");
+      if (watchBtn && watchBtn.dataset.delayWatch) {
+        ctx.activate("live");
+        ctx.emit("xmedia:watch", { path: watchBtn.dataset.delayWatch });
+        return;
+      }
+      const stopBtn = target == null ? void 0 : target.closest("button[data-delay-stop]");
+      if (stopBtn && stopBtn.dataset.delayStop) {
+        const res = await call("xmedia.delay.stop", { delayId: stopBtn.dataset.delayStop });
+        show(res);
+        await refreshDelays();
       }
     });
     $id(el, "rec-days").addEventListener("dragstart", (event) => {

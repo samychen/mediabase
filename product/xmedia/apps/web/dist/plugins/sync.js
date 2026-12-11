@@ -4,7 +4,7 @@ import { isSafariWebKit, MsePlayer } from "./lib/mse.js";
 import { chainOffsetMs } from "./lib/chain.js";
 import { SYNC_MAX_SLOTS, firstFreeSlot, parseSyncPayload, chainSeconds, syncRange, locateInSlot, locateInChain } from "./lib/sync-math.js";
 import { a as fmtClock, b as fmtDur } from "../assets/_lib-Bu1zt2Zh.js";
-import { l as loadClipMarkers, r as runClipExportFlow, i as isTypingTarget, c as attachPanZoom, b as removeClipMarker, a as addClipMarker } from "../assets/replay-tools-B8xhcvBD.js";
+import { l as loadClipMarkers, r as runClipExportFlow, i as isTypingTarget, c as attachPanZoom, p as pushPlaybackToLive, b as removeClipMarker, a as addClipMarker } from "../assets/replay-tools-BRt5E0iE.js";
 import "../assets/hls-DEoHuuT4.js";
 import "../assets/mp4box-B8Dr3sm0.js";
 const SYNC_DEADBAND_S = 0.08;
@@ -773,6 +773,20 @@ const plugin = {
             activate: ctx.activate
           });
         });
+        const bcBtn = document.createElement("button");
+        bcBtn.className = "btn";
+        bcBtn.textContent = "📡 推入播出通道";
+        bcBtn.style.marginRight = "4px";
+        bcBtn.addEventListener("click", () => {
+          void pushPlaybackToLive({
+            call,
+            marker: mk,
+            targetPath: "pgm-replay",
+            statusEl: $id("sy-export-status"),
+            activate: ctx.activate,
+            emit: ctx.emit
+          });
+        });
         const delBtn = document.createElement("button");
         delBtn.className = "btn";
         delBtn.textContent = "删除";
@@ -780,7 +794,7 @@ const plugin = {
           removeClipMarker(mk.id);
           renderMarkers();
         });
-        tdAct.append(jumpBtn, expBtn, delBtn);
+        tdAct.append(jumpBtn, expBtn, bcBtn, delBtn);
         tr.append(tdChk, tdPath, tdRange, tdDur, tdTag, tdAct);
         tbody.appendChild(tr);
       }

@@ -1,7 +1,7 @@
 import { MsePlayer, isSafariWebKit } from "./lib/mse.js";
 import { chainLocate, chainTotalMs, chainOffsetMs } from "./lib/chain.js";
 import { b as fmtDur } from "../assets/_lib-Bu1zt2Zh.js";
-import { a as addClipMarker, l as loadClipMarkers, r as runClipExportFlow, b as removeClipMarker, i as isTypingTarget, c as attachPanZoom } from "../assets/replay-tools-B8xhcvBD.js";
+import { a as addClipMarker, l as loadClipMarkers, r as runClipExportFlow, p as pushPlaybackToLive, b as removeClipMarker, i as isTypingTarget, c as attachPanZoom } from "../assets/replay-tools-BRt5E0iE.js";
 import "../assets/mp4box-B8Dr3sm0.js";
 import "./lib/sync-math.js";
 const EMPTY_HINT = '<span style="color: var(--xm-faint)">从「推流状态」录制面板点「从此播放」放一条链上来</span>';
@@ -144,6 +144,7 @@ const plugin = {
           <td>
             <button class="btn" type="button" data-mk-jump="${m.id}">定位</button>
             <button class="btn" type="button" data-mk-export="${m.id}">导出</button>
+            <button class="btn" type="button" data-mk-broadcast="${m.id}" title="将该打点录像窗口实时推入 pgm-replay 播出通道">📡 推入播出通道</button>
             <button class="btn" type="button" data-mk-del="${m.id}" style="color:var(--xm-danger)">删除</button>
           </td>
         </tr>`).join("") + "</tbody></table>";
@@ -360,6 +361,21 @@ const plugin = {
             preset: exportPreset(),
             statusEl: $id("pl-export-status"),
             activate: ctx.activate
+          });
+        }
+        return;
+      }
+      const bcBtn = target == null ? void 0 : target.closest("button[data-mk-broadcast]");
+      if (bcBtn && bcBtn.dataset.mkBroadcast) {
+        const m = loadClipMarkers().find((x) => x.id === bcBtn.dataset.mkBroadcast);
+        if (m) {
+          void pushPlaybackToLive({
+            call: ctx.call,
+            marker: m,
+            targetPath: "pgm-replay",
+            statusEl: $id("pl-export-status"),
+            activate: ctx.activate,
+            emit: ctx.emit
           });
         }
         return;

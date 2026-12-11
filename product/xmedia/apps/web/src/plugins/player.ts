@@ -1,7 +1,7 @@
 import { MsePlayer, isSafariWebKit } from './lib/mse.js'
 import { chainLocate, chainOffsetMs, chainTotalMs } from './lib/chain.js'
 import { fmtDur } from './lib/_lib.js'
-import { addClipMarker, attachPanZoom, isTypingTarget, loadClipMarkers, removeClipMarker, runClipExportFlow, type ClipExportPreset, type PanZoomHandle } from './lib/replay-tools.js'
+import { addClipMarker, attachPanZoom, isTypingTarget, loadClipMarkers, pushPlaybackToLive, removeClipMarker, runClipExportFlow, type ClipExportPreset, type PanZoomHandle } from './lib/replay-tools.js'
 import type { PlaybackEntry } from './lib/sync-math.js'
 import type { UiPanelDef } from '../types.ts'
 
@@ -166,6 +166,7 @@ const plugin: UiPanelDef = {
           <td>
             <button class="btn" type="button" data-mk-jump="${m.id}">定位</button>
             <button class="btn" type="button" data-mk-export="${m.id}">导出</button>
+            <button class="btn" type="button" data-mk-broadcast="${m.id}" title="将该打点录像窗口实时推入 pgm-replay 播出通道">📡 推入播出通道</button>
             <button class="btn" type="button" data-mk-del="${m.id}" style="color:var(--xm-danger)">删除</button>
           </td>
         </tr>`).join('') + '</tbody></table>'
@@ -385,6 +386,21 @@ const plugin: UiPanelDef = {
             preset: exportPreset(),
             statusEl: $id('pl-export-status'),
             activate: ctx.activate,
+          })
+        }
+        return
+      }
+      const bcBtn = target?.closest<HTMLButtonElement>('button[data-mk-broadcast]')
+      if (bcBtn && bcBtn.dataset.mkBroadcast) {
+        const m = loadClipMarkers().find((x) => x.id === bcBtn.dataset.mkBroadcast)
+        if (m) {
+          void pushPlaybackToLive({
+            call: ctx.call,
+            marker: m,
+            targetPath: 'pgm-replay',
+            statusEl: $id('pl-export-status'),
+            activate: ctx.activate,
+            emit: ctx.emit,
           })
         }
         return

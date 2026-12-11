@@ -18,6 +18,7 @@ import {
   attachPanZoom,
   isTypingTarget,
   loadClipMarkers,
+  pushPlaybackToLive,
   removeClipMarker,
   runClipExportFlow,
   type ClipExportPreset,
@@ -810,6 +811,20 @@ const plugin: UiPanelDef = {
             activate: ctx.activate,
           })
         })
+        const bcBtn = document.createElement('button')
+        bcBtn.className = 'btn'
+        bcBtn.textContent = '📡 推入播出通道'
+        bcBtn.style.marginRight = '4px'
+        bcBtn.addEventListener('click', () => {
+          void pushPlaybackToLive({
+            call,
+            marker: mk,
+            targetPath: 'pgm-replay',
+            statusEl: $id('sy-export-status'),
+            activate: ctx.activate,
+            emit: ctx.emit,
+          })
+        })
         const delBtn = document.createElement('button')
         delBtn.className = 'btn'
         delBtn.textContent = '删除'
@@ -817,7 +832,7 @@ const plugin: UiPanelDef = {
           removeClipMarker(mk.id)
           renderMarkers()
         })
-        tdAct.append(jumpBtn, expBtn, delBtn)
+        tdAct.append(jumpBtn, expBtn, bcBtn, delBtn)
         tr.append(tdChk, tdPath, tdRange, tdDur, tdTag, tdAct)
         tbody.appendChild(tr)
       }

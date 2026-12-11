@@ -23,8 +23,8 @@
 - [x] **Host RPC 与前端导出交付闭环**：在 `packages/host/engine/src/index.ts` 注册 `xmedia.clip.export` / `status` / `cancel`；在 `player.ts` / `sync.ts` 的打点列表增加预设选择、「导出选中片段」「合成集锦 MP4」按钮、实时进度显示以及完成后「一键送到直播台推流」。
 
 ## Phase 4：VDR 回放转播出与节目延时（Playback-to-Live & Delay）
-- [ ] **回放/集锦推入播出通道**：在 `player.ts` / `sync.ts` 打点列表与录像分段列表中增加「📡 推入播出通道」按钮，复用 `xmedia.publish.start`（`realtime: true`）或 `xmedia.compose.start` 将录像时间窗或导出的集锦 MP4 推送到指定播出路径（默认 `pgm-replay`），并支持一键切到 `live` 监看。
-- [ ] **节目延时（Program Delay）控制**：在 `packages/host/engine/src/index.ts` 新增 `xmedia.delay.start` / `stop` / `list`（自动确认源路径已开启录制、等待延时窗口后持续从 MediaMTX playback 拉取 `now - delaySec` 分段并推向目标播出路径），并在 `stream.ts` 提供延时播出快捷入口。
+- [x] **回放/集锦推入播出通道**：在 `player.ts` / `sync.ts` 打点列表与录像分段列表中增加「📡 推入播出通道」按钮，复用 `xmedia.publish.start`（`realtime: true`）或 `xmedia.compose.start` 将录像时间窗或导出的集锦 MP4 推送到指定播出路径（默认 `pgm-replay`），并支持一键切到 `live` 监看。
+- [x] **节目延时（Program Delay）控制**：在 `packages/host/engine/src/index.ts` 新增 `xmedia.delay.start` / `stop` / `list`（自动确认源路径已开启录制、等待延时窗口后持续从 MediaMTX playback 拉取 `now - delaySec` 分段并推向目标播出路径），并在 `stream.ts` 提供延时播出快捷入口。
 
 ## Phase 5：远程 SRT 回传与一源多目标冗余输出
 - [ ] **开启 MediaMTX SRT 远程回传**：在 `product/xmedia/mediamtx.yml` 开启 `srt: true`、`srtAddress: :8890`；在 `live.ts` 的推流地址面板与 `stream.ts` 接入面板展示可直接复制的 SRT 推流/拉流 URL（带 `streamid=publish:<path>` / `read:<path>`）。

@@ -323,6 +323,30 @@ export interface XmediaClipResult extends XmediaClipStatus {
   url: string
 }
 
+export interface XmediaDelayStartOptions {
+  delayId?: string | undefined
+  sourcePath: string
+  targetPath?: string | undefined
+  delaySec?: number | undefined
+  chunkSec?: number | undefined
+}
+
+export interface XmediaDelayStatus {
+  delayId: string
+  sourcePath: string
+  targetPath: string
+  delaySec: number
+  chunkSec: number
+  state: 'buffering' | 'live' | 'stopped' | 'error'
+  startedAt: string
+  readyAt: string
+  currentJobId?: string | undefined
+  chunksPublished: number
+  lastWindowStart?: string | undefined
+  error?: string | undefined
+  viewers: XmediaViewers
+}
+
 export interface XmediaService {
   hello(): Promise<{ protocol: number; engine: string }>
   drainEvents(): Promise<XmediaEvent[]>
@@ -343,6 +367,9 @@ export interface XmediaService {
   clipExport(options: XmediaClipExportOptions): Promise<XmediaClipResult>
   clipStatus(options?: { jobId?: string | undefined }): Promise<XmediaClipResult>
   clipCancel(options?: { jobId?: string | undefined }): Promise<XmediaClipResult>
+  delayStart(options: XmediaDelayStartOptions): Promise<XmediaDelayStatus>
+  delayStop(options: { delayId: string }): Promise<XmediaDelayStatus>
+  delayList(): XmediaDelayStatus[]
   viewers(path?: string): XmediaViewers
   engineState(): XmediaEngineState
   metrics(): MetricsSnapshot & { bake: MetricsSnapshot; compose: MetricsSnapshot }
@@ -454,6 +481,9 @@ export const API_NAMES = [
   'xmedia.clip.export',
   'xmedia.clip.status',
   'xmedia.clip.cancel',
+  'xmedia.delay.start',
+  'xmedia.delay.stop',
+  'xmedia.delay.list',
   'xmedia.metrics',
 ] as const
 
@@ -510,6 +540,9 @@ export const TOOL_NAMES = [
   'xmedia.clip.export',
   'xmedia.clip.status',
   'xmedia.clip.cancel',
+  'xmedia.delay.start',
+  'xmedia.delay.stop',
+  'xmedia.delay.list',
 ] as const
 
 /**
@@ -620,6 +653,16 @@ const ClipExportParamsS = z.object({
     .description('导出模板:lossless(无损快剪)/archive_1080p(1080p归档)/social_9x16(竖屏9:16)'),
   startSec: z.number().min(0).description('单段本地文件裁切起始秒数（可选）'),
   durationSec: z.number().min(0).description('单段本地文件裁切时长秒数（可选）'),
+})
+const DelayStartParamsS = z.object({
+  delayId: z.string().description('延时任务 ID（省略则由宿主自动生成）'),
+  sourcePath: z.string().required().description('源流路径名（自动开启 MediaMTX 录制）'),
+  targetPath: z.string().description('目标延时播出路径（默认 <sourcePath>-delay）'),
+  delaySec: z.number().min(5).max(3600).description('节目延时秒数（5–3600，默认 30）'),
+  chunkSec: z.number().min(5).max(600).description('每次拉取的回放分段时长秒数（默认 30）'),
+})
+const DelayStopParamsS = z.object({
+  delayId: z.string().required().description('要停止的节目延时任务 ID'),
 })
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -2032,6 +2075,158 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   const clipCancelFn = (options: { jobId?: string | undefined } = {}): Promise<XmediaClipResult> =>
     clipControl(VERB.CLIP_CANCEL, options, 'cancel')
 
+  // ---- program delay: continuous delayed playback-to-live rebroadcast -------
+  interface DelaySession {
+    status: XmediaDelayStatus
+    stopped: boolean
+  }
+  const delays = new Map<string, DelaySession>()
+
+  const sleepDelay = (ms: number, session: DelaySession): Promise<void> =>
+    new Promise((resolve) => {
+      const step = Math.min(ms, 500)
+      let remaining = ms
+      const tick = (): void => {
+        if (session.stopped || disposed || remaining <= 0) { resolve(); return }
+        const wait = Math.min(remaining, step)
+        remaining -= wait
+        const t = setTimeout(() => {
+          timers.delete(t)
+          tick()
+        }, wait)
+        timers.add(t)
+      }
+      tick()
+    })
+
+  async function runDelayLoop(session: DelaySession): Promise<void> {
+    const { sourcePath, targetPath, delaySec, chunkSec, delayId } = session.status
+    const mtxSrc = mtxPathFor(sourcePath)
+    const readyAtMs = Date.parse(session.status.readyAt)
+    const waitMs = Math.max(0, readyAtMs - Date.now())
+    if (waitMs > 0) await sleepDelay(waitMs, session)
+    if (session.stopped || disposed) return
+
+    session.status.state = 'live'
+    ctx.events.emit('xmedia.delay', { phase: 'live', ...session.status })
+    let nextWindowStartMs = Date.now() - delaySec * 1000
+
+    while (!session.stopped && !disposed) {
+      const maxStartMs = Date.now() - delaySec * 1000
+      if (nextWindowStartMs > maxStartMs) {
+        await sleepDelay(nextWindowStartMs - maxStartMs, session)
+        if (session.stopped || disposed) break
+      }
+      const windowStartIso = new Date(nextWindowStartMs).toISOString()
+      session.status.lastWindowStart = windowStartIso
+      const qs = new URLSearchParams({
+        path: mtxSrc,
+        start: windowStartIso,
+        duration: String(chunkSec),
+        format: 'mp4',
+      })
+      const url = `${playbackBaseUrl()}/get?${qs.toString()}`
+      try {
+        const pub = await publishStart(url, {
+          path: targetPath,
+          realtime: true,
+        })
+        session.status.currentJobId = pub.jobId
+        session.status.error = undefined
+        while (!session.stopped && !disposed) {
+          await sleepDelay(1000, session)
+          if (session.stopped || disposed) break
+          try {
+            const st = await publishStatus({ jobId: pub.jobId })
+            if (st.done && !st.running) {
+              session.status.currentJobId = undefined
+              if (st.ok) {
+                session.status.chunksPublished += 1
+                nextWindowStartMs += chunkSec * 1000
+              } else {
+                session.status.error = st.error || '延时分段推送中断'
+                nextWindowStartMs = Date.now() - delaySec * 1000
+                await sleepDelay(2000, session)
+              }
+              break
+            }
+          } catch {
+            // transient status poll error
+          }
+        }
+      } catch (e) {
+        session.status.error = e instanceof Error ? e.message : String(e)
+        log.warn('节目延时分段拉推失败，稍后重试', { delayId, sourcePath, targetPath, error: session.status.error })
+        nextWindowStartMs = Date.now() - delaySec * 1000
+        await sleepDelay(2000, session)
+      }
+    }
+  }
+
+  async function delayStart(options: XmediaDelayStartOptions): Promise<XmediaDelayStatus> {
+    const sourcePath = sanitizePath(options.sourcePath || '')
+    if (!options.sourcePath || options.sourcePath.trim() === '') {
+      throw new RpcError(RpcCode.INVALID_PARAMS, 'xmedia: delay.start 需要非空 sourcePath')
+    }
+    const targetPath = sanitizePath(options.targetPath?.trim() || `${sourcePath}-delay`)
+    if (targetPath === sourcePath) {
+      throw new RpcError(RpcCode.INVALID_PARAMS, 'xmedia: delay.start 目标路径不能与源路径相同')
+    }
+    for (const existing of delays.values()) {
+      if (!existing.stopped && existing.status.targetPath === targetPath) {
+        throw new RpcError(RpcCode.INVALID_PARAMS, `目标路径 ${targetPath} 已有运行中的延时任务 (${existing.status.delayId})`)
+      }
+    }
+    const delaySec = Math.max(5, Math.min(3600, Math.round(options.delaySec ?? 30)))
+    const chunkSec = Math.max(5, Math.min(600, Math.round(options.chunkSec ?? Math.min(30, delaySec))))
+    const delayId = options.delayId?.trim() || `delay-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+
+    await syncMtxPathRecording(mtxPathFor(sourcePath), {
+      enabled: true,
+      format: 'fmp4',
+      segmentDuration: Math.min(10, Math.max(2, Math.floor(delaySec / 3))),
+    })
+
+    const now = Date.now()
+    const status: XmediaDelayStatus = {
+      delayId,
+      sourcePath,
+      targetPath,
+      delaySec,
+      chunkSec,
+      state: 'buffering',
+      startedAt: new Date(now).toISOString(),
+      readyAt: new Date(now + delaySec * 1000).toISOString(),
+      chunksPublished: 0,
+      viewers: viewerUrls(targetPath),
+    }
+    const session: DelaySession = { status, stopped: false }
+    delays.set(delayId, session)
+    ctx.events.emit('xmedia.delay', { phase: 'start', ...status })
+    void runDelayLoop(session)
+    return { ...status }
+  }
+
+  async function delayStop(options: { delayId: string }): Promise<XmediaDelayStatus> {
+    const session = delays.get(options.delayId)
+    if (!session) {
+      throw new RpcError(RpcCode.INVALID_PARAMS, `未找到延时任务: ${options.delayId}`)
+    }
+    session.stopped = true
+    const jobId = session.status.currentJobId
+    session.status.currentJobId = undefined
+    session.status.state = 'stopped'
+    if (jobId) {
+      await publishStop({ jobId }).catch(() => undefined)
+    }
+    ctx.events.emit('xmedia.delay', { phase: 'stop', ...session.status })
+    return { ...session.status }
+  }
+
+  function delayList(): XmediaDelayStatus[] {
+    return Array.from(delays.values()).map((s) => ({ ...s.status }))
+  }
+
   // 原生文件选择对话框：浏览器无法获取完整文件路径，由宿主进程代开系统对话框。
   // 失败必须显式抛错，否则前端「选文件」按钮表现为点了没反应。
   // 语义约定：
@@ -2140,6 +2335,9 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     clipExport,
     clipStatus: clipStatusFn,
     clipCancel: clipCancelFn,
+    delayStart,
+    delayStop,
+    delayList,
     viewers: (path) => viewerUrls(path ?? config.publishPath),
     engineState: () => {
       let binaryMtimeMs: number | null = null
@@ -2639,6 +2837,31 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     params: JobIdParamsS,
     handler: (p) => clipCancelFn({ jobId: p.jobId }),
   }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.delay.start',
+    description: '启动节目延时播出（自动开启源路径录制、等待延时窗口后持续从回放拉取并推向目标播出路径）',
+    mutates: true,
+    params: DelayStartParamsS,
+    handler: (p) => delayStart({
+      delayId: p.delayId,
+      sourcePath: p.sourcePath,
+      targetPath: p.targetPath,
+      delaySec: p.delaySec,
+      chunkSec: p.chunkSec,
+    }),
+  }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.delay.stop',
+    description: '停止指定的节目延时播出任务',
+    mutates: true,
+    params: DelayStopParamsS,
+    handler: (p) => delayStop({ delayId: p.delayId }),
+  }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.delay.list',
+    description: '列出所有节目延时播出任务及其状态',
+    handler: () => ({ delays: delayList() }),
+  }))
 
   // ---- agent / MCP tools -----------------------------------------------------
   const tool = (method: Parameters<typeof ctx.tools.register>[0]): void => {
@@ -2822,16 +3045,39 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     params: JobIdParamsS,
     execute: (a) => clipCancelFn({ jobId: a.jobId === undefined ? undefined : String(a.jobId) }),
   })
+  tool({
+    name: 'xmedia.delay.start',
+    description: '启动节目延时播出（自动开启源路径录制并在延时窗口后持续回放转推到目标路径）',
+    mutates: true,
+    params: DelayStartParamsS,
+    execute: (a) => delayStart({
+      delayId: a.delayId === undefined ? undefined : String(a.delayId),
+      sourcePath: String(a.sourcePath),
+      targetPath: a.targetPath === undefined ? undefined : String(a.targetPath),
+      delaySec: a.delaySec === undefined ? undefined : Number(a.delaySec),
+      chunkSec: a.chunkSec === undefined ? undefined : Number(a.chunkSec),
+    }),
+  })
+  tool({
+    name: 'xmedia.delay.stop', description: '停止指定的节目延时播出任务', mutates: true,
+    params: DelayStopParamsS,
+    execute: (a) => delayStop({ delayId: String(a.delayId) }),
+  })
+  tool({
+    name: 'xmedia.delay.list', description: '列出所有节目延时播出任务',
+    params: z.object({}),
+    execute: () => ({ delays: delayList() }),
+  })
 
   // ---- self-description, health, cleanup ------------------------------------
   disposers.push(ctx.capabilities.register({
     id: name,
     title: 'xmedia-kit 原生引擎',
-    description: 'C++20 媒体 SDK 作为独立进程;命令走 @mediabase/engine-client 线协议,编码码流直推 MediaMTX,浏览器直连 WHEP/HLS 播放;离线烘焙(HyperFrames 对齐 HTML→MP4)经 xmedia-bake 子进程执行,成片经拉取路由取回;实时透明包装合成(视频 + CEF OGraf/SPX-GC 图层)经 xmedia-composer 执行;离线剪辑与集锦导出(clip.*)支持无损快剪、1080p 归档与竖屏 9:16 转码;支持多任务并发与进程沙箱',
+    description: 'C++20 媒体 SDK 作为独立进程;命令走 @mediabase/engine-client 线协议,编码码流直推 MediaMTX,浏览器直连 WHEP/HLS 播放;离线烘焙(HyperFrames 对齐 HTML→MP4)经 xmedia-bake 子进程执行,成片经拉取路由取回;实时透明包装合成(视频 + CEF OGraf/SPX-GC 图层)经 xmedia-composer 执行;离线剪辑与集锦导出(clip.*)支持无损快剪、1080p 归档与竖屏 9:16 转码;支持节目延时播出(delay.*)、多任务并发与进程沙箱',
     services: ['xmedia'],
     api: [...API_NAMES],
     tools: [...TOOL_NAMES],
-    events: ['xmedia.engine', 'xmedia.event', 'xmedia.publish', 'xmedia.bake', 'xmedia.compose', 'xmedia.clip'],
+    events: ['xmedia.engine', 'xmedia.event', 'xmedia.publish', 'xmedia.bake', 'xmedia.compose', 'xmedia.clip', 'xmedia.delay'],
   }))
   disposers.push(ctx.api.health(() => ({
     [name]: {
@@ -2845,6 +3091,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
 
   ctx.effect(() => () => {
     disposed = true
+    for (const s of delays.values()) s.stopped = true
     for (const dispose of disposers) dispose()
     for (const timer of timers) clearTimeout(timer)
     timers.clear()
