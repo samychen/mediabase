@@ -13,9 +13,9 @@
 - [x] **前端收录治理 UI**：在 `apps/web/src/plugins/stream.ts` 的「录制回放与管理」区增加循环保留时长快捷设置、磁盘占用显示，以及收录编组管理条（新建/删除编组、一键全组开录/停录），并重新构建 `apps/web/dist`。
 
 ## Phase 2：慢动作回放、审看与时间轴打点（Replay / Review）
-- [ ] **倍速慢放与逐帧步进**：在 `apps/web/src/plugins/player.ts` 与 `apps/web/src/plugins/sync.ts` 增加倍速切换（`0.25× / 0.5× / 1× / 2×`）与逐帧步进（`±40ms`）；在 `sync.ts` 的 `rAF` 主时钟中按当前倍速推进并同步各路 `<video>.playbackRate`。
-- [ ] **画面局部缩放与平移**：在 `player.ts` 舞台和 `sync.ts` 每个格子增加滚轮缩放（`1×–4×`）、左键拖拽平移与双击复位（`transform: scale() translate()`）。
-- [ ] **时间轴 In/Out 打点与片段列表**：在 `player.ts` 与 `sync.ts` 增加快捷键/按钮设入点（`I`）、设出点（`O`）、打标签与持久化打点片段列表（`localStorage`），支持点击跳转回看和删除。
+- [x] **倍速慢放与逐帧步进**：在 `apps/web/src/plugins/player.ts` 与 `apps/web/src/plugins/sync.ts` 增加倍速切换（`0.25× / 0.5× / 1× / 2×`）与逐帧步进（`±40ms`）；在 `sync.ts` 的 `rAF` 主时钟中按当前倍速推进并同步各路 `<video>.playbackRate`。
+- [x] **画面局部缩放与平移**：在 `player.ts` 舞台和 `sync.ts` 每个格子增加滚轮缩放（`1×–4×`）、左键拖拽平移与双击复位（`transform: scale() translate()`）。
+- [x] **时间轴 In/Out 打点与片段列表**：在 `player.ts` 与 `sync.ts` 增加快捷键/按钮设入点（`I`）、设出点（`O`）、打标签与持久化打点片段列表（`localStorage`），支持点击跳转回看和删除。
 
 ## Phase 3：模板化剪辑导出与集锦交付（轻量 XPort）
 - [ ] **协议契约扩展**：编辑 `product/xmedia/protocol/contract.json` 新增 `clip.export`、`clip.status`、`clip.cancel` 增量 verb，运行 `node product/xmedia/scripts/gen-protocol.mjs` 重新生成 `product/xmedia/engine/src/xmedia_protocol.h`。

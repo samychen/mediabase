@@ -13,10 +13,19 @@ import {
   type PlaybackEntry,
 } from './lib/sync-math.js'
 import { fmtClock, fmtDur } from './lib/_lib.js'
+import {
+  addClipMarker,
+  attachPanZoom,
+  isTypingTarget,
+  loadClipMarkers,
+  removeClipMarker,
+  type PanZoomHandle,
+} from './lib/replay-tools.js'
 import type { UiPanelDef } from '../types.ts'
 
 const SYNC_DEADBAND_S = 0.08
 const HARD_SEEK_S = 1.5
+const FRAME_STEP_MS = 40
 const BUFFER_TIMEOUT_MS = 5000
 const LIVE_CONNECT_RETRIES = 8
 const LIVE_RETRY_MS = 1000
@@ -75,7 +84,15 @@ const plugin: UiPanelDef = {
             <option value="wall">墙钟（按录像时刻）</option>
           </select>
           <button id="sy-toggle" class="btn primary" disabled>播放</button>
-          <input id="sy-scrub" type="range" step="250" min="0" max="1" disabled style="flex: 1 1 320px" aria-label="墙钟位置">
+          <button id="sy-step-back" class="btn" disabled title="逐帧后退 40ms（快捷键 ,）">⏮ -1帧</button>
+          <button id="sy-step-fwd" class="btn" disabled title="逐帧前进 40ms（快捷键 .）">+1帧 ⏭</button>
+          <select id="sy-rate" title="多机位同步回放倍速" style="font: inherit; padding: 6px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: var(--xm-panel); color: var(--xm-text)">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+          </select>
+          <input id="sy-scrub" type="range" step="250" min="0" max="1" disabled style="flex: 1 1 260px" aria-label="墙钟位置">
           <span id="sy-clock" class="label" style="font-family: var(--xm-mono)">—</span>
           <span id="sy-count" class="badge pause" title="同一墙钟时间线上对齐的录像路数">已接入 0 路</span>
           <span class="label">布局</span>
@@ -87,7 +104,21 @@ const plugin: UiPanelDef = {
         </div>
         <div id="sy-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px" data-layout="4"></div>
         <p class="hint" id="sy-empty">墙是空的——从「推流状态」的录制面板把链「加入同步」，或拖拽过来。</p>
-        <p class="hint">拖动 scrubber：缓冲区内即时，向前需顺序取流追上，已被淘汰的尾部回不去。</p>
+        <p class="hint">拖动 scrubber：缓冲区内即时；任意画面支持滚轮缩放（1×–4×）、左键拖拽平移、双击复位；快捷键 <code>,</code>/<code>.</code> 逐帧，<code>I</code>/<code>O</code> 设入出点。</p>
+        <div class="row" style="margin-top: 10px; gap: 6px; flex-wrap: wrap">
+          <button id="sy-mark-in" class="btn" disabled title="将当前主时钟设为入点（快捷键 I）">[ 设入点 I</button>
+          <button id="sy-mark-out" class="btn" disabled title="将当前主时钟设为出点（快捷键 O）">设出点 O ]</button>
+          <span id="sy-mark-range" class="label" style="font-family: var(--xm-mono)">未设入出点</span>
+          <select id="sy-mark-tag" style="font: inherit; padding: 5px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: var(--xm-panel); color: var(--xm-text)">
+            <option value="精彩瞬间">精彩瞬间</option>
+            <option value="慢放复核">慢放复核</option>
+            <option value="切机备选">切机备选</option>
+            <option value="待剪辑">待剪辑</option>
+          </select>
+          <input id="sy-mark-note" class="grow" placeholder="打点备注（可选）" style="min-width: 140px">
+          <button id="sy-mark-save" class="btn primary" disabled>保存打点片段</button>
+        </div>
+        <div id="sy-markers-list" style="margin-top: 8px"></div>
       </div>`
 
     const $id = <T extends HTMLElement = HTMLElement>(id: string): T => el.querySelector('#' + id)!
@@ -97,8 +128,12 @@ const plugin: UiPanelDef = {
     let align = 'chain'
     const slots: Array<WallSlot | null> = Array.from({ length: SYNC_MAX_SLOTS }, () => null)
     let playing = false
+    let playbackRate = 1
+    let markInMs: number | null = null
+    let markOutMs: number | null = null
 
     const videos: Array<HTMLVideoElement | null> = Array.from({ length: SYNC_MAX_SLOTS }, () => null)
+    const panZooms: Array<PanZoomHandle | null> = Array.from({ length: SYNC_MAX_SLOTS }, () => null)
     const players: Array<MsePlayer | null> = Array.from({ length: SYNC_MAX_SLOTS }, () => null)
     const guards: Array<(() => void) | null> = Array.from({ length: SYNC_MAX_SLOTS }, () => null)
     const attached: number[] = Array.from({ length: SYNC_MAX_SLOTS }, () => -1)
@@ -314,7 +349,7 @@ const plugin: UiPanelDef = {
         if (pos.rel === null) {
           notes[i] = align === 'chain' ? '本路已播完' : '录像间隙'
           paintBadge(i)
-          if (video.playbackRate !== 1) video.playbackRate = 1
+          if (video.playbackRate !== playbackRate) video.playbackRate = playbackRate
           if (!video.paused) video.pause()
           continue
         }
@@ -330,19 +365,19 @@ const plugin: UiPanelDef = {
               const bufStart = video.buffered.start(0)
               video.currentTime = targetRel < bufStart ? bufStart : targetRel
             }
-            if (video.playbackRate !== 1) video.playbackRate = 1
+            if (Math.abs(video.playbackRate - playbackRate) > 0.005) video.playbackRate = playbackRate
           } else if (absDrift > SYNC_DEADBAND_S) {
-            const targetRate = Math.min(1.08, Math.max(0.92, 1 + drift * 0.25))
+            const targetRate = Math.min(4, Math.max(0.1, Math.min(playbackRate * 1.08, Math.max(playbackRate * 0.92, playbackRate + drift * 0.25))))
             if (Math.abs(video.playbackRate - targetRate) > 0.01) video.playbackRate = targetRate
-          } else if (video.playbackRate !== 1) {
-            video.playbackRate = 1
+          } else if (Math.abs(video.playbackRate - playbackRate) > 0.005) {
+            video.playbackRate = playbackRate
           }
         }
         if (run) {
           if (video.paused) video.play().catch(() => {})
           paintBadge(i)
         } else {
-          if (video.playbackRate !== 1) video.playbackRate = 1
+          if (Math.abs(video.playbackRate - playbackRate) > 0.005) video.playbackRate = playbackRate
           if (!video.paused) video.pause()
         }
       }
@@ -362,6 +397,8 @@ const plugin: UiPanelDef = {
       for (let i = 0; i < SYNC_MAX_SLOTS; i++) {
         identities[i] = i < layout ? cellId(slots[i], i) : ''
         detachCell(i)
+        panZooms[i]?.dispose()
+        panZooms[i] = null
       }
       grid.dataset.layout = String(layout)
       grid.style.gridTemplateColumns = `repeat(${layout === 4 ? 2 : 3}, 1fr)`
@@ -369,7 +406,7 @@ const plugin: UiPanelDef = {
       for (let i = 0; i < layout; i++) {
         const slot = slots[i] ?? null
         const cell = document.createElement('div')
-        cell.style.cssText = 'position:relative; aspect-ratio:16/9; background:#000; border-radius:10px; display:grid; place-items:center'
+        cell.style.cssText = 'position:relative; aspect-ratio:16/9; background:#000; border-radius:10px; display:grid; place-items:center; overflow:hidden'
         cell.addEventListener('dragover', (e) => e.preventDefault())
         cell.addEventListener('drop', (e) => {
           e.preventDefault()
@@ -386,15 +423,27 @@ const plugin: UiPanelDef = {
           video.style.cssText = 'width:100%; height:100%; object-fit:contain'
           cell.appendChild(video)
           videos[i] = video
+          const zoomBadge = document.createElement('span')
+          zoomBadge.className = 'badge pause'
+          zoomBadge.style.cssText = 'position:absolute; top:6px; right:6px; display:none; pointer-events:none; z-index:2'
+          cell.appendChild(zoomBadge)
+          panZooms[i] = attachPanZoom(cell, video, (scale) => {
+            if (scale > 1.02) {
+              zoomBadge.textContent = `${scale.toFixed(1)}×`
+              zoomBadge.style.display = ''
+            } else {
+              zoomBadge.style.display = 'none'
+            }
+          })
           const label = document.createElement('div')
-          label.style.cssText = 'position:absolute; inset:auto 0 0 0; padding:4px 8px; font:11px var(--xm-mono); color:#fff; background:rgba(0,0,0,.55); display:flex; justify-content:space-between'
+          label.style.cssText = 'position:absolute; inset:auto 0 0 0; padding:4px 8px; font:11px var(--xm-mono); color:#fff; background:rgba(0,0,0,.55); display:flex; justify-content:space-between; z-index:2'
           label.innerHTML = slot.live === true
             ? `<span>● LIVE · ${slot.label ?? slot.path}<span></span></span><span style="color:var(--xm-faint)">✕</span>`
             : `<span>${slot.path} · ${fmtClock(slot.entries[0]?.startIso ?? '')} · ${fmtDur(chainSeconds(slot))}<span></span></span><span style="color:var(--xm-faint)">✕</span>`
           posEls[i] = label.querySelector('span > span')
           const badge = document.createElement('span')
           badge.className = 'badge pause'
-          badge.style.cssText = 'position:absolute; top:6px; left:6px; display:none'
+          badge.style.cssText = 'position:absolute; top:6px; left:6px; display:none; z-index:2'
           badgeEls[i] = badge
           cell.appendChild(badge)
           const remove = label.querySelector<HTMLElement>('span:last-child')
@@ -420,6 +469,7 @@ const plugin: UiPanelDef = {
 
     const reflow = (): void => {
       const r = range()
+      const canSeek = r !== null && r.liveOnly !== true
       if (r === null) {
         timeMs = 0
         playing = false
@@ -430,10 +480,14 @@ const plugin: UiPanelDef = {
       } else {
         timeMs = Math.min(Math.max(timeMs, r.startMs), r.endMs)
         $id<HTMLButtonElement>('sy-toggle').disabled = false
-        scrub.disabled = r.liveOnly === true
+        scrub.disabled = !canSeek
         scrub.min = String(r.startMs)
         scrub.max = String(r.endMs)
       }
+      $id<HTMLButtonElement>('sy-step-back').disabled = !canSeek
+      $id<HTMLButtonElement>('sy-step-fwd').disabled = !canSeek
+      $id<HTMLButtonElement>('sy-mark-in').disabled = !canSeek
+      $id<HTMLButtonElement>('sy-mark-out').disabled = !canSeek
       paintTransport(timeMs)
       drive(timeMs, playing)
     }
@@ -487,7 +541,7 @@ const plugin: UiPanelDef = {
       last = now
       const r = range()
       if (r === null) { stopClock(); return }
-      const advance = anyCellBuffering(now) ? 0 : dt
+      const advance = anyCellBuffering(now) ? 0 : dt * playbackRate
       let next = timeMs + advance
       if (r.liveOnly !== true && next >= r.endMs) {
         next = r.endMs
@@ -628,6 +682,149 @@ const plugin: UiPanelDef = {
       assign(free >= 0 ? free : 0, slot)
     })
 
+    $id('sy-rate').addEventListener('change', (e) => {
+      const rate = Number((e.target as HTMLSelectElement).value)
+      playbackRate = Number.isFinite(rate) && rate > 0 ? rate : 1
+      drive(timeMs, playing)
+    })
+
+    const stepFrame = (deltaMs: number): void => {
+      const r = range()
+      if (r === null || r.liveOnly === true) return
+      if (playing) {
+        playing = false
+        stopClock()
+        $id('sy-toggle').textContent = '播放'
+        $id('sy-toggle').classList.add('primary')
+      }
+      timeMs = Math.min(r.endMs, Math.max(r.startMs, timeMs + deltaMs))
+      paintTransport(timeMs)
+      drive(timeMs, false)
+    }
+    $id('sy-step-back').addEventListener('click', () => stepFrame(-FRAME_STEP_MS))
+    $id('sy-step-fwd').addEventListener('click', () => stepFrame(FRAME_STEP_MS))
+
+    const fmtMarkMs = (ms: number): string => {
+      const r = range()
+      return r?.wall ? fmtClock(new Date(ms).toISOString()) : fmtDur(ms / 1000)
+    }
+
+    const paintMarkRange = (): void => {
+      const rangeEl = $id('sy-mark-range')
+      const saveBtn = $id<HTMLButtonElement>('sy-mark-save')
+      if (markInMs === null && markOutMs === null) {
+        rangeEl.textContent = '未设入出点'
+        saveBtn.disabled = true
+        return
+      }
+      const inTxt = markInMs !== null ? fmtMarkMs(markInMs) : '—'
+      const outTxt = markOutMs !== null ? fmtMarkMs(markOutMs) : '—'
+      const valid = markInMs !== null && markOutMs !== null && markOutMs > markInMs
+      rangeEl.textContent = `IN ${inTxt} → OUT ${outTxt}${valid ? ` (${fmtDur((markOutMs! - markInMs!) / 1000)})` : ''}`
+      saveBtn.disabled = !valid
+    }
+
+    const renderMarkers = (): void => {
+      const container = $id('sy-markers-list')
+      const markers = loadClipMarkers()
+      container.innerHTML = ''
+      if (markers.length === 0) return
+      const table = document.createElement('table')
+      table.style.cssText = 'width:100%; border-collapse:collapse; font-size:12px'
+      const thead = document.createElement('thead')
+      thead.innerHTML = '<tr><th style="text-align:left; padding:4px 6px">路径</th><th style="text-align:left; padding:4px 6px">入点 → 出点</th><th style="text-align:left; padding:4px 6px">时长</th><th style="text-align:left; padding:4px 6px">标签 / 备注</th><th style="text-align:right; padding:4px 6px">操作</th></tr>'
+      table.appendChild(thead)
+      const tbody = document.createElement('tbody')
+      for (const mk of markers.slice(0, 30)) {
+        const tr = document.createElement('tr')
+        tr.style.borderTop = '1px solid var(--xm-border)'
+        const tdPath = document.createElement('td')
+        tdPath.style.cssText = 'padding:4px 6px; font-family:var(--xm-mono)'
+        tdPath.textContent = mk.path
+        const tdRange = document.createElement('td')
+        tdRange.style.cssText = 'padding:4px 6px; font-family:var(--xm-mono)'
+        tdRange.textContent = `${mk.startIso ? fmtClock(mk.startIso) : fmtDur(mk.startMs / 1000)} → ${fmtDur(mk.endMs / 1000)}`
+        const tdDur = document.createElement('td')
+        tdDur.style.cssText = 'padding:4px 6px; font-family:var(--xm-mono)'
+        tdDur.textContent = fmtDur(mk.durationSec)
+        const tdTag = document.createElement('td')
+        tdTag.style.padding = '4px 6px'
+        tdTag.textContent = mk.note ? `[${mk.tag}] ${mk.note}` : `[${mk.tag}]`
+        const tdAct = document.createElement('td')
+        tdAct.style.cssText = 'padding:4px 6px; text-align:right; white-space:nowrap'
+        const jumpBtn = document.createElement('button')
+        jumpBtn.className = 'btn'
+        jumpBtn.textContent = '跳回'
+        jumpBtn.style.marginRight = '4px'
+        jumpBtn.addEventListener('click', () => {
+          const r = range()
+          if (r === null || r.liveOnly === true) return
+          timeMs = Math.min(r.endMs, Math.max(r.startMs, mk.startMs))
+          paintTransport(timeMs)
+          drive(timeMs, playing)
+        })
+        const delBtn = document.createElement('button')
+        delBtn.className = 'btn'
+        delBtn.textContent = '删除'
+        delBtn.addEventListener('click', () => {
+          removeClipMarker(mk.id)
+          renderMarkers()
+        })
+        tdAct.append(jumpBtn, delBtn)
+        tr.append(tdPath, tdRange, tdDur, tdTag, tdAct)
+        tbody.appendChild(tr)
+      }
+      table.appendChild(tbody)
+      container.appendChild(table)
+    }
+
+    const setMarkIn = (): void => {
+      const r = range()
+      if (r === null || r.liveOnly === true) return
+      markInMs = timeMs
+      if (markOutMs !== null && markOutMs <= markInMs) markOutMs = null
+      paintMarkRange()
+    }
+    const setMarkOut = (): void => {
+      const r = range()
+      if (r === null || r.liveOnly === true) return
+      markOutMs = timeMs
+      if (markInMs !== null && markOutMs <= markInMs) markInMs = Math.max(r.startMs, markOutMs - 1000)
+      paintMarkRange()
+    }
+    $id('sy-mark-in').addEventListener('click', setMarkIn)
+    $id('sy-mark-out').addEventListener('click', setMarkOut)
+    $id('sy-mark-save').addEventListener('click', () => {
+      if (markInMs === null || markOutMs === null || markOutMs <= markInMs) return
+      const recSlots = visibleSlots().filter((s) => s.live !== true)
+      const pathLabel = recSlots.length > 0 ? recSlots.map((s) => s.path).join('+') : 'sync-wall'
+      const r = range()
+      const noteEl = $id<HTMLInputElement>('sy-mark-note')
+      const tagEl = $id<HTMLSelectElement>('sy-mark-tag')
+      addClipMarker({
+        path: pathLabel,
+        startMs: markInMs,
+        endMs: markOutMs,
+        ...(r?.wall ? { startIso: new Date(markInMs).toISOString() } : {}),
+        durationSec: Math.max(0.04, (markOutMs - markInMs) / 1000),
+        tag: tagEl.value || '精彩瞬间',
+        note: noteEl.value.trim(),
+      })
+      noteEl.value = ''
+      markInMs = null
+      markOutMs = null
+      paintMarkRange()
+      renderMarkers()
+    })
+
+    window.addEventListener('keydown', (e) => {
+      if (el.offsetParent === null || isTypingTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.key === ',') { e.preventDefault(); stepFrame(-FRAME_STEP_MS) }
+      else if (e.key === '.') { e.preventDefault(); stepFrame(FRAME_STEP_MS) }
+      else if (e.key === 'i' || e.key === 'I') { e.preventDefault(); setMarkIn() }
+      else if (e.key === 'o' || e.key === 'O') { e.preventDefault(); setMarkOut() }
+    })
+
     ctx.on('xmedia:recordings-cleared', () => {
       playing = false
       stopClock()
@@ -640,6 +837,8 @@ const plugin: UiPanelDef = {
       reflow()
     })
 
+    paintMarkRange()
+    renderMarkers()
     renderGrid()
     reflow()
   },
