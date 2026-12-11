@@ -75,6 +75,8 @@ interface LiveConfig {
     format: string
     segmentDuration: number
     maxDuration: number
+    backupEnabled?: boolean
+    backupOut?: string
   }
   retry: {
     enabled: boolean
@@ -95,6 +97,8 @@ interface ViewersInfo {
   publish?: string
   whep?: string
   hls?: string
+  srtPublish?: string
+  srtRead?: string
 }
 
 interface PublishStatus {
@@ -205,6 +209,8 @@ const DEFAULT_CONFIG: LiveConfig = {
     format: 'fmp4',
     segmentDuration: 10,
     maxDuration: 0,
+    backupEnabled: false,
+    backupOut: '',
   },
   retry: {
     enabled: true,
@@ -667,6 +673,14 @@ const plugin: UiPanelDef = {
           <span class="label">分段时长</span><input id="rec-seg" type="number" min="2" max="600" value="${rec.segmentDuration}" style="width:80px">秒
           <span class="label">最大时长</span><input id="rec-max" type="number" min="0" max="86400" value="${rec.maxDuration}" style="width:80px">秒 (0=不限)
         </div>
+        <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--xm-border,#222632)">
+          <label class="row" style="gap:6px;align-items:center;cursor:pointer">
+            <input id="rec-backup-enabled" type="checkbox" ${rec.backupEnabled ? 'checked' : ''}>
+            <span class="label">一源多目标冗余备份</span>
+          </label>
+          <input id="rec-backup-out" class="grow" value="${escHtml(rec.backupOut ?? '')}" placeholder="本地 MP4 路径（如 /tmp/pgm-backup.mp4）或备用 RTMP URL" style="min-width:260px;font-family:var(--xm-mono)">
+          <span class="hint" style="margin:0">合成模式零额外编码开销；备份失败不中断主路</span>
+        </div>
       `
     }
 
@@ -780,9 +794,13 @@ const plugin: UiPanelDef = {
             </div>
 
             <div id="studio-pane-urls" class="xm-st-subpane" style="display:none">
-              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-                <strong style="font-size:13px">推流与播放地址</strong>
-                <button id="copy" class="btn">复制 WHEP 地址</button>
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
+                <strong style="font-size:13px">推流与播放地址（含 SRT 远程回传）</strong>
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                  <button id="copy" class="btn">复制 WHEP</button>
+                  <button id="copy-srt-pub" class="btn">复制 SRT 推流</button>
+                  <button id="copy-srt-read" class="btn">复制 SRT 拉流</button>
+                </div>
               </div>
               <div id="urls" style="font-family:var(--xm-mono);font-size:11.5px;color:var(--st-muted);word-break:break-all;white-space:pre-wrap">观看地址读取中…</div>
             </div>
@@ -1477,7 +1495,14 @@ const plugin: UiPanelDef = {
 
     const renderUrls = (): void => {
       if (!viewers) { $('urls').textContent = '观看地址读取中…'; return }
-      $('urls').textContent = `推流  ${viewers.publish ?? ''}\nWHEP  ${viewers.whep ?? ''}\nHLS   ${viewers.hls ?? ''}`
+      const lines = [
+        `RTMP 推流  ${viewers.publish ?? ''}`,
+        `WHEP 观看  ${viewers.whep ?? ''}`,
+        `HLS  观看  ${viewers.hls ?? ''}`,
+      ]
+      if (viewers.srtPublish) lines.push(`SRT  推流  ${viewers.srtPublish}`)
+      if (viewers.srtRead) lines.push(`SRT  拉流  ${viewers.srtRead}`)
+      $('urls').textContent = lines.join('\n')
     }
 
     const jobParam = (): Record<string, unknown> => (currentJobId ? { jobId: currentJobId } : {})
@@ -1770,6 +1795,9 @@ const plugin: UiPanelDef = {
         params.recordSegmentDuration = cfg.record.segmentDuration
         params.recordMaxDuration = cfg.record.maxDuration || undefined
       }
+      if (cfg.record.backupEnabled && cfg.record.backupOut?.trim()) {
+        params.backupOut = cfg.record.backupOut.trim()
+      }
       if (cfg.retry.enabled) {
         params.maxRetries = cfg.retry.maxRetries
         params.retryInterval = cfg.retry.retryInterval
@@ -1841,6 +1869,9 @@ const plugin: UiPanelDef = {
             recordFormat: cfg.record.format,
             recordSegmentDuration: cfg.record.segmentDuration,
             recordMaxDuration: cfg.record.maxDuration || undefined,
+          } : {}),
+          ...(cfg.record.backupEnabled && cfg.record.backupOut?.trim() ? {
+            backupOut: cfg.record.backupOut.trim(),
           } : {}),
         })
       } else {
@@ -2190,13 +2221,13 @@ const plugin: UiPanelDef = {
       void refreshPool()
     }
 
-    const copyWhep = async (): Promise<void> => {
-      if (!viewers?.whep) { note('观看地址尚未就绪', true); return }
+    const copyUrlToClipboard = async (url: string | undefined, btnId: string, label: string): Promise<void> => {
+      if (!url) { note(`${label}尚未就绪`, true); return }
       try {
-        await navigator.clipboard.writeText(viewers.whep)
-        const btn = $('copy')
+        await navigator.clipboard.writeText(url)
+        const btn = $(btnId)
         btn.textContent = '✓ 已复制'
-        setTimeout(() => { btn.textContent = '复制 WHEP 地址' }, 1500)
+        setTimeout(() => { btn.textContent = label }, 1500)
       } catch {
         note('复制失败：浏览器未授权剪贴板，请展开地址手动复制', true)
       }
@@ -2524,6 +2555,8 @@ const plugin: UiPanelDef = {
     $('rec-format').addEventListener('change', (e) => { cfg.record.format = (e.target as HTMLSelectElement).value; saveConfig(cfg) })
     $('rec-seg').addEventListener('input', (e) => { cfg.record.segmentDuration = parseInt((e.target as HTMLInputElement).value, 10) || 10; saveConfig(cfg) })
     $('rec-max').addEventListener('input', (e) => { cfg.record.maxDuration = parseInt((e.target as HTMLInputElement).value, 10) || 0; saveConfig(cfg) })
+    $('rec-backup-enabled').addEventListener('change', (e) => { cfg.record.backupEnabled = (e.target as HTMLInputElement).checked; saveConfig(cfg) })
+    $('rec-backup-out').addEventListener('input', (e) => { cfg.record.backupOut = (e.target as HTMLInputElement).value; saveConfig(cfg) })
 
     $('retry-enabled').addEventListener('change', (e) => { cfg.retry.enabled = (e.target as HTMLInputElement).checked; saveConfig(cfg) })
     $('retry-max').addEventListener('input', (e) => { cfg.retry.maxRetries = parseInt((e.target as HTMLInputElement).value, 10) || 3; saveConfig(cfg) })
@@ -2545,7 +2578,9 @@ const plugin: UiPanelDef = {
     $('go').addEventListener('click', () => { void goLive() })
     $('stop').addEventListener('click', () => { void stopAll() })
     $('hls').addEventListener('click', watchHls)
-    $('copy').addEventListener('click', () => { void copyWhep() })
+    $('copy').addEventListener('click', () => { void copyUrlToClipboard(viewers?.whep, 'copy', '复制 WHEP') })
+    $('copy-srt-pub').addEventListener('click', () => { void copyUrlToClipboard(viewers?.srtPublish, 'copy-srt-pub', '复制 SRT 推流') })
+    $('copy-srt-read').addEventListener('click', () => { void copyUrlToClipboard(viewers?.srtRead, 'copy-srt-read', '复制 SRT 拉流') })
     $('mtx-check').addEventListener('click', async () => { show(await checkMtx()) })
     $('mtx-start').addEventListener('click', async () => {
       $('mtx-detail').textContent = '正在启动流服务…'

@@ -123,6 +123,8 @@ export interface XmediaViewers {
   publish: string
   whep: string
   hls: string
+  srtPublish?: string | undefined
+  srtRead?: string | undefined
 }
 
 // `| undefined` is deliberate: the project enables exactOptionalPropertyTypes,
@@ -156,6 +158,7 @@ export interface XmediaPublishOptions {
   recordFormat?: string | undefined
   recordSegmentDuration?: number | undefined
   recordMaxDuration?: number | undefined
+  backupOut?: string | undefined
   maxRetries?: number | undefined
   retryInterval?: number | undefined
   alertWebhook?: string | undefined
@@ -274,6 +277,7 @@ export interface XmediaComposeOptions {
   recordFormat?: string | undefined
   recordSegmentDuration?: number | undefined
   recordMaxDuration?: number | undefined
+  backupOut?: string | undefined
 }
 
 export type XmediaComposeOverlayCommand = 'data' | 'action' | 'visible' | 'url'
@@ -580,6 +584,7 @@ const PublishStartParamsS = z.object({
   recordFormat: z.string().description('录制格式 (fmp4/mp4/flv/hls)'),
   recordSegmentDuration: z.natural().min(1).description('分段时长(秒)'),
   recordMaxDuration: z.natural().description('最大录制时长(秒, 0=不限)'),
+  backupOut: z.string().description('可选冗余/备份输出（本地 MP4 路径或备用 RTMP URL，失败不中断主路）'),
   // Retry / alert
   maxRetries: z.natural().max(10).description('最大重试次数'),
   retryInterval: z.natural().min(1).max(300).description('重试间隔(秒)'),
@@ -631,6 +636,7 @@ const ComposeStartParamsS = z.object({
   recordFormat: z.string().description('录制格式 (fmp4/mpegts)'),
   recordSegmentDuration: z.natural().min(1).description('分段时长(秒)'),
   recordMaxDuration: z.natural().description('最大录制时长(秒, 0=不限)'),
+  backupOut: z.string().description('可选冗余/备份输出（本地 MP4 路径或备用 RTMP URL，共享编码包零额外开销，失败不中断主路）'),
 })
 const ComposeOverlayParamsS = z.object({
   jobId: z.string().description('合成任务 ID;省略时对最近一次合成任务生效'),
@@ -704,6 +710,7 @@ function serializePublishOptions(options: XmediaPublishStartOptions): string {
   if (options.recordFormat !== undefined) obj.recordFormat = options.recordFormat
   if (options.recordSegmentDuration !== undefined) obj.recordSegmentDuration = options.recordSegmentDuration
   if (options.recordMaxDuration !== undefined) obj.recordMaxDuration = options.recordMaxDuration
+  if (options.backupOut !== undefined && options.backupOut.trim()) obj.backupOut = options.backupOut.trim()
   if (options.maxRetries !== undefined) obj.maxRetries = options.maxRetries
   if (options.retryInterval !== undefined) obj.retryInterval = options.retryInterval
   if (options.alertWebhook !== undefined) obj.alertWebhook = options.alertWebhook
@@ -982,11 +989,17 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   function viewerUrls(path: string): XmediaViewers {
     const key = sanitizePath(path || config.publishPath)
     const fullPath = [publishPrefix(), key].filter(Boolean).join('/')
+    let srtHost = '127.0.0.1'
+    try {
+      srtHost = new URL(config.publishBase).hostname || '127.0.0.1'
+    } catch { /* fallback to loopback */ }
     return {
       path: key,
       publish: `${trimEnd(config.publishBase)}/${key}`,
       whep: `${trimEnd(config.whepBase)}/${fullPath}/whep`,
       hls: `${trimEnd(config.hlsBase)}/${fullPath}/index.m3u8`,
+      srtPublish: `srt://${srtHost}:8890?streamid=publish:${fullPath}&pkt_size=1316`,
+      srtRead: `srt://${srtHost}:8890?streamid=read:${fullPath}`,
     }
   }
 
@@ -1766,6 +1779,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       data: options.data === undefined ? '' : JSON.stringify(options.data),
       controlSock,
       composerBin: config.composerBinary,
+      ...(options.backupOut?.trim() ? { backupOut: options.backupOut.trim() } : {}),
     })
     if (live) {
       await syncMtxPathRecording(mtxPathFor(viewers.path), {
@@ -2456,6 +2470,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       recordFormat: p.recordFormat,
       recordSegmentDuration: p.recordSegmentDuration,
       recordMaxDuration: p.recordMaxDuration,
+      backupOut: p.backupOut,
       maxRetries: p.maxRetries,
       retryInterval: p.retryInterval,
       alertWebhook: p.alertWebhook,
@@ -2782,6 +2797,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       recordFormat: p.recordFormat,
       recordSegmentDuration: p.recordSegmentDuration,
       recordMaxDuration: p.recordMaxDuration,
+      backupOut: p.backupOut,
     }),
   }))
   disposers.push(ctx.api.register({
@@ -2906,6 +2922,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       recordFormat: a.recordFormat === undefined ? undefined : String(a.recordFormat),
       recordSegmentDuration: a.recordSegmentDuration === undefined ? undefined : Number(a.recordSegmentDuration),
       recordMaxDuration: a.recordMaxDuration === undefined ? undefined : Number(a.recordMaxDuration),
+      backupOut: a.backupOut === undefined ? undefined : String(a.backupOut),
       maxRetries: a.maxRetries === undefined ? undefined : Number(a.maxRetries),
       retryInterval: a.retryInterval === undefined ? undefined : Number(a.retryInterval),
       alertWebhook: a.alertWebhook === undefined ? undefined : String(a.alertWebhook),
@@ -2995,6 +3012,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       recordFormat: a.recordFormat === undefined ? undefined : String(a.recordFormat),
       recordSegmentDuration: a.recordSegmentDuration === undefined ? undefined : Number(a.recordSegmentDuration),
       recordMaxDuration: a.recordMaxDuration === undefined ? undefined : Number(a.recordMaxDuration),
+      backupOut: a.backupOut === undefined ? undefined : String(a.backupOut),
     }),
   })
   tool({

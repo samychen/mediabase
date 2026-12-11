@@ -60,15 +60,21 @@ const plugin = {
       </div>
 
       <div class="panel">
-        <h2>接入拉流源</h2>
+        <h2>接入拉流源 &amp; 远程 SRT 回传</h2>
         <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
           <input id="add-name" size="14" placeholder="路径名 (cam3)">
-          <input id="add-source" class="grow" placeholder="外部流 URL，如 rtsp://摄像头、rtmp://推流端、http://flv/hls" style="font-family:var(--xm-mono)">
+          <input id="add-source" class="grow" placeholder="外部流 URL，如 rtsp://摄像头、rtmp://推流端、srt://回传源、http://flv/hls" style="font-family:var(--xm-mono)">
           <label class="label"><input type="checkbox" id="add-record"> 录制</label>
           <button id="add-submit" class="btn primary">接入</button>
         </div>
         <p class="hint" id="add-msg" style="color: var(--xm-muted)"></p>
-        <p class="hint">让 MediaMTX 主动拉取外部流源（IP 摄像头、其他推流端、CDN 回源），本产品的编码引擎不参与。要把本地文件/设备推成流，请用「实时预览」的编码发布——MediaMTX 会自动创建路径，无需在这里先登记。</p>
+        <div class="row" style="gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--xm-border,#222632);flex-wrap:wrap;align-items:center">
+          <span class="label">SRT 远程回传</span>
+          <code id="srt-pub-preview" style="font-size:11.5px;color:var(--xm-muted);word-break:break-all">srt://127.0.0.1:8890?streamid=publish:cam3&amp;pkt_size=1316</code>
+          <button id="srt-copy-pub" class="btn" type="button" style="font-size:11.5px">复制 SRT 推流</button>
+          <button id="srt-copy-read" class="btn" type="button" style="font-size:11.5px">复制 SRT 拉流</button>
+        </div>
+        <p class="hint" style="margin-top:6px">让 MediaMTX 主动拉取外部流源（IP 摄像头、其他推流端、CDN 回源），或直接将上方 SRT 推流 URL 发给远程编码器/OBS（Caller 模式）低延迟回传，MediaMTX 会自动创建对应路径。</p>
       </div>
 
       <div class="panel">
@@ -230,6 +236,36 @@ API  ${((_c = value.info) == null ? void 0 : _c.apiBase) ?? "—"}`;
 ${String(e)}`;
       }
     };
+    let srtBaseUrl = "srt://127.0.0.1:8890";
+    const currentSrtUrls = () => {
+      const rawPath = $id(el, "add-name").value.trim().replace(/^\/+/, "") || "cam3";
+      const base = srtBaseUrl.replace(/\/+$/, "");
+      return {
+        pub: `${base}?streamid=publish:${rawPath}&pkt_size=1316`,
+        read: `${base}?streamid=read:${rawPath}`
+      };
+    };
+    const renderSrtPreview = () => {
+      const { pub } = currentSrtUrls();
+      $id(el, "srt-pub-preview").textContent = pub;
+    };
+    $id(el, "add-name").addEventListener("input", renderSrtPreview);
+    const bindSrtCopy = (btnId, kind, label) => {
+      $id(el, btnId).addEventListener("click", () => {
+        const url = currentSrtUrls()[kind];
+        void navigator.clipboard.writeText(url).then(() => {
+          const btn = $id(el, btnId);
+          btn.textContent = "✓ 已复制";
+          setTimeout(() => {
+            btn.textContent = label;
+          }, 1500);
+        }).catch(() => {
+          $id(el, "add-msg").textContent = `复制失败，请手动复制：${url}`;
+        });
+      });
+    };
+    bindSrtCopy("srt-copy-pub", "pub", "复制 SRT 推流");
+    bindSrtCopy("srt-copy-read", "read", "复制 SRT 拉流");
     const refreshEndpoints = async () => {
       try {
         const value = await call("mediamtx.endpoints");
@@ -238,6 +274,10 @@ ${String(e)}`;
           return;
         }
         const eps = value.endpoints ?? {};
+        if (typeof eps.srt === "string" && eps.srt.trim()) {
+          srtBaseUrl = eps.srt.trim();
+          renderSrtPreview();
+        }
         const rows = Object.entries(eps).filter(([, url]) => url !== null).map(([k, url]) => `  ${k.padEnd(9)} ${url}`);
         $id(el, "stream-endpoints").textContent = rows.length > 0 ? `浏览器/推流端连接地址：
 ${rows.join("\n")}` : "";

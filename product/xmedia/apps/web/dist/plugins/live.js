@@ -759,7 +759,9 @@ const DEFAULT_CONFIG = {
     enabled: false,
     format: "fmp4",
     segmentDuration: 10,
-    maxDuration: 0
+    maxDuration: 0,
+    backupEnabled: false,
+    backupOut: ""
   },
   retry: {
     enabled: true,
@@ -1203,6 +1205,14 @@ const plugin = {
           <span class="label">分段时长</span><input id="rec-seg" type="number" min="2" max="600" value="${rec.segmentDuration}" style="width:80px">秒
           <span class="label">最大时长</span><input id="rec-max" type="number" min="0" max="86400" value="${rec.maxDuration}" style="width:80px">秒 (0=不限)
         </div>
+        <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--xm-border,#222632)">
+          <label class="row" style="gap:6px;align-items:center;cursor:pointer">
+            <input id="rec-backup-enabled" type="checkbox" ${rec.backupEnabled ? "checked" : ""}>
+            <span class="label">一源多目标冗余备份</span>
+          </label>
+          <input id="rec-backup-out" class="grow" value="${escHtml(rec.backupOut ?? "")}" placeholder="本地 MP4 路径（如 /tmp/pgm-backup.mp4）或备用 RTMP URL" style="min-width:260px;font-family:var(--xm-mono)">
+          <span class="hint" style="margin:0">合成模式零额外编码开销；备份失败不中断主路</span>
+        </div>
       `;
     };
     const renderRetryPanel = (c) => {
@@ -1314,9 +1324,13 @@ const plugin = {
             </div>
 
             <div id="studio-pane-urls" class="xm-st-subpane" style="display:none">
-              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-                <strong style="font-size:13px">推流与播放地址</strong>
-                <button id="copy" class="btn">复制 WHEP 地址</button>
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
+                <strong style="font-size:13px">推流与播放地址（含 SRT 远程回传）</strong>
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                  <button id="copy" class="btn">复制 WHEP</button>
+                  <button id="copy-srt-pub" class="btn">复制 SRT 推流</button>
+                  <button id="copy-srt-read" class="btn">复制 SRT 拉流</button>
+                </div>
               </div>
               <div id="urls" style="font-family:var(--xm-mono);font-size:11.5px;color:var(--st-muted);word-break:break-all;white-space:pre-wrap">观看地址读取中…</div>
             </div>
@@ -2011,9 +2025,14 @@ const plugin = {
         $("urls").textContent = "观看地址读取中…";
         return;
       }
-      $("urls").textContent = `推流  ${viewers.publish ?? ""}
-WHEP  ${viewers.whep ?? ""}
-HLS   ${viewers.hls ?? ""}`;
+      const lines = [
+        `RTMP 推流  ${viewers.publish ?? ""}`,
+        `WHEP 观看  ${viewers.whep ?? ""}`,
+        `HLS  观看  ${viewers.hls ?? ""}`
+      ];
+      if (viewers.srtPublish) lines.push(`SRT  推流  ${viewers.srtPublish}`);
+      if (viewers.srtRead) lines.push(`SRT  拉流  ${viewers.srtRead}`);
+      $("urls").textContent = lines.join("\n");
     };
     const jobParam = () => currentJobId ? { jobId: currentJobId } : {};
     const syncLoopIntent = () => {
@@ -2239,6 +2258,7 @@ HLS   ${viewers.hls ?? ""}`;
       })();
     };
     const buildPublishParams = (baseParams) => {
+      var _a2;
       const params = { ...baseParams };
       if (cfg.transcodeMode === "preset") {
         const preset = BUILTIN_PRESETS.find((p) => p.id === cfg.selectedPreset);
@@ -2307,6 +2327,9 @@ HLS   ${viewers.hls ?? ""}`;
         params.recordSegmentDuration = cfg.record.segmentDuration;
         params.recordMaxDuration = cfg.record.maxDuration || void 0;
       }
+      if (cfg.record.backupEnabled && ((_a2 = cfg.record.backupOut) == null ? void 0 : _a2.trim())) {
+        params.backupOut = cfg.record.backupOut.trim();
+      }
       if (cfg.retry.enabled) {
         params.maxRetries = cfg.retry.maxRetries;
         params.retryInterval = cfg.retry.retryInterval;
@@ -2316,6 +2339,7 @@ HLS   ${viewers.hls ?? ""}`;
     };
     const cPresets = () => cfg.customPresets;
     async function startPublish(isAbrChild = false, abrPreset = null) {
+      var _a2;
       await checkEngineStale();
       if (engineStale) {
         const error = "引擎程序已重建但宿主仍在运行旧 bridge，请重启宿主服务后再开播";
@@ -2375,6 +2399,9 @@ HLS   ${viewers.hls ?? ""}`;
             recordFormat: cfg.record.format,
             recordSegmentDuration: cfg.record.segmentDuration,
             recordMaxDuration: cfg.record.maxDuration || void 0
+          } : {},
+          ...cfg.record.backupEnabled && ((_a2 = cfg.record.backupOut) == null ? void 0 : _a2.trim()) ? {
+            backupOut: cfg.record.backupOut.trim()
           } : {}
         });
       } else {
@@ -2785,17 +2812,17 @@ HLS   ${viewers.hls ?? ""}`;
       void refreshPublish();
       void refreshPool();
     };
-    const copyWhep = async () => {
-      if (!(viewers == null ? void 0 : viewers.whep)) {
-        note("观看地址尚未就绪", true);
+    const copyUrlToClipboard = async (url, btnId, label) => {
+      if (!url) {
+        note(`${label}尚未就绪`, true);
         return;
       }
       try {
-        await navigator.clipboard.writeText(viewers.whep);
-        const btn = $("copy");
+        await navigator.clipboard.writeText(url);
+        const btn = $(btnId);
         btn.textContent = "✓ 已复制";
         setTimeout(() => {
-          btn.textContent = "复制 WHEP 地址";
+          btn.textContent = label;
         }, 1500);
       } catch {
         note("复制失败：浏览器未授权剪贴板，请展开地址手动复制", true);
@@ -3188,6 +3215,14 @@ HLS   ${viewers.hls ?? ""}`;
       cfg.record.maxDuration = parseInt(e.target.value, 10) || 0;
       saveConfig(cfg);
     });
+    $("rec-backup-enabled").addEventListener("change", (e) => {
+      cfg.record.backupEnabled = e.target.checked;
+      saveConfig(cfg);
+    });
+    $("rec-backup-out").addEventListener("input", (e) => {
+      cfg.record.backupOut = e.target.value;
+      saveConfig(cfg);
+    });
     $("retry-enabled").addEventListener("change", (e) => {
       cfg.retry.enabled = e.target.checked;
       saveConfig(cfg);
@@ -3223,7 +3258,13 @@ HLS   ${viewers.hls ?? ""}`;
     });
     $("hls").addEventListener("click", watchHls);
     $("copy").addEventListener("click", () => {
-      void copyWhep();
+      void copyUrlToClipboard(viewers == null ? void 0 : viewers.whep, "copy", "复制 WHEP");
+    });
+    $("copy-srt-pub").addEventListener("click", () => {
+      void copyUrlToClipboard(viewers == null ? void 0 : viewers.srtPublish, "copy-srt-pub", "复制 SRT 推流");
+    });
+    $("copy-srt-read").addEventListener("click", () => {
+      void copyUrlToClipboard(viewers == null ? void 0 : viewers.srtRead, "copy-srt-read", "复制 SRT 拉流");
     });
     $("mtx-check").addEventListener("click", async () => {
       show(await checkMtx());

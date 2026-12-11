@@ -119,6 +119,8 @@ struct Args {
   std::string overlay_url;
   std::string out;
   std::string format = "flv";
+  std::string backup_out;
+  std::string backup_format;
   int width = 1280;
   int height = 720;
   int fps = 30;
@@ -143,6 +145,8 @@ Args ParseArgs(int argc, char** argv) {
     else if ((std::strcmp(argv[i], "--overlay") == 0 || std::strcmp(argv[i], "--overlay-url") == 0) && !v.empty()) a.overlay_url = v, ++i;
     else if (std::strcmp(argv[i], "--out") == 0 && !v.empty()) a.out = v, ++i;
     else if (std::strcmp(argv[i], "--format") == 0 && !v.empty()) a.format = v, ++i;
+    else if (std::strcmp(argv[i], "--backup-out") == 0 && !v.empty()) a.backup_out = v, ++i;
+    else if (std::strcmp(argv[i], "--backup-format") == 0 && !v.empty()) a.backup_format = v, ++i;
     else if (std::strcmp(argv[i], "--width") == 0) a.width = std::max(128, std::atoi(v.c_str())), ++i;
     else if (std::strcmp(argv[i], "--height") == 0) a.height = std::max(64, std::atoi(v.c_str())), ++i;
     else if (std::strcmp(argv[i], "--fps") == 0) a.fps = std::clamp(std::atoi(v.c_str()), 1, 60), ++i;
@@ -1124,6 +1128,30 @@ int main(int argc, char** argv) {
     return kExitFailure;
   }
 
+  // Optional fault-isolated redundant/backup muxer (shares encoded packets with zero extra encode).
+  FFmpegEncodeMuxer backup_muxer;
+  int backup_video_idx = -1;
+  int backup_audio_idx = -1;
+  std::atomic<bool> backup_ok{false};
+  if (!args.backup_out.empty()) {
+    const std::string backup_fmt = !args.backup_format.empty()
+                                       ? args.backup_format
+                                       : (IsNetworkUrl(args.backup_out) ? "flv" : "mp4");
+    if (backup_muxer.Open(args.backup_out, backup_fmt)) {
+      backup_video_idx = backup_muxer.AddVideoStream(vsp);
+      if (backup_video_idx >= 0) {
+        backup_ok.store(true);
+        std::fprintf(stderr, "[xmedia-composer] backup output ready: %s (format=%s)\n",
+                     args.backup_out.c_str(), backup_fmt.c_str());
+      } else {
+        std::fprintf(stderr, "xmedia-composer: warning: backup AddVideoStream failed, continuing primary-only\n");
+      }
+    } else {
+      std::fprintf(stderr, "xmedia-composer: warning: cannot open backup output %s (format=%s), continuing primary-only\n",
+                   args.backup_out.c_str(), backup_fmt.c_str());
+    }
+  }
+
   FFmpegAudioEncoder audio_encoder;
   int audio_stream_idx = -1;
   if (base_reader.has_audio()) {
@@ -1141,6 +1169,12 @@ int main(int argc, char** argv) {
       audio_stream_idx = muxer.AddAudioStream(asp);
       if (audio_stream_idx < 0) {
         std::fprintf(stderr, "xmedia-composer: AddAudioStream failed, continuing video-only\n");
+      }
+      if (backup_ok.load()) {
+        backup_audio_idx = backup_muxer.AddAudioStream(asp);
+        if (backup_audio_idx < 0) {
+          std::fprintf(stderr, "xmedia-composer: warning: backup AddAudioStream failed, backup will be video-only\n");
+        }
       }
     } else {
       std::fprintf(stderr, "xmedia-composer: audio encoder %s init failed, continuing video-only\n",
@@ -1262,6 +1296,12 @@ int main(int argc, char** argv) {
           enc_cv_space.Broadcast();
           break;
         }
+        if (backup_ok.load() && backup_video_idx >= 0) {
+          if (!backup_muxer.WritePacket(backup_video_idx, pkt)) {
+            std::fprintf(stderr, "xmedia-composer: warning: backup WritePacket(video) failed, disabling backup\n");
+            backup_ok.store(false);
+          }
+        }
       }
       if (mux_ok.load() && audio_stream_idx >= 0) {
         for (auto& abuf : item.audio_bufs) {
@@ -1280,6 +1320,12 @@ int main(int argc, char** argv) {
               xb::AutoLock lk(enc_lock);
               enc_cv_space.Broadcast();
               break;
+            }
+            if (backup_ok.load() && backup_audio_idx >= 0) {
+              if (!backup_muxer.WritePacket(backup_audio_idx, pkt)) {
+                std::fprintf(stderr, "xmedia-composer: warning: backup WritePacket(audio) failed, disabling backup\n");
+                backup_ok.store(false);
+              }
             }
           }
           if (!mux_ok.load()) break;
@@ -1467,21 +1513,37 @@ int main(int argc, char** argv) {
 
   std::vector<EncodedPacket> flushed;
   encoder.Flush(&flushed);
-  for (const auto& pkt : flushed) muxer.WritePacket(video_stream_idx, pkt);
+  for (const auto& pkt : flushed) {
+    muxer.WritePacket(video_stream_idx, pkt);
+    if (backup_ok.load() && backup_video_idx >= 0 && !backup_muxer.WritePacket(backup_video_idx, pkt)) {
+      backup_ok.store(false);
+    }
+  }
   if (audio_stream_idx >= 0) {
     const int afs = audio_encoder.frame_size() > 0 ? audio_encoder.frame_size() : 1024;
     const int64_t final_pts_us = (frame_index * 1000000LL) / std::max(1, args.fps);
     for (auto& abuf : base_reader.PopAudioBuffers(afs, final_pts_us, true)) {
       std::vector<EncodedPacket> apkts;
       if (audio_encoder.Encode(std::move(abuf), &apkts)) {
-        for (const auto& pkt : apkts) muxer.WritePacket(audio_stream_idx, pkt);
+        for (const auto& pkt : apkts) {
+          muxer.WritePacket(audio_stream_idx, pkt);
+          if (backup_ok.load() && backup_audio_idx >= 0 && !backup_muxer.WritePacket(backup_audio_idx, pkt)) {
+            backup_ok.store(false);
+          }
+        }
       }
     }
     std::vector<EncodedPacket> aflushed;
     audio_encoder.Flush(&aflushed);
-    for (const auto& pkt : aflushed) muxer.WritePacket(audio_stream_idx, pkt);
+    for (const auto& pkt : aflushed) {
+      muxer.WritePacket(audio_stream_idx, pkt);
+      if (backup_ok.load() && backup_audio_idx >= 0 && !backup_muxer.WritePacket(backup_audio_idx, pkt)) {
+        backup_ok.store(false);
+      }
+    }
   }
   muxer.Finish();
+  if (backup_ok.load()) backup_muxer.Finish();
   if (cef_layer) cef_layer->Stop();
   base_reader.Close();
 

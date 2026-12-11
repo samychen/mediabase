@@ -249,6 +249,7 @@ struct Job {
   xb::Lock lock;
   PublishSnapshot snap GUARDED_BY(lock);
   std::unique_ptr<xmedia::media::TranscodeJob> job;
+  std::unique_ptr<xmedia::media::TranscodeJob> backup_job;
 };
 
 struct BakeSnapshot {
@@ -833,6 +834,34 @@ class Bridge {
       raw->snap.error = "the previous job has not finished yet";
       return Err("BUSY", raw->snap.error);
     }
+    const std::string backup_out = JsonStringField(options_json, "backupOut");
+    if (!backup_out.empty()) {
+      xmedia::media::TranscodeParams backup_params = params;
+      backup_params.output_path = backup_out;
+      backup_params.output_format = IsNetworkUrl(backup_out) ? "flv" : "mp4";
+      backup_params.finalize_on_cancel = !IsNetworkUrl(backup_out);
+      raw->backup_job = std::make_unique<xmedia::media::TranscodeJob>();
+      const bool backup_started = raw->backup_job->Start(
+          input, backup_params,
+          [](int) {},
+          [jobId, backup_out](xmedia::media::Status status) {
+            if (!static_cast<bool>(status)) {
+              LOG(WARNING) << "[xmedia-bridge] backup output failed for " << jobId
+                           << " (" << backup_out << "): " << status.error().ToString();
+            } else {
+              LOG(INFO) << "[xmedia-bridge] backup output finished for " << jobId
+                        << " (" << backup_out << ")";
+            }
+          });
+      if (!backup_started) {
+        LOG(WARNING) << "[xmedia-bridge] failed to start backup output " << backup_out
+                     << " for " << jobId << ", continuing primary-only";
+        raw->backup_job.reset();
+      } else {
+        LOG(INFO) << "[xmedia-bridge] backup output started: " << backup_out
+                  << " (format=" << backup_params.output_format << ")";
+      }
+    }
     LOG(INFO) << "[xmedia-bridge] publish " << input << " -> " << output
               << " (format=" << (format.empty() ? "auto" : format)
               << " realtime=" << (realtime ? 1 : 0) << ")";
@@ -851,6 +880,7 @@ class Bridge {
     const std::string jobId = Col(parts, xmedia_protocol::PublishStopReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
       raw->job->Cancel();
+      if (raw->backup_job) raw->backup_job->Cancel();
     }
     return StatusOf(jobId);
   }
@@ -1370,6 +1400,11 @@ class Bridge {
     if (!visible) {
       argv.push_back("--visible");
       argv.push_back("0");
+    }
+    const std::string backup_out = JsonStringField(options_json, "backupOut");
+    if (!backup_out.empty()) {
+      argv.push_back("--backup-out");
+      argv.push_back(backup_out);
     }
 
     PruneDoneChildJobs(&composes_lock_, &composes_);

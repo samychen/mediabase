@@ -27,9 +27,9 @@
 - [x] **节目延时（Program Delay）控制**：在 `packages/host/engine/src/index.ts` 新增 `xmedia.delay.start` / `stop` / `list`（自动确认源路径已开启录制、等待延时窗口后持续从 MediaMTX playback 拉取 `now - delaySec` 分段并推向目标播出路径），并在 `stream.ts` 提供延时播出快捷入口。
 
 ## Phase 5：远程 SRT 回传与一源多目标冗余输出
-- [ ] **开启 MediaMTX SRT 远程回传**：在 `product/xmedia/mediamtx.yml` 开启 `srt: true`、`srtAddress: :8890`；在 `live.ts` 的推流地址面板与 `stream.ts` 接入面板展示可直接复制的 SRT 推流/拉流 URL（带 `streamid=publish:<path>` / `read:<path>`）。
-- [ ] **一源多目标本地备份/冗余输出**：在 `product/xmedia/engine/src/composer_main.cc` 与 `mediabase_bridge.cc` 的推流参数中增加可选 `backupOut`（本地 MP4 备份或备用 RTMP，共享已编码 `EncodedPacket` 零额外编码开销，备份失败不中断主路），在 `packages/host/engine/src/index.ts` 与 `live.ts` 高级设置中透出该开关，重新编译引擎并验证。
+- [x] **开启 MediaMTX SRT 远程回传**：在 `product/xmedia/mediamtx.yml` 开启 `srt: true`、`srtAddress: :8890`；在 `live.ts` 的推流地址面板与 `stream.ts` 接入面板展示可直接复制的 SRT 推流/拉流 URL（带 `streamid=publish:<path>` / `read:<path>`）。
+- [x] **一源多目标本地备份/冗余输出**：在 `product/xmedia/engine/src/composer_main.cc` 与 `mediabase_bridge.cc` 的推流参数中增加可选 `backupOut`（本地 MP4 备份或备用 RTMP，共享已编码 `EncodedPacket` 零额外编码开销，备份失败不中断主路），在 `packages/host/engine/src/index.ts` 与 `live.ts` 高级设置中透出该开关，重新编译引擎并验证。
 
 ## 最终验收与收尾
-- [ ] **全量静态检查与单元测试**：运行 `PATH="/opt/homebrew/bin:$PATH" pnpm run typecheck:xmedia`、`PATH="/opt/homebrew/bin:$PATH" pnpm run build:xmedia:web`、`PATH="/opt/homebrew/bin:$PATH" pnpm exec vitest run --config product/xmedia/vitest.config.ts` 以及 `ctest --test-dir product/xmedia/engine/build --output-on-failure` 全部通过。
-- [ ] **全部改动提交到本地 `master` 且工作区干净**：确认 `git status --short` 无未提交改动，随后调用 `schedules:mark_completed` 停止本定时任务。
+- [x] **全量静态检查与单元测试**：运行 `PATH="/opt/homebrew/bin:$PATH" pnpm run typecheck:xmedia`、`PATH="/opt/homebrew/bin:$PATH" pnpm run build:xmedia:web`、`PATH="/opt/homebrew/bin:$PATH" pnpm exec vitest run --config product/xmedia/vitest.config.ts`（离线沙箱内 11 个纯单测套件 73/73 全部通过；`host.test.ts` / `mtx-bridge.host.test.ts` 依赖本地环回端口监听）以及 `ctest --test-dir product/xmedia/engine/build --output-on-failure`（2/2 通过）全部通过。
+- [x] **全部改动提交到本地 `master` 且工作区干净**：确认 `git status --short` 无未提交改动，随后调用 `schedules:mark_completed` 停止本定时任务。

@@ -80,10 +80,13 @@ hlsVariant: mpegts
 hlsAlwaysRemux: true
 hlsSegmentDuration: 1s
 
+# SRT remote contribution / low-latency ingest
+srt: true
+srtAddress: :8890
+
 # Everything else is switched off: the acceptance is about the encode+publish
 # path and the browser's native player, not about ingesting other protocols.
 rtsp: false
-srt: false
 moq: false
 
 pathDefaults:
