@@ -92,6 +92,8 @@ pathDefaults:
   # so the playback server can seek and replay them.
   record: no
   recordFormat: fmp4
+  recordSegmentDuration: 5m
+  recordDeleteAfter: 24h
   
   # Per-path limits (v1.21.1 only supports maxReaders)
   maxReaders: 50                 # max concurrent viewers per path

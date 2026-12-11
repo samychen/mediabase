@@ -103,12 +103,19 @@ const API_METHODS = [
   'mediamtx.config.paths.delete',
   'mediamtx.config.global.get',
   'mediamtx.config.global.patch',
+  'mediamtx.config.pathDefaults.get',
+  'mediamtx.config.pathDefaults.patch',
   'mediamtx.sessions.list',
   'mediamtx.sessions.kick',
   'mediamtx.metrics',
   'mediamtx.recordings.list',
   'mediamtx.recordings.get',
+  'mediamtx.recordings.stats',
   'mediamtx.recordings.deleteAll',
+  'mediamtx.ingest.groups.list',
+  'mediamtx.ingest.groups.save',
+  'mediamtx.ingest.groups.delete',
+  'mediamtx.ingest.group.toggleRecord',
   'mediamtx.playback.list',
   'mediamtx.servers.list',
   'mediamtx.servers.add',
@@ -757,6 +764,27 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
   })
 
   ctx.api.register({
+    name: 'mediamtx.config.pathDefaults.get',
+    description: '路径默认配置(/v3/config/pathdefaults/get，含录制分段与保留时长)',
+    params: z.object({}),
+    result: z.object({ config: z.dict(z.any()).required() }),
+    handler: async () => ({ config: await mtx<Record<string, unknown>>('GET', '/v3/config/pathdefaults/get') }),
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.config.pathDefaults.patch',
+    description: '修改路径默认配置(如 recordDeleteAfter / recordSegmentDuration)',
+    mutates: true,
+    params: z.object({ values: z.dict(z.any()).required() }),
+    result: OkS,
+    handler: async (p) => {
+      await mtx('PATCH', '/v3/config/pathdefaults/patch', p.values)
+      log.info('pathDefaults patched', { keys: Object.keys(p.values) })
+      return OK
+    },
+  })
+
+  ctx.api.register({
     name: 'mediamtx.sessions.list',
     description: '会话列表(八种协议归一化);省略 kind 则聚合全部(被禁用的协议静默跳过)',
     params: z.object({ kind: kindS }),
@@ -890,111 +918,306 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
       // clean up .DS_Store, stale orphaned recording files (>5s old so active
       // recordings are never touched), and empty subdirectories.
       try {
-        const host = new URL(activeServer().url).hostname
-        if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]') {
-          const baseDirs = new Set<string>([
-            dirname(mtxConfigFile),
-            process.cwd(),
-          ])
-          // An external MediaMTX process may have been started from a different
-          // working directory than the host (e.g. a parent workspace folder).
-          // Discover its actual cwd so relative recordPath resolves accurately.
+        const roots = await discoverLocalRecordingRoots()
+        const staleCutoffMs = Date.now() - 5000
+        const pruneRecordingDir = async (dir: string, removeSelf: boolean): Promise<boolean> => {
+          let entries
           try {
-            const lsofOut = await new Promise<string>((res) => {
-              execFile('lsof', ['-a', '-d', 'cwd', '-Fn', '-c', 'mediamtx'], { timeout: 2000 }, (err, stdout) => {
-                res(err ? '' : String(stdout))
-              })
-            })
-            for (const line of lsofOut.split('\n')) {
-              if (line.startsWith('n/')) {
-                const dir = line.slice(1).trim()
-                if (dir !== '') baseDirs.add(dir)
-              }
-            }
-          } catch { /* best-effort cwd discovery */ }
-
-          const rootSet = new Set<string>()
-          for (const base of baseDirs) {
-            rootSet.add(resolve(base, 'recordings'))
+            entries = await readdir(dir, { withFileTypes: true })
+          } catch {
+            return false
           }
-          try {
-            const defaults = await mtx<Record<string, unknown>>('GET', '/v3/config/pathdefaults/get')
-            if (typeof defaults.recordPath === 'string' && defaults.recordPath.trim() !== '') {
-              const prefix = defaults.recordPath.split('%')[0]?.replace(/\/+$/, '') ?? ''
-              if (prefix !== '' && prefix !== '.') {
-                if (isAbsolute(prefix)) {
-                  rootSet.add(resolve(prefix))
-                } else {
-                  for (const base of baseDirs) {
-                    rootSet.add(resolve(base, prefix))
-                  }
-                }
+          let remaining = 0
+          for (const entry of entries) {
+            const full = join(dir, entry.name)
+            if (entry.isDirectory()) {
+              const removed = await pruneRecordingDir(full, true)
+              if (!removed) remaining += 1
+            } else if (entry.isFile() && entry.name === '.DS_Store') {
+              try {
+                await unlink(full)
+              } catch {
+                remaining += 1
               }
+            } else if (removeSelf && entry.isFile() && /\.(mp4|fmp4|ts)$/i.test(entry.name)) {
+              try {
+                const st = await stat(full)
+                if (st.mtimeMs < staleCutoffMs) {
+                  await unlink(full)
+                  segments += 1
+                  deleted += 1
+                } else {
+                  remaining += 1
+                }
+              } catch {
+                remaining += 1
+              }
+            } else {
+              remaining += 1
             }
-          } catch { /* best-effort recordPath discovery */ }
-
-          const staleCutoffMs = Date.now() - 5000
-          const pruneRecordingDir = async (dir: string, removeSelf: boolean): Promise<boolean> => {
-            let entries
+          }
+          if (remaining === 0 && removeSelf) {
             try {
-              entries = await readdir(dir, { withFileTypes: true })
+              await rmdir(dir)
+              return true
             } catch {
               return false
             }
-            let remaining = 0
-            for (const entry of entries) {
-              const full = join(dir, entry.name)
-              if (entry.isDirectory()) {
-                const removed = await pruneRecordingDir(full, true)
-                if (!removed) remaining += 1
-              } else if (entry.isFile() && entry.name === '.DS_Store') {
-                try {
-                  await unlink(full)
-                } catch {
-                  remaining += 1
-                }
-              } else if (removeSelf && entry.isFile() && /\.(mp4|fmp4|ts)$/i.test(entry.name)) {
-                try {
-                  const st = await stat(full)
-                  if (st.mtimeMs < staleCutoffMs) {
-                    await unlink(full)
-                    segments += 1
-                    deleted += 1
-                  } else {
-                    remaining += 1
-                  }
-                } catch {
-                  remaining += 1
-                }
-              } else {
-                remaining += 1
-              }
-            }
-            if (remaining === 0 && removeSelf) {
-              try {
-                await rmdir(dir)
-                return true
-              } catch {
-                return false
-              }
-            }
-            return remaining === 0
           }
+          return remaining === 0
+        }
 
-          for (const root of rootSet) {
-            if (!existsSync(root)) continue
-            if (p.path !== undefined && p.path !== '') {
-              const target = resolve(root, p.path)
-              if (target.startsWith(`${root}/`)) {
-                await pruneRecordingDir(target, true)
-              }
-            } else {
-              await pruneRecordingDir(root, false)
+        for (const root of roots) {
+          if (!existsSync(root)) continue
+          if (p.path !== undefined && p.path !== '') {
+            const target = resolve(root, p.path)
+            if (target.startsWith(`${root}/`)) {
+              await pruneRecordingDir(target, true)
             }
+          } else {
+            await pruneRecordingDir(root, false)
           }
         }
       } catch { /* best-effort local directory cleanup */ }
       return { paths: names.length, segments, deleted, failed }
+    },
+  })
+
+  const isLocalActiveServer = (): boolean => {
+    try {
+      const host = new URL(activeServer().url).hostname
+      return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
+    } catch {
+      return false
+    }
+  }
+
+  const discoverLocalRecordingRoots = async (): Promise<string[]> => {
+    if (!isLocalActiveServer()) return []
+    const baseDirs = new Set<string>([
+      dirname(mtxConfigFile),
+      process.cwd(),
+    ])
+    try {
+      const lsofOut = await new Promise<string>((res) => {
+        execFile('lsof', ['-a', '-d', 'cwd', '-Fn', '-c', 'mediamtx'], { timeout: 2000 }, (err, stdout) => {
+          res(err ? '' : String(stdout))
+        })
+      })
+      for (const line of lsofOut.split('\n')) {
+        if (line.startsWith('n/')) {
+          const dir = line.slice(1).trim()
+          if (dir !== '') baseDirs.add(dir)
+        }
+      }
+    } catch { /* best-effort cwd discovery */ }
+    const rootSet = new Set<string>()
+    for (const base of baseDirs) {
+      rootSet.add(resolve(base, 'recordings'))
+    }
+    try {
+      const defaults = await mtx<Record<string, unknown>>('GET', '/v3/config/pathdefaults/get')
+      if (typeof defaults.recordPath === 'string' && defaults.recordPath.trim() !== '') {
+        const prefix = defaults.recordPath.split('%')[0]?.replace(/\/+$/, '') ?? ''
+        if (prefix !== '' && prefix !== '.') {
+          if (isAbsolute(prefix)) {
+            rootSet.add(resolve(prefix))
+          } else {
+            for (const base of baseDirs) {
+              rootSet.add(resolve(base, prefix))
+            }
+          }
+        }
+      }
+    } catch { /* best-effort recordPath discovery */ }
+    return Array.from(rootSet)
+  }
+
+  ctx.api.register({
+    name: 'mediamtx.recordings.stats',
+    description: '统计本地 MediaMTX 录像目录总占用字节、文件数与子目录数',
+    params: z.object({}),
+    result: z.object({
+      local: z.boolean().required(),
+      roots: z.array(z.string()).required(),
+      files: z.number().required(),
+      dirs: z.number().required(),
+      bytes: z.number().required(),
+    }),
+    handler: async () => {
+      const local = isLocalActiveServer()
+      if (!local) return { local: false, roots: [], files: 0, dirs: 0, bytes: 0 }
+      const roots = (await discoverLocalRecordingRoots()).filter((r) => existsSync(r))
+      let files = 0
+      let dirs = 0
+      let bytes = 0
+      const walk = async (dir: string, depth: number): Promise<void> => {
+        let entries
+        try {
+          entries = await readdir(dir, { withFileTypes: true })
+        } catch {
+          return
+        }
+        for (const entry of entries) {
+          const full = join(dir, entry.name)
+          if (entry.isDirectory()) {
+            if (depth === 0) dirs += 1
+            await walk(full, depth + 1)
+          } else if (entry.isFile() && /\.(mp4|fmp4|ts)$/i.test(entry.name)) {
+            try {
+              const st = await stat(full)
+              files += 1
+              bytes += st.size
+            } catch { /* ignore */ }
+          }
+        }
+      }
+      for (const r of roots) await walk(r, 0)
+      return { local: true, roots, files, dirs, bytes }
+    },
+  })
+
+  // ---- ingest groups (multi-channel synchronized recording) ------------------
+  interface IngestGroup {
+    name: string
+    paths: string[]
+  }
+  const ingestGroupsFile = join(dirname(registryFile), 'xmedia-ingest-groups.json')
+  const IngestGroupS = z.object({
+    name: z.string().required(),
+    paths: z.array(z.string()).required(),
+  })
+
+  const loadIngestGroups = (): IngestGroup[] => {
+    try {
+      const raw = JSON.parse(readFileSync(ingestGroupsFile, 'utf8')) as unknown
+      if (!Array.isArray(raw)) return []
+      const out: IngestGroup[] = []
+      for (const item of raw) {
+        if (item === null || typeof item !== 'object') continue
+        const rec = item as { name?: unknown; paths?: unknown }
+        const nm = typeof rec.name === 'string' ? rec.name.trim() : ''
+        const paths = Array.isArray(rec.paths)
+          ? Array.from(new Set(rec.paths.filter((p): p is string => typeof p === 'string').map((p) => p.trim()).filter((p) => p !== '')))
+          : []
+        if (nm !== '' && paths.length > 0 && !out.some((g) => g.name === nm)) {
+          out.push({ name: nm, paths })
+        }
+      }
+      return out
+    } catch {
+      return []
+    }
+  }
+
+  const ingestGroups: IngestGroup[] = loadIngestGroups()
+
+  const persistIngestGroups = async (next: IngestGroup[]): Promise<void> => {
+    try {
+      await mkdir(dirname(ingestGroupsFile), { recursive: true })
+      await writeFile(ingestGroupsFile, JSON.stringify(next, null, 2))
+    } catch (e) {
+      throw new RpcError(
+        RpcCode.INTERNAL,
+        `cannot persist ingest groups at ${ingestGroupsFile}: ${e instanceof Error ? e.message : String(e)}`,
+      )
+    }
+  }
+
+  ctx.api.register({
+    name: 'mediamtx.ingest.groups.list',
+    description: '列出所有多通道收录编组',
+    params: z.object({}),
+    result: z.object({ groups: z.array(IngestGroupS).required() }),
+    handler: async () => ({ groups: ingestGroups }),
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.ingest.groups.save',
+    description: '新建或更新一个收录编组（组名 + 路径列表）',
+    mutates: true,
+    params: z.object({
+      name: z.string().min(1).max(64).required(),
+      paths: z.array(z.string().min(1)).required(),
+    }),
+    result: z.object({ group: IngestGroupS.required() }),
+    handler: async (p) => {
+      const nm = p.name.trim()
+      const paths = Array.from(new Set((p.paths as string[]).map((s) => s.trim()).filter((s) => s !== '')))
+      if (nm === '' || paths.length === 0) {
+        throw new RpcError(RpcCode.INVALID_PARAMS, 'group name and at least one path are required')
+      }
+      const group: IngestGroup = { name: nm, paths }
+      const idx = ingestGroups.findIndex((g) => g.name === nm)
+      const next = idx >= 0 ? ingestGroups.map((g, i) => (i === idx ? group : g)) : [...ingestGroups, group]
+      await persistIngestGroups(next)
+      ingestGroups.length = 0
+      ingestGroups.push(...next)
+      log.info(`ingest group saved: ${nm} (${paths.join(', ')})`)
+      return { group }
+    },
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.ingest.groups.delete',
+    description: '删除一个收录编组',
+    mutates: true,
+    params: z.object({ name: z.string().min(1).required() }),
+    result: OkS,
+    handler: async (p) => {
+      const next = ingestGroups.filter((g) => g.name !== p.name)
+      if (next.length === ingestGroups.length) {
+        throw new RpcError(RpcCode.NOT_FOUND, `no such ingest group: ${p.name}`)
+      }
+      await persistIngestGroups(next)
+      ingestGroups.length = 0
+      ingestGroups.push(...next)
+      log.info(`ingest group deleted: ${p.name}`)
+      return OK
+    },
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.ingest.group.toggleRecord',
+    description: '一键同步开启或关闭指定收录编组内所有路径的录制开关',
+    mutates: true,
+    params: z.object({
+      name: z.string().min(1).required(),
+      record: z.boolean().required(),
+    }),
+    result: z.object({
+      name: z.string().required(),
+      record: z.boolean().required(),
+      updated: z.array(z.string()).required(),
+      failed: z.array(z.object({ path: z.string().required(), error: z.string().required() })).required(),
+    }),
+    handler: async (p) => {
+      const group = ingestGroups.find((g) => g.name === p.name)
+      if (!group) {
+        throw new RpcError(RpcCode.NOT_FOUND, `no such ingest group: ${p.name}`)
+      }
+      const updated: string[] = []
+      const failed: Array<{ path: string; error: string }> = []
+      await Promise.all(group.paths.map(async (pathName) => {
+        try {
+          await mtx('PATCH', `/v3/config/paths/patch/${encodeURIComponent(pathName)}`, { record: p.record })
+          updated.push(pathName)
+        } catch (e) {
+          if (e instanceof RpcError && e.code === RpcCode.NOT_FOUND) {
+            try {
+              await mtx('POST', `/v3/config/paths/add/${encodeURIComponent(pathName)}`, { record: p.record })
+              updated.push(pathName)
+              return
+            } catch (e2) {
+              failed.push({ path: pathName, error: e2 instanceof Error ? e2.message : String(e2) })
+              return
+            }
+          }
+          failed.push({ path: pathName, error: e instanceof Error ? e.message : String(e) })
+        }
+      }))
+      log.info(`ingest group record=${p.record}: ${p.name} (ok=${updated.length}, fail=${failed.length})`)
+      return { name: p.name, record: p.record, updated, failed }
     },
   })
 

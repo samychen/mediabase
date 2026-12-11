@@ -186,6 +186,27 @@ const plugin: UiPanelDef = {
 
       <div class="panel">
         <h2>录制回放与管理</h2>
+        <div class="row" style="margin-bottom: 8px;gap:8px;flex-wrap:wrap;align-items:center">
+          <span class="label">循环保留</span>
+          <select id="rec-delete-after" class="btn" style="min-width:120px">
+            <option value="1h">1 小时</option>
+            <option value="6h">6 小时</option>
+            <option value="24h" selected>24 小时</option>
+            <option value="168h">7 天</option>
+            <option value="0s">不自动清理</option>
+          </select>
+          <button id="rec-policy-save" class="btn">应用</button>
+          <span id="rec-disk-stats" class="label" style="margin-left:auto">磁盘占用：读取中…</span>
+        </div>
+        <div style="margin-bottom:10px;padding:10px;border:1px solid var(--xm-border);border-radius:8px;background:var(--xm-panel-soft)">
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
+            <span class="label" style="font-weight:600">多通道收录编组</span>
+            <input id="ingest-group-name" size="14" placeholder="编组名 (如 赛事三机位)">
+            <input id="ingest-group-paths" class="grow" placeholder="路径名，逗号分隔（留空则使用上方已勾选路径）" style="font-family:var(--xm-mono)">
+            <button id="ingest-group-save" class="btn primary" type="button">保存编组</button>
+          </div>
+          <div id="ingest-group-list" class="hint">暂无收录编组</div>
+        </div>
         <div class="row" style="margin-bottom: 8px;gap:8px;flex-wrap:wrap">
           <select id="rec-path" style="font:inherit;padding:6px 8px;border:1px solid var(--xm-border);border-radius:8px;background:var(--xm-panel);color:var(--xm-text);flex:1 1 260px"><option value="">— 选择有录像的路径 —</option></select>
           <button id="rec-refresh" class="btn">刷新</button>
@@ -569,10 +590,66 @@ const plugin: UiPanelDef = {
       }
     }
 
+    const refreshRecordingPolicy = async (): Promise<void> => {
+      try {
+        const [pd, st] = await Promise.all([
+          call<{ config?: Record<string, unknown> }>('mediamtx.config.pathDefaults.get').catch(() => null),
+          call<{ local?: boolean; files?: number; dirs?: number; bytes?: number }>('mediamtx.recordings.stats').catch(() => null),
+        ])
+        const delAfter = pd?.config?.recordDeleteAfter
+        if (typeof delAfter === 'string' && delAfter !== '') {
+          const sel = $id<HTMLSelectElement>(el, 'rec-delete-after')
+          if (!Array.from(sel.options).some((o) => o.value === delAfter)) {
+            const opt = document.createElement('option')
+            opt.value = delAfter
+            opt.textContent = delAfter
+            sel.appendChild(opt)
+          }
+          sel.value = delAfter
+        }
+        const statsEl = $id(el, 'rec-disk-stats')
+        if (st && st.local) {
+          statsEl.textContent = `磁盘占用：${fmtBytes(st.bytes ?? 0)} · ${st.files ?? 0} 个分段 · ${st.dirs ?? 0} 个目录`
+        } else {
+          statsEl.textContent = '磁盘占用：远端服务'
+        }
+      } catch {
+        $id(el, 'rec-disk-stats').textContent = '磁盘占用：—'
+      }
+    }
+
+    const renderIngestGroups = (groups: Array<{ name: string; paths: string[] }>): void => {
+      const wrap = $id(el, 'ingest-group-list')
+      if (!Array.isArray(groups) || groups.length === 0) {
+        wrap.innerHTML = '暂无收录编组。勾选上方多条路径或手动输入路径后点击「保存编组」即可一键同录。'
+        return
+      }
+      wrap.innerHTML = groups.map((g) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--xm-border)">
+          <div><strong>${g.name}</strong> <span class="label" style="font-family:var(--xm-mono)">${g.paths.join(', ')}</span></div>
+          <div style="display:flex;gap:6px">
+            <button class="btn primary" type="button" data-ig-rec="1" data-ig-name="${g.name}" style="font-size:12px">全组开录</button>
+            <button class="btn" type="button" data-ig-rec="0" data-ig-name="${g.name}" style="font-size:12px">全组停录</button>
+            <button class="btn" type="button" data-ig-del="${g.name}" style="font-size:12px;color:var(--xm-danger)">删除</button>
+          </div>
+        </div>
+      `).join('')
+    }
+
+    const refreshIngestGroups = async (): Promise<void> => {
+      try {
+        const res = await call<{ groups?: Array<{ name: string; paths: string[] }> }>('mediamtx.ingest.groups.list')
+        renderIngestGroups(res?.groups ?? [])
+      } catch {
+        $id(el, 'ingest-group-list').textContent = '编组读取失败'
+      }
+    }
+
     const refreshAll = async (): Promise<{ refreshed: boolean; failed: number }> => {
       const results = await Promise.allSettled([
         refreshMtx(), refreshInfo(), refreshEndpoints(),
         refreshPaths(), refreshSessions(), refreshRecordings(),
+        refreshRecordingPolicy(), refreshIngestGroups(),
       ])
       await refreshMetrics()
       return { refreshed: true, failed: results.filter((r) => r.status === 'rejected').length }
@@ -903,7 +980,51 @@ const plugin: UiPanelDef = {
       $id<HTMLSelectElement>(el, 'rec-path').value = ''
       $id(el, 'rec-days').innerHTML = '<p class="hint">录像已全部清空。</p>'
       ctx.emit('xmedia:recordings-cleared', {})
-      await refreshRecordings()
+      await Promise.all([refreshRecordings(), refreshRecordingPolicy()])
+    })
+
+    $id(el, 'rec-policy-save').addEventListener('click', async () => {
+      const val = $id<HTMLSelectElement>(el, 'rec-delete-after').value
+      const res = await call('mediamtx.config.pathDefaults.patch', { values: { recordDeleteAfter: val } })
+      show(res)
+      if (!res?.error) await refreshRecordingPolicy()
+    })
+
+    $id(el, 'ingest-group-save').addEventListener('click', async () => {
+      const name = $id<HTMLInputElement>(el, 'ingest-group-name').value.trim()
+      const rawPaths = $id<HTMLInputElement>(el, 'ingest-group-paths').value.trim()
+      const paths = rawPaths !== ''
+        ? rawPaths.split(/[,，\s]+/).map((s) => s.trim()).filter((s) => s !== '')
+        : Array.from(selectedPaths)
+      if (name === '' || paths.length === 0) {
+        show({ error: '请填写编组名，并输入路径或在上方勾选至少一条路径' })
+        return
+      }
+      const res = await call('mediamtx.ingest.groups.save', { name, paths })
+      show(res)
+      if (!res?.error) {
+        $id<HTMLInputElement>(el, 'ingest-group-name').value = ''
+        $id<HTMLInputElement>(el, 'ingest-group-paths').value = ''
+        await refreshIngestGroups()
+      }
+    })
+
+    $id(el, 'ingest-group-list').addEventListener('click', async (event) => {
+      const target = event.target as HTMLElement | null
+      const recBtn = target?.closest<HTMLButtonElement>('button[data-ig-rec]')
+      if (recBtn && recBtn.dataset.igName) {
+        const record = recBtn.dataset.igRec === '1'
+        const res = await call('mediamtx.ingest.group.toggleRecord', { name: recBtn.dataset.igName, record })
+        show(res)
+        await Promise.all([refreshPaths(), refreshRecordingPolicy()])
+        return
+      }
+      const delBtn = target?.closest<HTMLButtonElement>('button[data-ig-del]')
+      if (delBtn && delBtn.dataset.igDel) {
+        const res = await call('mediamtx.ingest.groups.delete', { name: delBtn.dataset.igDel })
+        show(res)
+        await refreshIngestGroups()
+      }
     })
 
     $id(el, 'alert-add').addEventListener('click', () => openAlertModal(null))
