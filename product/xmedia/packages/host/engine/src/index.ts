@@ -24,7 +24,7 @@
 // RTMP goes straight from xmedia-kit to MediaMTX.
 
 import { randomUUID } from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 const execFileAsync = (cmd: string, args: string[], opts?: Record<string, unknown>) => new Promise<string>((resolve, reject) => {
   execFile(cmd, args, opts as any, (err, stdout) => err ? reject(err) : resolve(String(stdout)))
 })
@@ -1504,29 +1504,91 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   }
 
   // 原生文件选择对话框：浏览器无法获取完整文件路径，由宿主进程代开系统对话框。
+  // 失败必须显式抛错，否则前端「选文件」按钮表现为点了没反应。
+  // 语义约定：
+  //   - 用户在对话框里点了取消 → 返回 ''（前端静默忽略，属正常路径）
+  //   - 环境无法弹出对话框（无图形会话/无选择器工具/平台不支持）→ 抛 RpcError，
+  //     前端会以 toast 展示，用户可改走手动粘贴路径。
   async function pickFile(): Promise<string> {
+    // execFile 失败时 err.message 为 "Command failed: ...\n<stderr>"，用它区分取消与真实故障
+    const pickErrText = (e: unknown): string => {
+      const err = e as { message?: string; code?: number | string }
+      return `${err.code ?? ''} ${err.message ?? String(e)}`
+    }
+    const isUserCancel = (e: unknown): boolean => {
+      const text = pickErrText(e).toLowerCase()
+      // zenity 取消=exit 1 / kdialog 取消=exit 2 / osascript 取消=err -128
+      if (text.includes('-128') || text.includes('user canceled')) return true
+      const code = (e as { code?: number | string }).code
+      if (Number(code) === 1 || Number(code) === 2) return true
+      return false
+    }
     if (process.platform === 'darwin') {
       try {
         const result = await execFileAsync('osascript', [
           '-e', 'POSIX path of (choose file with prompt "选择要推流的本地文件")',
         ], { encoding: 'utf8', timeout: 60000 })
         return String(result || '').trim()
-      } catch {
-        return ''
+      } catch (e) {
+        if (isUserCancel(e)) return ''
+        throw new RpcError(RpcCode.INTERNAL, `macOS 文件选择对话框打开失败: ${pickErrText(e).slice(0, 200)}`)
       }
     }
-    // Linux: zenity
     if (process.platform === 'linux') {
+      // 先检查图形会话：容器/SSH 环境普遍没有 DISPLAY，zenity 会 exit 1（与用户取消同码），
+      // 必须在调用前拦截，否则又被静默吞掉
+      if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+        throw new RpcError(RpcCode.INTERNAL,
+          '宿主进程没有图形会话（DISPLAY/WAYLAND_DISPLAY 未设置），无法弹出系统文件对话框。请在输入框直接粘贴本地文件路径，或将文件放到宿主进程可访问的目录')
+      }
+      const dialogs = [
+        { cmd: 'zenity', args: ['--file-selection', '--title=选择要推流的本地文件'] },
+        { cmd: 'kdialog', args: ['--getopenfilename', '.', '--title', '选择要推流的本地文件'] },
+      ]
+      let lastErrText = ''
+      for (const d of dialogs) {
+        try {
+          execFileSync(d.cmd, ['--version'], { encoding: 'utf8', timeout: 5000 })
+        } catch {
+          lastErrText = `未找到 ${d.cmd}`
+          continue
+        }
+        try {
+          const result = await execFileAsync(d.cmd, d.args, { encoding: 'utf8', timeout: 120000 })
+          return String(result || '').trim()
+        } catch (e) {
+          if (isUserCancel(e)) return ''
+          const text = pickErrText(e)
+          // DISPLAY 已设置但仍弹不出来（陈旧的 X 会话等）→ 立即给出可行动的错误
+          if (/cannot open display|cannot connect to (X server|display)|failed to open display/i.test(text)) {
+            throw new RpcError(RpcCode.INTERNAL,
+              '文件选择对话框无法连接图形会话（DISPLAY 可能已失效），请直接在输入框粘贴本地文件路径')
+          }
+          lastErrText = `${d.cmd} 失败: ${text.slice(0, 160)}`
+        }
+      }
+      throw new RpcError(RpcCode.INTERNAL,
+        `宿主上没有可用的文件选择工具（${lastErrText || 'zenity/kdialog 均不可用'}）。可安装 zenity（如 apt-get install -y zenity）或直接在输入框粘贴本地文件路径`)
+    }
+    // Windows: PowerShell OpenFileDialog（需要 STA 模式承载 WinForms 对话框）
+    if (process.platform === 'win32') {
+      const script = [
+        'Add-Type -AssemblyName System.Windows.Forms',
+        '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
+        "$dlg.Title = '选择要推流的本地文件'",
+        "$dlg.Filter = '媒体文件|*.mp4;*.mkv;*.flv;*.ts;*.mov;*.avi;*.m3u8;*.webm;*.mp3;*.aac;*.wav|所有文件|*.*'",
+        'if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $dlg.FileName }',
+      ].join('; ')
       try {
-        const result = await execFileAsync('zenity', ['--file-selection', '--title=选择要推流的本地文件'], {
-          encoding: 'utf8', timeout: 60000,
-        })
+        const result = await execFileAsync('powershell', [
+          '-NoProfile', '-NonInteractive', '-STA', '-Command', script,
+        ], { encoding: 'utf8', timeout: 120000 })
         return String(result || '').trim()
-      } catch {
-        return ''
+      } catch (e) {
+        throw new RpcError(RpcCode.INTERNAL, `Windows 文件选择对话框打开失败: ${pickErrText(e).slice(0, 200)}`)
       }
     }
-    return ''
+    throw new RpcError(RpcCode.INTERNAL, `当前平台 (${process.platform}) 不支持系统文件选择对话框，请直接在输入框粘贴本地文件路径`)
   }
 
   const service: XmediaService = {

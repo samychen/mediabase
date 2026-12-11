@@ -87,6 +87,10 @@ const plugin = {
     };
     $id("bake-pick").addEventListener("click", async () => {
       const res = await call("xmedia.files.pick");
+      if (res == null ? void 0 : res.error) {
+        show(res);
+        return;
+      }
       if (res == null ? void 0 : res.path) {
         $id("bake-html").value = res.path;
         const outEl = $id("bake-out");

@@ -127,15 +127,20 @@ services:
       # the in-host supervisor would spawn `python3 studio.py` here, and this
       # image has no python3 — disable it instead of duplicating the process.
       - XMEDIA_STUDIO_AUTO_START=0
-      # The native C++ engine is optional in this deployment (fake/degraded is
-      # a coded answer); the bridge binary ships in the image for later use.
-      - XMEDIA_ENGINE_AUTO_RESTART=0
+      # 引擎二进制在镜像内的绝对路径：bundle 把 appPaths.root 固化为构建机的
+      # /home/vanta/... 路径，容器内不存在，会报 "engine subprocess not running"。
+      - XMEDIA_ENGINE_BIN=/app/product/xmedia/engine/build/xmedia-bridge
+      # 引擎推流目标：MediaMTX 是独立容器，127.0.0.1 在 host 容器内指向自己
+      - XMEDIA_PUBLISH_BASE=rtmp://mediamtx:1935
       - NODE_ENV=production
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - host-data:/data/xmedia
       - host-recordings:/data/xmedia/recordings
+      # 本地媒体目录：宿主机 media/ ↔ 容器 /data/xmedia/media
+      # 「选文件」对话框在容器内不可用，直接粘贴 /data/xmedia/media/<文件名> 即可
+      - ./media:/data/xmedia/media
     ports:
       - "3088:3088"
     depends_on:

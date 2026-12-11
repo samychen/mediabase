@@ -62,3 +62,5 @@ packaging/desktop-electron/vendor-ffmpeg/
 # local engine build artifacts (xmedia-kit Linux deployment)
 product/xmedia/engine/build-*
 xmedia-kit-linux/
+# 本地媒体库：挂载进 mediabase-host 容器 /data/xmedia/media，推流输入框粘贴容器内路径
+media/

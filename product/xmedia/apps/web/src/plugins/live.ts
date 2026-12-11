@@ -2275,10 +2275,14 @@ const plugin: UiPanelDef = {
     }
 
     $('pick-file').addEventListener('click', async () => {
-      const result = await call<{ path?: string }>('xmedia.files.pick')
+      const result = await call<{ path?: string; error?: { message?: string } }>('xmedia.files.pick')
+      // RPC 失败（如宿主无图形会话、缺少文件选择器）必须提示，否则按钮像失灵
+      if (result?.error) { show(result); return }
       if (result?.path) {
         $<HTMLInputElement>('input').value = result.path
         $('input').dispatchEvent(new Event('input'))
+      } else if (!result || Object.keys(result).length === 0) {
+        show({ error: '文件选择没有返回结果，宿主可能未运行或版本过旧，请刷新页面重试' })
       }
     })
     $('input').addEventListener('input', (e) => { cfg.input = (e.target as HTMLInputElement).value; saveConfig(cfg) })

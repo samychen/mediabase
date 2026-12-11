@@ -140,7 +140,9 @@ const plugin: UiPanelDef = {
     })
 
     $id('job-pick').addEventListener('click', async () => {
-      const res = await call<{ path?: string }>('xmedia.files.pick')
+      const res = await call<{ path?: string; error?: { message?: string } }>('xmedia.files.pick')
+      // RPC 失败（如宿主无图形会话、缺少文件选择器）必须提示，否则按钮像失灵
+      if (res?.error) { show(res); return }
       if (res?.path) {
         $id<HTMLInputElement>('job-input').value = res.path
         const outEl = $id<HTMLInputElement>('job-output')

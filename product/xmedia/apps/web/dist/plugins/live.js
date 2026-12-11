@@ -2880,9 +2880,15 @@ HLS   ${viewers.hls ?? ""}`;
     };
     $("pick-file").addEventListener("click", async () => {
       const result = await call("xmedia.files.pick");
+      if (result == null ? void 0 : result.error) {
+        show(result);
+        return;
+      }
       if (result == null ? void 0 : result.path) {
         $("input").value = result.path;
         $("input").dispatchEvent(new Event("input"));
+      } else if (!result || Object.keys(result).length === 0) {
+        show({ error: "文件选择没有返回结果，宿主可能未运行或版本过旧，请刷新页面重试" });
       }
     });
     $("input").addEventListener("input", (e) => {

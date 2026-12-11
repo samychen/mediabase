@@ -111,6 +111,10 @@ const plugin = {
     });
     $id("job-pick").addEventListener("click", async () => {
       const res = await call("xmedia.files.pick");
+      if (res == null ? void 0 : res.error) {
+        show(res);
+        return;
+      }
       if (res == null ? void 0 : res.path) {
         $id("job-input").value = res.path;
         const outEl = $id("job-output");
