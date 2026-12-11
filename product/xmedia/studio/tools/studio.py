@@ -3452,6 +3452,7 @@ class StudioServer:
             if host.startswith("www."):
                 host = host[4:]
             name = re.sub(r"[^\w\-]", "", host.split(".")[0]) or "scanned"
+        StudioServer._ensure_playwright_core()
         try:
             r = subprocess.run(
                 [sys.executable, os.path.join(TOOLS_DIR, "xmedia.py"),
@@ -3904,7 +3905,7 @@ class StudioServer:
         model = str(cfg.get("model") or os.environ.get(
             "XMEDIA_LLM_MODEL", "")).strip()
         return {"endpoint": ep, "api_key": key, "model": model,
-                "configured": bool(ep)}
+                "configured": bool(ep and model)}
 
     def _run_agent(self, message, context=None, on_step=None, on_phase=None,
                    should_cancel=None):

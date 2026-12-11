@@ -1,4 +1,4 @@
-import { s as shortPath } from "../assets/_lib-uv4cCvQz.js";
+import { s as shortPath } from "../assets/_lib-Bu1zt2Zh.js";
 import { d as deriveOutputPath } from "../assets/live-diagnose-CtjIp3KG.js";
 const plugin = {
   id: "monitor",

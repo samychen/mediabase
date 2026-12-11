@@ -35,7 +35,6 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
-#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -46,6 +45,9 @@
 #include <vector>
 
 #include "base/logging.h"
+#include "base/synchronization/atomic_flag.h"
+#include "base/threading/platform_thread.h"
+#include "base/time/time.h"
 #include "media/base/video_frame.h"
 #include "media/cef/cef_app.h"
 #include "media/cef/cef_layer_source.h"
@@ -100,9 +102,9 @@ namespace {
 using namespace xmedia;  // NOLINT -- product CLI, not the SDK.
 using namespace xmedia::media;  // NOLINT
 
-std::atomic<bool> g_cancelled{false};
+xmedia::base::AtomicFlag g_cancelled;
 
-void OnSignal(int) { g_cancelled.store(true); }
+void OnSignal(int) { g_cancelled.Set(); }
 
 constexpr int kExitOk = 0;
 constexpr int kExitFailure = 1;
@@ -169,8 +171,11 @@ void Progress(std::string_view stage, int percent) {
 // Deterministic pipeline: a dropped frame = a shifted timeline, so a paint
 // timeout in VT mode is fatal rather than something to paper over.
 bool WaitNewFrame(CefLayerSource* layer, const void* previous, int timeout_ms) {
-  for (int waited = 0; waited < timeout_ms; waited += 5) {
-    if (g_cancelled.load()) return false;
+  const xmedia::base::TimeTicks deadline =
+      xmedia::base::TimeTicks::Now() +
+      xmedia::base::Milliseconds(timeout_ms);
+  while (xmedia::base::TimeTicks::Now() < deadline) {
+    if (g_cancelled.IsSet()) return false;
     layer->Pump();
     const auto frame = layer->last_frame();
     if (frame && frame.get() != previous) return true;
@@ -182,6 +187,19 @@ bool WaitNewFrame(CefLayerSource* layer, const void* previous, int timeout_ms) {
 void RemoveFile(const std::string& path) {
   if (!path.empty()) std::remove(path.c_str());
 }
+
+struct GlfwWindowGuard {
+  GLFWwindow* window = nullptr;
+  bool glfw_inited = false;
+  ~GlfwWindowGuard() {
+    if (window != nullptr) {
+      glfwDestroyWindow(window);
+    }
+    if (glfw_inited) {
+      glfwTerminate();
+    }
+  }
+};
 
 }  // namespace
 
@@ -199,6 +217,7 @@ int main(int argc, char** argv) {
     }
   }
 
+  xmedia::base::platform_thread::SetName("xmedia-bake");
   std::signal(SIGTERM, OnSignal);
   std::signal(SIGINT, OnSignal);
 
@@ -223,10 +242,12 @@ int main(int argc, char** argv) {
 
   // --- GL: hidden window (offscreen composite + readback); the DRAWABLE size
   // is authoritative (HiDPI scales the framebuffer past the logical size).
+  GlfwWindowGuard glfw_guard;
   if (glfwInit() != GLFW_TRUE) {
     std::fprintf(stderr, "xmedia-bake: glfwInit failed\n");
     return kExitFailure;
   }
+  glfw_guard.glfw_inited = true;
   glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
@@ -237,6 +258,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "xmedia-bake: glfwCreateWindow failed\n");
     return kExitFailure;
   }
+  glfw_guard.window = window;
   auto ctx = std::make_unique<GlfwGLContext>(window);
   if (!ctx->MakeCurrent()) {
     std::fprintf(stderr, "xmedia-bake: MakeCurrent failed\n");
@@ -297,7 +319,7 @@ int main(int argc, char** argv) {
                          "(must run inside the .app bundle)\n");
     return kExitFailure;
   }
-  const auto cancelled = []() { return g_cancelled.load(); };
+  const auto cancelled = []() { return g_cancelled.IsSet(); };
 
   if (!WaitNewFrame(&layer, nullptr, 30000)) {
     // 30 s, not the example's 15 s: the FIRST bake in a process pays CEF init
@@ -637,10 +659,13 @@ int main(int argc, char** argv) {
     if (ok && audio_stream >= 0) {
       std::vector<xmedia::media::transcode::AudioMixClip> mix_clips;
       const auto entries = layer.SnapshotElements().entries();
-      const std::string page_dir =
-          args.url.rfind("file://", 0) == 0
-              ? args.url.substr(7, args.url.find_last_of('/') - 7)
-              : std::string();
+      std::string page_dir;
+      if (args.url.rfind("file://", 0) == 0) {
+        const auto slash = args.url.find_last_of('/');
+        if (slash != std::string::npos && slash >= 7) {
+          page_dir = args.url.substr(7, slash - 7);
+        }
+      }
       for (const auto& e : entries) {
         if (!e.is_media || !e.has_src) continue;
         xmedia::media::transcode::AudioMixClip clip;
@@ -750,8 +775,6 @@ int main(int argc, char** argv) {
   std::fprintf(stderr, "[xmedia-bake] result ok out=%s frames=%d packets=%lld %dx%d @ %d fps clock=%s\n",
                args.out.c_str(), total_frames, static_cast<long long>(encoded),
                drawable_w, drawable_h, args.fps, args.clock.c_str());
-  glfwDestroyWindow(window);
-  glfwTerminate();
   return kExitOk;
 }
 

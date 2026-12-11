@@ -1001,8 +1001,24 @@ def _browser_brand_capture(url, shot_path=None, surfaces_dir=None, brand_name="s
         cmd += ["--shot", shot_path]
     if surfaces_dir:
         cmd += ["--surfaces-dir", surfaces_dir]
+    env = os.environ.copy()
+    if not env.get("XMEDIA_PLAYWRIGHT_CORE"):
+        tools_dir = os.path.dirname(os.path.abspath(__file__))
+        cands = [os.path.join(tools_dir, "web", "node_modules", "playwright-core")]
+        p = tools_dir
+        for _ in range(8):
+            p = os.path.dirname(p)
+            if p == os.path.dirname(p):
+                break
+            cands.append(os.path.join(
+                p, "xmedia-kit", "tools", "web",
+                "node_modules", "playwright-core"))
+        for c in cands:
+            if os.path.isfile(os.path.join(c, "index.js")):
+                env["XMEDIA_PLAYWRIGHT_CORE"] = c
+                break
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=35)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=35, env=env)
         if proc.returncode != 0 or not proc.stdout.strip():
             return None
         data = json.loads(proc.stdout.strip().splitlines()[-1])

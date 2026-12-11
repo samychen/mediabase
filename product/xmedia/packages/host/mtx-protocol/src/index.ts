@@ -146,6 +146,12 @@ interface PathConfFacts {
  * the operator is runtime ?? config, with 'publisher' normalized to null
  * ("waits for a push" is a state, not an address).
  */
+function inferTrackType(codec: string): string {
+  if (/^(h\.?26[45]|hevc|vp[89]|av1|mpeg-?[24]\s*video|mjpeg)/i.test(codec)) return 'video'
+  if (/^(aac|mpeg-?4\s*audio|opus|mp3|ac-?3|eac-?3|pcm|g\.?711|g\.?722|vorbis|flac)/i.test(codec)) return 'audio'
+  return '?'
+}
+
 export function toPathRow(raw: unknown, conf: PathConfFacts): PathRow | null {
   if (raw === null || typeof raw !== 'object') return null
   const p = raw as Record<string, unknown>
@@ -155,9 +161,11 @@ export function toPathRow(raw: unknown, conf: PathConfFacts): PathRow | null {
   for (const tr of tracksRaw) {
     if (tr === null || typeof tr !== 'object') continue
     const t = tr as Record<string, unknown>
+    const codec = typeof t.codec === 'string' && t.codec !== '' ? t.codec : (typeof t.type === 'string' && t.type !== '' ? t.type : '?')
+    const rawType = typeof t.type === 'string' && t.type !== '' ? t.type : ''
     tracks.push({
-      type: typeof t.type === 'string' ? t.type : '?',
-      codec: typeof t.codec === 'string' ? t.codec : (typeof t.type === 'string' ? t.type : '?'),
+      type: rawType || inferTrackType(codec),
+      codec,
       id: typeof t.id === 'string' ? t.id : '',
     })
   }

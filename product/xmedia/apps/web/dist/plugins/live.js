@@ -756,7 +756,7 @@ const DEFAULT_CONFIG = {
     ipBlacklist: ""
   },
   record: {
-    enabled: true,
+    enabled: false,
     format: "fmp4",
     segmentDuration: 10,
     maxDuration: 0
@@ -869,8 +869,10 @@ function resolveWatermarkImage(wm) {
   if (wm.type === "image") return wm.imageUrl.trim();
   return renderTextWatermarkDataUrl(wm);
 }
-function buildFilterComplex(cfg, outputWidth, outputHeight) {
+function buildFilterComplex(cfg, outputWidth, outputHeight, outputFps = 0) {
   const scaleExpr = buildScaleFilter(outputWidth, outputHeight);
+  const fpsExpr = outputFps > 0 ? `fps=${Math.round(outputFps)}` : "";
+  const preChain = [scaleExpr, fpsExpr].filter(Boolean).join(",");
   const wm = cfg.watermark;
   if (hasActiveWatermark(wm)) {
     const pos = WATERMARK_POSITIONS.find((p) => p.value === wm.position) ?? WATERMARK_POSITIONS[2];
@@ -878,12 +880,12 @@ function buildFilterComplex(cfg, outputWidth, outputHeight) {
     const x = pos.x.replaceAll("10", m);
     const y = pos.y.replaceAll("10", m);
     const head = `[1:v]format=rgba,colorchannelmixer=aa=${wm.opacity}[wm]`;
-    if (scaleExpr) {
-      return `${head};[0:v]${scaleExpr}[base];[base][wm]overlay=${x}:${y},format=yuv420p`;
+    if (preChain) {
+      return `${head};[0:v]${preChain}[base];[base][wm]overlay=${x}:${y},format=yuv420p`;
     }
     return `${head};[0:v][wm]overlay=${x}:${y},format=yuv420p`;
   }
-  return scaleExpr ? `[0:v]${scaleExpr},format=yuv420p` : "";
+  return preChain ? `[0:v]${preChain},format=yuv420p` : "";
 }
 const plugin = {
   id: "live",
@@ -918,6 +920,8 @@ const plugin = {
     let lastJbDelay = 0;
     let lastJbCount = 0;
     let studioEvents = [];
+    let systemEvents = [];
+    let lastMtxOnline = null;
     let rightTab = "overlay";
     let tlWindowMin = 10;
     let lastPoolRows = [];
@@ -933,7 +937,7 @@ const plugin = {
       if (!cnt) return;
       if (rightTab === "channels") cnt.textContent = `${restreamJobs.size}/${restreamChannels.length}`;
       else if (rightTab === "pool") cnt.textContent = String(lastPoolRows.length);
-      else if (rightTab === "events") cnt.textContent = String(studioEvents.length);
+      else if (rightTab === "events") cnt.textContent = String(systemEvents.length);
       else cnt.textContent = cfg.overlay.enabled ? cfg.overlay.visible ? "ON" : "HIDE" : "OFF";
     };
     const renderTimeline = () => {
@@ -958,11 +962,11 @@ const plugin = {
     const renderEventsList = () => {
       const list = el.querySelector("#studio-events-list");
       if (!list) return;
-      if (studioEvents.length === 0) {
-        list.innerHTML = '<div class="hint" style="padding:12px">暂无导播事件记录</div>';
+      if (systemEvents.length === 0) {
+        list.innerHTML = '<div class="hint" style="padding:12px">暂无系统事件记录</div>';
         return;
       }
-      list.innerHTML = studioEvents.slice(0, 60).map((ev) => `
+      list.innerHTML = systemEvents.slice(0, 60).map((ev) => `
         <div class="xm-clip-card">
           <div class="xm-clip-main">
             <div class="xm-clip-badges">
@@ -986,6 +990,17 @@ const plugin = {
       });
       if (studioEvents.length > 100) studioEvents = studioEvents.slice(0, 100);
       renderTimeline();
+    };
+    const pushSystemEvent = (kind, tag, title, detail = "") => {
+      systemEvents.unshift({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ts: Date.now(),
+        kind,
+        tag,
+        title,
+        detail
+      });
+      if (systemEvents.length > 100) systemEvents = systemEvents.slice(0, 100);
       renderEventsList();
       updateRightCount();
     };
@@ -1003,9 +1018,10 @@ const plugin = {
         } catch {
         }
         const jid = String(r.jobId ?? "");
+        const jobKind = r.kind === "compose" ? "compose" : "publish";
         const active = currentJobId ? jid === currentJobId : false;
         const dotCls = r.running ? "live" : r.done && !r.ok ? "fail" : "";
-        return `<button type="button" class="xm-st-src-pill ${active ? "active" : ""}" data-stream-path="${escHtml(p)}" data-stream-job="${escHtml(jid)}"><span class="xm-st-dot ${dotCls}"></span>${escHtml(p)}</button>`;
+        return `<button type="button" class="xm-st-src-pill ${active ? "active" : ""}" data-stream-path="${escHtml(p)}" data-stream-job="${escHtml(jid)}" data-stream-kind="${jobKind}"><span class="xm-st-dot ${dotCls}"></span>${escHtml(p)}</button>`;
       }).join("");
     };
     const renderPresetDetail = (c) => {
@@ -1260,6 +1276,17 @@ const plugin = {
               </div>
             </div>
 
+            <div class="xm-st-modebar">
+              <button type="button" id="studio-ov-quick-toggle" class="xm-st-icon-toggle ${c.overlay.enabled && c.overlay.visible ? "active" : ""}" title="快捷切换透明包装图层显隐">🎭</button>
+              <div class="xm-st-segmented">
+                <button type="button" class="xm-st-seg-btn active" data-studio-mode="live">📺 直播画面</button>
+                <button type="button" class="xm-st-seg-btn" data-studio-mode="monitor">📊 监控大盘</button>
+                <button type="button" class="xm-st-seg-btn" data-studio-mode="urls">🔗 推流地址</button>
+                <button type="button" class="xm-st-seg-btn" data-studio-mode="tips">💡 排查</button>
+              </div>
+              <button type="button" class="btn" data-studio-jump="stream" title="查看各路径录制文件与回放窗口" style="margin-left:auto;white-space:nowrap">📹 录制管理</button>
+            </div>
+
             <div id="studio-pane-monitor" class="xm-st-subpane" style="display:none">
               <div class="row" style="gap:12px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
                 <label class="row" style="gap:6px;align-items:center"><input id="mon-enabled" type="checkbox" ${c.monitor.enabled ? "checked" : ""}> 启用实时监控</label>
@@ -1282,17 +1309,6 @@ const plugin = {
                 有限片源按实时配速推完会断开推流；<strong>默认不循环</strong>，勾选「循环推流」后才会自动重新发布并重连。
                 HLS 回退已接入 <code>hls.js</code>，Chrome / Firefox / Safari 均可播放。
               </p>
-            </div>
-
-            <div class="xm-st-modebar">
-              <button type="button" id="studio-ov-quick-toggle" class="xm-st-icon-toggle ${c.overlay.enabled && c.overlay.visible ? "active" : ""}" title="快捷切换透明包装图层显隐">🎭</button>
-              <div class="xm-st-segmented">
-                <button type="button" class="xm-st-seg-btn active" data-studio-mode="live">📺 直播画面</button>
-                <button type="button" class="xm-st-seg-btn" data-studio-mode="monitor">📊 监控大盘</button>
-                <button type="button" class="xm-st-seg-btn" data-studio-mode="urls">🔗 推流地址</button>
-                <button type="button" class="xm-st-seg-btn" data-studio-mode="tips">💡 排查</button>
-              </div>
-              <button type="button" class="btn" data-studio-jump="stream" title="查看各路径录制文件与回放窗口" style="margin-left:auto;white-space:nowrap">📹 录制管理</button>
             </div>
 
             <div class="xm-st-sources">
@@ -1352,12 +1368,13 @@ const plugin = {
                 <div id="channels-panel"></div>
               </div>
               <div id="studio-tab-pool" style="display:none">
-                <table class="jobs" id="pool-table">
-                  <thead><tr><th>任务 ID</th><th>路径</th><th>模式</th><th>状态</th><th>进度</th><th>码率/分辨率</th><th>操作</th></tr></thead>
-                  <tbody id="pool-body"><tr><td colspan="7">读取中…</td></tr></tbody>
-                </table>
+                <div id="pool-body"><div class="hint" style="padding:12px">读取中…</div></div>
               </div>
               <div id="studio-tab-events" style="display:none">
+                <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+                  <span class="hint" style="margin:0;font-size:11.5px">引擎任务、流服务与传输异常日志</span>
+                  <button type="button" id="studio-events-clear" class="btn" style="padding:3px 9px;font-size:11px">清空</button>
+                </div>
                 <div id="studio-events-list"></div>
               </div>
             </div>
@@ -1633,17 +1650,17 @@ const plugin = {
         });
         if (res && !res.error) {
           restreamJobs.set(ch.id, res.jobId ?? jobId);
-          pushStudioEvent("live", "RESTREAM", `开始转推 · ${ch.name}`, ch.platform);
+          pushSystemEvent("live", "RESTREAM", `开始转推 · ${ch.name}`, ch.platform);
           void refreshPool();
         } else {
           const err = typeof (res == null ? void 0 : res.error) === "string" ? res.error : JSON.stringify((res == null ? void 0 : res.error) ?? "启动失败");
           restreamErrors.set(ch.id, err);
-          pushStudioEvent("error", "RESTREAM", `转推失败 · ${ch.name}`, err);
+          pushSystemEvent("error", "RESTREAM", `转推失败 · ${ch.name}`, err);
         }
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         restreamErrors.set(ch.id, msg);
-        pushStudioEvent("error", "RESTREAM", `转推异常 · ${ch.name}`, msg);
+        pushSystemEvent("error", "RESTREAM", `转推异常 · ${ch.name}`, msg);
       }
       renderChannelsPanel();
       updateRightCount();
@@ -1657,7 +1674,7 @@ const plugin = {
         }
         restreamJobs.delete(chId);
         const ch = restreamChannels.find((c) => c.id === chId);
-        pushStudioEvent("live", "RESTREAM", `停止转推 · ${(ch == null ? void 0 : ch.name) ?? chId}`);
+        pushSystemEvent("live", "RESTREAM", `停止转推 · ${(ch == null ? void 0 : ch.name) ?? chId}`);
       }
       renderChannelsPanel();
       updateRightCount();
@@ -1880,7 +1897,7 @@ const plugin = {
       const diagBtn = el.querySelector("#live-ai-diag");
       if (diagBtn) diagBtn.style.display = isError ? "" : "none";
       renderFixBar(text, isError);
-      if (isError && text) pushStudioEvent("error", "ERROR", text, (viewers == null ? void 0 : viewers.path) || "");
+      if (isError && text) pushSystemEvent("error", "ERROR", text, (viewers == null ? void 0 : viewers.path) || "");
     };
     const askVisionDiagnose = () => {
       var _a2, _b2, _c2, _d, _e, _f;
@@ -1997,6 +2014,11 @@ HLS   ${viewers.hls ?? ""}`;
         $("mtx-start").style.display = "";
         return;
       }
+      const nextOnline = s.online === true;
+      if (lastMtxOnline !== null ? nextOnline !== lastMtxOnline : !nextOnline) {
+        pushSystemEvent(nextOnline ? "live" : "error", "MTX", nextOnline ? "MediaMTX 流服务已就绪" : "MediaMTX 流服务未运行", s.api ?? "");
+      }
+      lastMtxOnline = nextOnline;
       badge.className = s.online ? "badge run" : "badge cancel";
       badge.textContent = s.online ? s.managed ? "流服务运行中" : "流服务运行中（外部）" : "流服务未运行";
       $("mtx-start").style.display = s.online ? "none" : "";
@@ -2036,8 +2058,8 @@ HLS   ${viewers.hls ?? ""}`;
         <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">观看者数</div><canvas id="chart-viewers" style="width:100%;height:80px"></canvas><div class="label" id="chart-viewers-val" style="margin-top:4px">—</div></div>
       `;
       charts = {
-        vbitrate: new MiniChart($("chart-vbitrate"), { color: "var(--xm-accent)" }),
-        abitrate: new MiniChart($("chart-abitrate"), { color: "#06b6d4" }),
+        vbitrate: new MiniChart($("chart-vbitrate"), { color: "var(--xm-accent)", formatValue: fmtBitrate }),
+        abitrate: new MiniChart($("chart-abitrate"), { color: "#06b6d4", formatValue: fmtBitrate }),
         fps: new MiniChart($("chart-fps"), { color: "var(--xm-ok)" }),
         drop: new MiniChart($("chart-drop"), { color: "var(--xm-danger)" }),
         latency: new MiniChart($("chart-latency"), { color: "var(--xm-warn)" }),
@@ -2082,9 +2104,9 @@ HLS   ${viewers.hls ?? ""}`;
             const kbpsIn = Math.max(0, Math.round((inBytes - monLast.in) * 8 / dt / 1e3));
             const kbpsOut = Math.max(0, Math.round((outBytes - monLast.out) * 8 / dt / 1e3));
             (_a3 = charts.vbitrate) == null ? void 0 : _a3.push(kbpsIn);
-            val("chart-vbitrate-val", fmtBitrate(kbpsIn) + "/s（视频+音频）");
+            val("chart-vbitrate-val", fmtBitrate(kbpsIn) + "（视频+音频）");
             (_b2 = charts.abitrate) == null ? void 0 : _b2.push(kbpsOut);
-            val("chart-abitrate-val", fmtBitrate(kbpsOut) + "/s");
+            val("chart-abitrate-val", fmtBitrate(kbpsOut));
             (_c2 = charts.viewers) == null ? void 0 : _c2.push(stats.readerCount ?? 0);
             val("chart-viewers-val", String(stats.readerCount ?? 0));
           }
@@ -2177,7 +2199,10 @@ HLS   ${viewers.hls ?? ""}`;
           params.height = alignHeight(preset.height) || void 0;
           params.fps = preset.fps || void 0;
           params.gop = preset.gop || void 0;
-          params.filterComplex = buildFilterComplex(cfg, preset.width, preset.height);
+          params.videoBitrate = preset.videoBitrate || void 0;
+          params.ffmpegPreset = "veryfast";
+          params.ffmpegTune = "zerolatency";
+          params.filterComplex = buildFilterComplex(cfg, preset.width, preset.height, preset.fps);
         } else if ((preset == null ? void 0 : preset.id) === "passthrough") {
           params.videoCodec = "copy";
           params.audioCodec = "copy";
@@ -2195,13 +2220,15 @@ HLS   ${viewers.hls ?? ""}`;
         if (first) {
           params.videoCodec = first.videoCodec;
           params.audioCodec = first.audioCodec;
+          params.videoBitrate = first.videoBitrate || void 0;
           params.format = "flv";
-          params.filterComplex = buildFilterComplex(cfg, first.width, first.height);
+          params.filterComplex = buildFilterComplex(cfg, first.width, first.height, first.fps);
         }
       } else if (cfg.transcodeMode === "custom") {
         const cu = cfg.custom;
         params.videoCodec = cu.videoCodec;
         params.audioCodec = cu.audioCodec;
+        params.videoBitrate = cu.videoBitrate > 0 ? cu.videoBitrate : void 0;
         params.format = "flv";
         params.width = alignWidth(cu.width) || void 0;
         params.height = alignHeight(cu.height) || void 0;
@@ -2210,7 +2237,7 @@ HLS   ${viewers.hls ?? ""}`;
         params.profile = cu.profile || void 0;
         params.ffmpegPreset = cu.preset || void 0;
         params.ffmpegTune = cu.tune || void 0;
-        params.filterComplex = cu.videoCodec !== "copy" && cu.videoCodec !== "none" ? buildFilterComplex(cfg, cu.width, cu.height) : "";
+        params.filterComplex = cu.videoCodec !== "copy" && cu.videoCodec !== "none" ? buildFilterComplex(cfg, cu.width, cu.height, cu.fps) : "";
       }
       if (params.filterComplex && hasActiveWatermark(cfg.watermark)) {
         const wmImg = resolveWatermarkImage(cfg.watermark);
@@ -2257,12 +2284,13 @@ HLS   ${viewers.hls ?? ""}`;
       if (isAbrChild && abrPreset) {
         params.videoCodec = abrPreset.videoCodec;
         params.audioCodec = abrPreset.audioCodec;
+        params.videoBitrate = abrPreset.videoBitrate || void 0;
         params.width = alignWidth(abrPreset.width) || void 0;
         params.height = alignHeight(abrPreset.height) || void 0;
         params.fps = abrPreset.fps || void 0;
         params.gop = abrPreset.gop || void 0;
         params.profile = abrPreset.profile || void 0;
-        params.filterComplex = buildFilterComplex(cfg, abrPreset.width, abrPreset.height);
+        params.filterComplex = buildFilterComplex(cfg, abrPreset.width, abrPreset.height, abrPreset.fps);
         if (params.filterComplex && hasActiveWatermark(cfg.watermark)) {
           const wmImg = resolveWatermarkImage(cfg.watermark);
           if (wmImg) params.watermarkImage = wmImg;
@@ -2285,8 +2313,10 @@ HLS   ${viewers.hls ?? ""}`;
           path,
           width: params.width ?? 1280,
           height: params.height ?? 720,
-          fps: params.fps ?? 25,
-          gop: params.gop ?? 25,
+          fps: params.fps ?? 30,
+          gop: params.gop ?? 60,
+          bitrateKbps: Number(params.videoBitrate) || 2500,
+          videoCodec: typeof params.videoCodec === "string" ? params.videoCodec : void 0,
           overlayVisible: cfg.overlay.visible,
           data: buildOverlayDataPayload(cfg.overlay)
         });
@@ -2319,6 +2349,7 @@ HLS   ${viewers.hls ?? ""}`;
         hlsHandle = null;
       }
       note(text, isError);
+      pushSystemEvent("live", "HLS", "切换至 HLS 播放", (viewers == null ? void 0 : viewers.path) || "");
       const video = freshVideo();
       if (!(viewers == null ? void 0 : viewers.hls)) {
         note("HLS 地址尚未就绪", true);
@@ -2396,6 +2427,7 @@ HLS   ${viewers.hls ?? ""}`;
             whep = handle;
             consecutiveAutoRepublishFailures = 0;
             note(`直播中（低延迟，媒体直连 MediaMTX）· ${viewers.path ?? path ?? ""}${ready.auto ? " · 已自动重启发布" : ""}`, false);
+            pushSystemEvent("live", "WHEP", "WHEP 已连接", viewers.path ?? path ?? "");
             const observed = handle;
             void waitForFrames($("video"), 12e3, () => live() && whep === observed).then((ok) => {
               if (ok || !live() || whep !== observed) return;
@@ -2663,7 +2695,7 @@ HLS   ${viewers.hls ?? ""}`;
       if (!Array.isArray(rows)) {
         lastPoolRows = [];
         renderStreamPills();
-        body.innerHTML = `<tr><td colspan="7">任务池读取失败：${JSON.stringify((rows == null ? void 0 : rows.error) ?? rows)}</td></tr>`;
+        body.innerHTML = `<div class="hint" style="padding:12px;color:var(--st-red)">任务池读取失败：${escHtml(JSON.stringify((rows == null ? void 0 : rows.error) ?? rows))}</div>`;
         return;
       }
       lastPoolRows = rows;
@@ -2682,7 +2714,7 @@ HLS   ${viewers.hls ?? ""}`;
       renderStreamPills();
       updateRightCount();
       if (rows.length === 0) {
-        body.innerHTML = '<tr><td colspan="7">暂无任务 —— 点「开播」推一路</td></tr>';
+        body.innerHTML = '<div class="hint" style="padding:12px;text-align:center">暂无任务 —— 点「开播」推一路</div>';
         return;
       }
       body.innerHTML = rows.map((r) => {
@@ -2690,31 +2722,71 @@ HLS   ${viewers.hls ?? ""}`;
         const state = r.running ? r.paused ? "已暂停" : "直播中" : r.done ? r.ok ? "已完成" : "失败" : "空闲";
         const kind = r.running ? r.paused ? "pause" : "done" : r.done ? r.ok ? "done" : "fail" : "cancel";
         const job = String(r.jobId ?? "");
-        const short = job.length > 10 ? job.slice(0, 10) + "…" : job;
+        const jobKind = r.kind === "compose" ? "compose" : "publish";
+        const short = job.length > 12 ? job.slice(0, 12) + "…" : job;
         const inputName = (r.input ?? "").split("/").pop() ?? "";
-        let modeLabel = "单路";
+        let modeLabel = jobKind === "compose" ? "包装合成" : "单路";
         if (r._abrIndex !== void 0) modeLabel = `ABR-${r._abrIndex + 1}`;
         else if (r._isAbrChild) modeLabel = "ABR子任务";
-        return `<tr>
-          <td class="path" title="${job}">${short}</td>
-          <td class="path">${path}</td>
-          <td><span class="badge pause">${modeLabel}</span></td>
-          <td><span class="badge ${kind}">${state}</span></td>
-          <td>${r.running ? `${r.progress ?? 0}%` : ""}${r.error ? " · " + String(r.error).slice(0, 24) : ""}</td>
-          <td>${r.videoBitrate ? fmtBitrate(r.videoBitrate) : "—"} / ${r.width && r.height ? `${r.width}×${r.height}` : "—"} ${r.fps ? `· ${r.fps}fps` : ""}</td>
-          <td>
-            <button class="btn" data-pool-watch="${path}" data-pool-job="${job}" title="把这一路接到上方画面">观看</button>
-            ${r.running ? `<button class="btn" data-pool-stop="${job}">停播</button>` : ""}
-            ${!r.running && (r.done && !r.ok || r.error) ? `<button class="btn cp-diag-btn" data-pool-diag="${job}" data-pool-path="${path}" data-pool-err="${String(r.error ?? "任务失败").replace(/"/g, "&quot;")}">✨ 诊断</button>` : ""}
-          </td>
-        </tr>
-        <tr><td colspan="7" class="hint" style="padding-top:0">${inputName}${inputName ? " · " : ""}${job}</td></tr>`;
+        const progressText = r.running ? jobKind === "compose" && typeof r.framesEncoded === "number" ? `${r.framesEncoded} 帧` : `${r.progress ?? 0}%` : r.done ? r.ok ? "已完成" : "失败" : "";
+        const specParts = [
+          r.videoBitrate ? fmtBitrate(r.videoBitrate) : "",
+          r.width && r.height ? `${r.width}×${r.height}` : "",
+          r.fps ? `${r.fps}fps` : ""
+        ].filter(Boolean);
+        const specText = specParts.length ? specParts.join(" · ") : "默认参数";
+        const isCurrent = currentJobId === job;
+        return `
+          <div class="xm-clip-card" style="flex-direction:column;align-items:stretch;gap:6px">
+            <div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:nowrap">
+              <div class="xm-clip-badges" style="margin:0;flex-wrap:nowrap">
+                <span class="badge ${kind}" style="white-space:nowrap">${state}</span>
+                <span class="badge pause" style="white-space:nowrap">${modeLabel}</span>
+                ${isCurrent ? '<span class="xm-clip-tag" style="white-space:nowrap">当前</span>' : ""}
+              </div>
+              ${progressText ? `<span class="xm-clip-meta" style="margin:0;white-space:nowrap">${escHtml(progressText)}</span>` : ""}
+            </div>
+            <div class="xm-clip-title" style="font-family:var(--xm-mono);font-size:12px;word-break:break-all">${escHtml(path)}</div>
+            <div class="xm-clip-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml((inputName ? inputName + " · " : "") + job)}">${escHtml(inputName || short)} · ${escHtml(specText)}</div>
+            ${r.error ? `<div style="font-size:11px;color:var(--st-red);word-break:break-word">⚠ ${escHtml(String(r.error))}</div>` : ""}
+            <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+              <button type="button" class="btn ${isCurrent ? "primary" : ""}" style="white-space:nowrap" data-pool-watch="${escHtml(path)}" data-pool-job="${escHtml(job)}" data-pool-kind="${jobKind}" title="把这一路接到上方画面">▶ 观看</button>
+              ${r.running ? `<button type="button" class="btn danger" style="white-space:nowrap" data-pool-stop="${escHtml(job)}" data-pool-kind="${jobKind}">■ 停播</button>` : ""}
+              ${!r.running && (r.done && !r.ok || r.error) ? `<button type="button" class="btn cp-diag-btn" style="white-space:nowrap" data-pool-diag="${escHtml(job)}" data-pool-path="${escHtml(path)}" data-pool-err="${escHtml(String(r.error ?? "任务失败"))}">✨ 诊断</button>` : ""}
+              <span class="xm-clip-meta" style="margin:0 0 0 auto;font-size:10.5px;white-space:nowrap" title="${escHtml(job)}">${escHtml(short)}</span>
+            </div>
+          </div>
+        `;
       }).join("");
     };
     const refreshPool = async () => {
       try {
-        const res = await call("xmedia.publish.jobs");
-        renderPool(res);
+        const [pubRes, compRes, evRes] = await Promise.allSettled([
+          call("xmedia.publish.jobs"),
+          call("xmedia.compose.jobs"),
+          call("xmedia.events")
+        ]);
+        if (evRes.status === "fulfilled" && Array.isArray(evRes.value)) {
+          for (const ev of evRes.value) {
+            if (ev.type === "PublishDone" || ev.type === "ComposeDone") {
+              const ok = ev.ok === true;
+              const label = ev.type === "ComposeDone" ? "合成任务结束" : "推流任务结束";
+              pushSystemEvent(ok ? "live" : "error", ev.type === "ComposeDone" ? "COMPOSE" : "PUBLISH", label, ev.error || (ev.jobId ?? ""));
+            } else if (ev.type === "PublishPaused") {
+              pushSystemEvent("live", "PUBLISH", "推流任务已暂停", ev.jobId ?? "");
+            } else if (ev.type === "PublishResumed") {
+              pushSystemEvent("live", "PUBLISH", "推流任务已恢复", ev.jobId ?? "");
+            }
+          }
+        }
+        if (pubRes.status === "rejected" && compRes.status === "rejected") {
+          const msg = pubRes.reason instanceof Error ? pubRes.reason.message : String(pubRes.reason);
+          renderPool({ error: msg });
+          return;
+        }
+        const pubRows = pubRes.status === "fulfilled" && Array.isArray(pubRes.value) ? pubRes.value.map((r) => ({ ...r, kind: "publish" })) : [];
+        const compRows = compRes.status === "fulfilled" && Array.isArray(compRes.value) ? compRes.value.map((r) => ({ ...r, kind: "compose" })) : [];
+        renderPool([...pubRows, ...compRows]);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         renderPool({ error: msg });
@@ -2726,10 +2798,12 @@ HLS   ${viewers.hls ?? ""}`;
       const stopBtn = target == null ? void 0 : target.closest("button[data-pool-stop]");
       if (stopBtn) {
         const job = stopBtn.dataset.poolStop ?? "";
-        show(await call("xmedia.publish.stop", { jobId: job }));
+        const stopVerb = stopBtn.dataset.poolKind === "compose" ? "xmedia.compose.stop" : "xmedia.publish.stop";
+        show(await call(stopVerb, { jobId: job }));
         if (currentJobId === job) {
           stopViewer();
           currentJobId = null;
+          currentJobKind = "publish";
           void refreshPublish();
         }
         currentMultiJobIds = currentMultiJobIds.filter((j) => j !== job);
@@ -2750,6 +2824,7 @@ HLS   ${viewers.hls ?? ""}`;
       const watchBtn = target == null ? void 0 : target.closest("button[data-pool-watch]");
       if (watchBtn) {
         currentJobId = watchBtn.dataset.poolJob || null;
+        currentJobKind = watchBtn.dataset.poolKind === "compose" ? "compose" : "publish";
         const watchPath = watchBtn.dataset.poolWatch ?? "";
         const v = await call("xmedia.publish.viewers", { path: watchPath });
         if (v && !v.error) {
@@ -3118,6 +3193,9 @@ HLS   ${viewers.hls ?? ""}`;
     $("studio-tl-clear").addEventListener("click", () => {
       studioEvents = [];
       renderTimeline();
+    });
+    $("studio-events-clear").addEventListener("click", () => {
+      systemEvents = [];
       renderEventsList();
       updateRightCount();
     });
@@ -3178,6 +3256,7 @@ HLS   ${viewers.hls ?? ""}`;
       const jobId = pill.dataset.streamJob ?? "";
       if (!watchPath || watchPath === "—") return;
       currentJobId = jobId || null;
+      currentJobKind = pill.dataset.streamKind === "compose" ? "compose" : "publish";
       renderStreamPills();
       void watch(watchPath);
       void refreshPublish();

@@ -6,12 +6,13 @@
 //
 // Spawned by xmedia-bridge for `compose.start` jobs. Composites two GPU layers
 // inside an offscreen GlScene:
-//   * z = 0:  base video source (decoded via FFmpeg from local file or live URL)
+//   * z = 0:  base video source (decoded asynchronously via FFmpeg reader thread
+//             with automatic reconnect for network streams)
 //   * z = 10: live transparent CEF OSR frame (bake_virtual_time = false;
 //             transparent pixels preserve alpha so the hollow center shows the
 //             base video untouched while borders/scoreboards alpha-blend on top)
 //
-// Hot-control protocol on stdin (non-blocking reader thread):
+// Hot-control protocol on stdin (poll + wake-pipe reader thread):
 //   OVERLAY_DATA\t<json>      -> layer.SetHtmlData(json)
 //   OVERLAY_ACTION\t<json>    -> layer.SetHtmlData({"__ografAction":...})
 //   OVERLAY_VISIBLE\t0|1      -> scene->SetLayerVisible(overlay_layer, bool)
@@ -21,24 +22,25 @@
 // Structured status on stderr:
 //   STATUS\t<stage>\t<frames>
 //
-// Live RTMP outputs pin libx264 baseline / bf=0 / gop=25 so MediaMTX WebRTC
-// WHEP playback decodes immediately without black frames.
+// Live RTMP outputs pin baseline / bf=0 so MediaMTX WebRTC WHEP playback
+// decodes immediately without black frames.
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
+#include <cerrno>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <iostream>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -46,6 +48,11 @@
 #include <vector>
 
 #include "base/logging.h"
+#include "base/synchronization/atomic_flag.h"
+#include "base/synchronization/condition_variable.h"
+#include "base/synchronization/lock.h"
+#include "base/threading/platform_thread.h"
+#include "base/time/time.h"
 #include "media/base/audio_buffer.h"
 #include "media/base/video_frame.h"
 #include "media/cef/cef_app.h"
@@ -93,10 +100,11 @@ namespace {
 
 using namespace xmedia;        // NOLINT -- product CLI, not the SDK.
 using namespace xmedia::media; // NOLINT
+namespace xb = xmedia::base;
 
-std::atomic<bool> g_stop{false};
+xb::AtomicFlag g_stop;
 
-void OnSignal(int) { g_stop.store(true); }
+void OnSignal(int) { g_stop.Set(); }
 
 constexpr int kExitOk = 0;
 constexpr int kExitFailure = 1;
@@ -110,10 +118,11 @@ struct Args {
   std::string format = "flv";
   int width = 1280;
   int height = 720;
-  int fps = 25;
-  int gop = 25;
+  int fps = 30;
+  int gop = 60;
   std::string vcodec = "libx264";
   std::string preset = "veryfast";
+  int vbitrate_kbps = 2500;
   bool audio = true;
   std::string acodec = "aac";
   int abitrate_kbps = 128;
@@ -136,6 +145,7 @@ Args ParseArgs(int argc, char** argv) {
     else if (std::strcmp(argv[i], "--gop") == 0) a.gop = std::max(1, std::atoi(v.c_str())), ++i;
     else if ((std::strcmp(argv[i], "--vcodec") == 0 || std::strcmp(argv[i], "--codec") == 0) && !v.empty()) a.vcodec = v, ++i;
     else if (std::strcmp(argv[i], "--preset") == 0 && !v.empty()) a.preset = v, ++i;
+    else if ((std::strcmp(argv[i], "--vbitrate") == 0 || std::strcmp(argv[i], "--bitrate") == 0) && !v.empty()) a.vbitrate_kbps = std::clamp(std::atoi(v.c_str()), 200, 50000), ++i;
     else if (std::strcmp(argv[i], "--audio") == 0) a.audio = v != "0", ++i;
     else if (std::strcmp(argv[i], "--acodec") == 0 && !v.empty()) a.acodec = v, ++i;
     else if (std::strcmp(argv[i], "--abitrate") == 0) a.abitrate_kbps = std::max(32, std::atoi(v.c_str())), ++i;
@@ -143,7 +153,6 @@ Args ParseArgs(int argc, char** argv) {
     else if (std::strcmp(argv[i], "--visible") == 0) a.visible = v != "0", ++i;
     else if (std::strcmp(argv[i], "--loop") == 0) a.loop_file = v != "0", ++i;
   }
-  // Keep width/height even for YUV420p encoding.
   a.width = (a.width / 2) * 2;
   a.height = (a.height / 2) * 2;
   return a;
@@ -160,22 +169,39 @@ void EmitStatus(std::string_view stage, int64_t frames) {
                static_cast<long long>(frames));
 }
 
+struct GlfwWindowGuard {
+  GLFWwindow* window = nullptr;
+  bool glfw_inited = false;
+
+  ~GlfwWindowGuard() {
+    if (window) {
+      glfwDestroyWindow(window);
+      window = nullptr;
+    }
+    if (glfw_inited) {
+      glfwTerminate();
+      glfw_inited = false;
+    }
+  }
+};
+
 struct ControlCmd {
   std::string kind;
   std::string payload;
 };
 
 struct ControlQueue {
-  std::mutex mutex;
-  std::deque<ControlCmd> queue;
+  xb::Lock lock;
+  std::deque<ControlCmd> queue GUARDED_BY(lock);
 
   void Push(std::string kind, std::string payload) {
-    std::lock_guard<std::mutex> lk(mutex);
+    xb::AutoLock lk(lock);
+    if (queue.size() >= 256) queue.pop_front();
     queue.push_back(ControlCmd{std::move(kind), std::move(payload)});
   }
 
   std::vector<ControlCmd> Drain() {
-    std::lock_guard<std::mutex> lk(mutex);
+    xb::AutoLock lk(lock);
     std::vector<ControlCmd> out;
     out.reserve(queue.size());
     while (!queue.empty()) {
@@ -186,49 +212,256 @@ struct ControlQueue {
   }
 };
 
-// Simple FFmpeg media decoder (video + optional audio) for the z=0 base layer.
-class BaseVideoReader {
+// Joinable, wake-pipe backed stdin reader so shutdown never leaves a detached
+// thread touching stack variables.
+class StdinControlReader {
  public:
-  BaseVideoReader() = default;
-  ~BaseVideoReader() { Close(); }
+  StdinControlReader() = default;
+  ~StdinControlReader() { Stop(); }
 
-  bool Open(const std::string& input, int target_w, int target_h, bool loop_file,
-            bool enable_audio) {
+  void Start(ControlQueue* queue) {
+    queue_ = queue;
+    if (pipe(wake_pipe_) != 0) {
+      wake_pipe_[0] = -1;
+      wake_pipe_[1] = -1;
+    } else {
+      fcntl(wake_pipe_[0], F_SETFD, FD_CLOEXEC);
+      fcntl(wake_pipe_[1], F_SETFD, FD_CLOEXEC);
+    }
+    stop_.Reset();
+    thread_ = std::thread([this]() { Run(); });
+  }
+
+  void Stop() {
+    stop_.Set();
+    if (wake_pipe_[1] >= 0) {
+      const char b = 1;
+      const ssize_t ignored = ::write(wake_pipe_[1], &b, 1);
+      (void)ignored;
+    }
+    if (thread_.joinable()) thread_.join();
+    if (wake_pipe_[0] >= 0) { close(wake_pipe_[0]); wake_pipe_[0] = -1; }
+    if (wake_pipe_[1] >= 0) { close(wake_pipe_[1]); wake_pipe_[1] = -1; }
+  }
+
+ private:
+  void Run() {
+    xb::platform_thread::SetName("xmedia-stdin");
+    std::string buffer;
+    char chunk[4096];
+    while (!stop_.IsSet()) {
+      struct pollfd fds[2];
+      nfds_t nfds = 1;
+      fds[0].fd = STDIN_FILENO;
+      fds[0].events = POLLIN;
+      fds[0].revents = 0;
+      if (wake_pipe_[0] >= 0) {
+        fds[1].fd = wake_pipe_[0];
+        fds[1].events = POLLIN;
+        fds[1].revents = 0;
+        nfds = 2;
+      }
+      const int pr = ::poll(fds, nfds, 100);
+      if (pr < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      if (nfds == 2 && (fds[1].revents & POLLIN)) break;
+      if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) break;
+      if (!(fds[0].revents & POLLIN)) continue;
+
+      const ssize_t n = ::read(STDIN_FILENO, chunk, sizeof(chunk));
+      if (n <= 0) break;
+      buffer.append(chunk, static_cast<size_t>(n));
+      size_t nl;
+      while ((nl = buffer.find('\n')) != std::string::npos) {
+        std::string line = buffer.substr(0, nl);
+        buffer.erase(0, nl + 1);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        if (line == "STOP") {
+          g_stop.Set();
+          return;
+        }
+        const size_t tab = line.find('\t');
+        if (tab == std::string::npos) continue;
+        if (queue_) queue_->Push(line.substr(0, tab), line.substr(tab + 1));
+      }
+    }
+  }
+
+  ControlQueue* queue_ = nullptr;
+  int wake_pipe_[2] = {-1, -1};
+  xb::AtomicFlag stop_;
+  std::thread thread_;
+};
+
+// Asynchronous FFmpeg media decoder (video + optional audio) for the z=0 base
+// layer. Runs demux/decode on a dedicated thread so network jitter never stalls
+// the GL/CEF render loop, and automatically reconnects network streams.
+class AsyncBaseReader {
+ public:
+  AsyncBaseReader() : vid_cv_space_(&vid_lock_) {}
+  ~AsyncBaseReader() { Close(); }
+
+  bool Open(const std::string& input, int target_w, int target_h, int target_fps,
+            bool loop_file, bool enable_audio) {
     input_ = input;
     target_w_ = target_w;
     target_h_ = target_h;
-    loop_file_ = loop_file && !IsNetworkUrl(input);
+    target_fps_ = std::max(1, target_fps);
+    is_network_ = IsNetworkUrl(input);
+    loop_file_ = loop_file && !is_network_;
+    enable_audio_ = enable_audio;
+    abort_io_.Reset();
+
+    if (!OpenStream()) return false;
+    if (enable_audio_ && audio_stream_ >= 0) {
+      xb::AutoLock lk(aud_lock_);
+      aud_fifo_ = av_audio_fifo_alloc(AV_SAMPLE_FMT_FLTP, 2, 48000 * 4);
+      if (!aud_fifo_) {
+        std::fprintf(stderr, "xmedia-composer: aud_fifo alloc failed, continuing video-only\n");
+        CloseAudioDecoder();
+      }
+    }
+    StartReaderThread();
+    return true;
+  }
+
+  bool has_audio() const { return has_audio_.load(); }
+
+  xb::scoped_refptr<VideoFrame> PopVideoFrame(bool* out_eof,
+                                              size_t* out_q_depth = nullptr) {
+    xb::AutoLock lk(vid_lock_);
+    if (out_q_depth) *out_q_depth = vid_queue_.size();
+    if (!vid_queue_.empty()) {
+      auto frame = std::move(vid_queue_.front());
+      vid_queue_.pop_front();
+      vid_cv_space_.Signal();
+      if (out_eof) *out_eof = false;
+      return frame;
+    }
+    if (out_eof) *out_eof = eof_;
+    return nullptr;
+  }
+
+  uint64_t dropped_frames() const { return dropped_frames_.load(); }
+
+  std::vector<xb::scoped_refptr<AudioBuffer>> PopAudioBuffers(
+      int frame_size, int64_t target_video_pts_us, bool flush_all) {
+    std::vector<xb::scoped_refptr<AudioBuffer>> out;
+    if (!has_audio() || frame_size <= 0) return out;
+    xb::AutoLock lk(aud_lock_);
+    if (!aud_fifo_) return out;
+
+    if (!flush_all) {
+      const int max_fifo_samples = 48000;
+      const int avail = av_audio_fifo_size(aud_fifo_);
+      if (avail > max_fifo_samples) {
+        av_audio_fifo_drain(aud_fifo_, avail - 48000 / 4);
+      }
+      const int64_t audio_pts_us = audio_pts_samples_ * 1000000LL / 48000;
+      const int64_t drift_us = target_video_pts_us - audio_pts_us;
+      if (drift_us > 120000 && av_audio_fifo_size(aud_fifo_) < frame_size) {
+        const int64_t frames_needed = (drift_us * 48000) / (1000000LL * frame_size);
+        const int64_t count = std::min<int64_t>(frames_needed, 4);
+        for (int64_t i = 0; i < count; ++i) {
+          std::vector<uint8_t> silence(static_cast<size_t>(frame_size) * 2 * sizeof(float), 0);
+          const int64_t pts_us = audio_pts_samples_ * 1000000LL / 48000;
+          const int64_t dur_us = static_cast<int64_t>(frame_size) * 1000000LL / 48000;
+          out.push_back(AudioBuffer::Create(
+              SampleFormat::kF32P, ChannelLayout::kStereo, 2, 48000, frame_size,
+              xb::Microseconds(pts_us), xb::Microseconds(dur_us), 0, std::move(silence)));
+          audio_pts_samples_ += frame_size;
+        }
+        return out;
+      }
+    }
+
+    while (av_audio_fifo_size(aud_fifo_) >= frame_size ||
+           (flush_all && av_audio_fifo_size(aud_fifo_) > 0)) {
+      const int n = std::min(frame_size, av_audio_fifo_size(aud_fifo_));
+      std::vector<uint8_t> data(static_cast<size_t>(n) * 2 * sizeof(float));
+      void* ptrs[2] = {data.data(), data.data() + static_cast<size_t>(n) * sizeof(float)};
+      if (av_audio_fifo_read(aud_fifo_, ptrs, n) < n) break;
+      const int64_t pts_us = audio_pts_samples_ * 1000000LL / 48000;
+      const int64_t dur_us = static_cast<int64_t>(n) * 1000000LL / 48000;
+      out.push_back(AudioBuffer::Create(
+          SampleFormat::kF32P, ChannelLayout::kStereo, 2, 48000, n,
+          xb::Microseconds(pts_us), xb::Microseconds(dur_us), 0, std::move(data)));
+      audio_pts_samples_ += n;
+    }
+    return out;
+  }
+
+  void Close() {
+    abort_io_.Set();
+    reader_stop_.Set();
+    {
+      xb::AutoLock lk(vid_lock_);
+      vid_cv_space_.Broadcast();
+    }
+    if (reader_thread_.joinable()) reader_thread_.join();
+    CloseStream();
+    xb::AutoLock lk(aud_lock_);
+    if (aud_fifo_) {
+      av_audio_fifo_free(aud_fifo_);
+      aud_fifo_ = nullptr;
+    }
+  }
+
+ private:
+  static int InterruptCallback(void* opaque) {
+    auto* self = static_cast<AsyncBaseReader*>(opaque);
+    return (self->abort_io_.IsSet() || g_stop.IsSet()) ? 1 : 0;
+  }
+
+  bool OpenStream() {
+    fmt_ = avformat_alloc_context();
+    if (!fmt_) return false;
+    fmt_->interrupt_callback.callback = &AsyncBaseReader::InterruptCallback;
+    fmt_->interrupt_callback.opaque = this;
 
     AVDictionary* opts = nullptr;
-    if (IsNetworkUrl(input)) {
-      av_dict_set(&opts, "rw_timeout", "5000000", 0);
-      av_dict_set(&opts, "stimeout", "5000000", 0);
+    if (is_network_) {
+      av_dict_set(&opts, "rw_timeout", "3000000", 0);
+      av_dict_set(&opts, "stimeout", "3000000", 0);
     }
-    const int open_ret = avformat_open_input(&fmt_, input.c_str(), nullptr, &opts);
+    const int open_ret = avformat_open_input(&fmt_, input_.c_str(), nullptr, &opts);
     av_dict_free(&opts);
-    if (open_ret < 0 || !fmt_) return false;
+    if (open_ret < 0 || !fmt_) {
+      fmt_ = nullptr;
+      return false;
+    }
     if (avformat_find_stream_info(fmt_, nullptr) < 0) {
-      Close();
+      CloseStream();
       return false;
     }
     video_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
     if (video_stream_ < 0) {
-      Close();
+      CloseStream();
       return false;
     }
     AVStream* st = fmt_->streams[video_stream_];
     const AVCodec* dec = avcodec_find_decoder(st->codecpar->codec_id);
     if (!dec) {
-      Close();
+      CloseStream();
       return false;
     }
     dec_ = avcodec_alloc_context3(dec);
+    if (dec_) {
+      dec_->thread_count = 0;
+      dec_->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    }
     if (!dec_ || avcodec_parameters_to_context(dec_, st->codecpar) < 0 ||
         avcodec_open2(dec_, dec, nullptr) < 0) {
-      Close();
+      CloseStream();
       return false;
     }
-    if (enable_audio) {
+    src_fps_ = (st->avg_frame_rate.num > 0 && st->avg_frame_rate.den > 0)
+                   ? av_q2d(st->avg_frame_rate)
+                   : 0.0;
+    if (enable_audio_) {
       audio_stream_ = av_find_best_stream(fmt_, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
       if (audio_stream_ >= 0) {
         AVStream* ast = fmt_->streams[audio_stream_];
@@ -238,47 +471,169 @@ class BaseVideoReader {
           if (aud_dec_ && avcodec_parameters_to_context(aud_dec_, ast->codecpar) >= 0 &&
               avcodec_open2(aud_dec_, adec, nullptr) >= 0) {
             aud_raw_ = av_frame_alloc();
-            aud_fifo_ = av_audio_fifo_alloc(AV_SAMPLE_FMT_FLTP, 2, 48000);
           }
         }
-        if (!aud_dec_ || !aud_raw_ || !aud_fifo_) {
+        if (!aud_dec_ || !aud_raw_) {
           std::fprintf(stderr, "xmedia-composer: audio decoder init failed, continuing video-only\n");
-          if (aud_fifo_) { av_audio_fifo_free(aud_fifo_); aud_fifo_ = nullptr; }
-          if (aud_raw_) av_frame_free(&aud_raw_);
-          if (aud_dec_) avcodec_free_context(&aud_dec_);
-          audio_stream_ = -1;
+          CloseAudioDecoder();
+        } else {
+          has_audio_.store(true);
         }
       }
     }
     pkt_ = av_packet_alloc();
     raw_ = av_frame_alloc();
-    return pkt_ != nullptr && raw_ != nullptr;
+    if (!pkt_ || !raw_) {
+      CloseStream();
+      return false;
+    }
+    return true;
   }
 
-  bool has_audio() const { return aud_dec_ != nullptr && aud_fifo_ != nullptr; }
+  void CloseAudioDecoder() {
+    aud_conv_.Reset();
+    if (aud_raw_) av_frame_free(&aud_raw_);
+    if (aud_dec_) avcodec_free_context(&aud_dec_);
+    audio_stream_ = -1;
+  }
 
-  // Decodes the next video frame into an I420 VideoFrame scaled to target_w_ x target_h_.
-  // Also demuxes/decodes/resamples any interleaved audio packets into aud_fifo_.
-  // Returns nullptr on EOF (unless loop_file_ is enabled) or transient read failure.
-  xmedia::base::scoped_refptr<VideoFrame> NextFrame(int64_t pts_ms, int64_t dur_ms) {
-    if (!fmt_ || !dec_ || !pkt_ || !raw_) return nullptr;
+  void CloseStream() {
+    converter_.Reset();
+    CloseAudioDecoder();
+    if (raw_) av_frame_free(&raw_);
+    if (pkt_) av_packet_free(&pkt_);
+    if (dec_) avcodec_free_context(&dec_);
+    if (fmt_) avformat_close_input(&fmt_);
+    video_stream_ = -1;
+  }
+
+  void StartReaderThread() {
+    reader_stop_.Reset();
+    reader_thread_ = std::thread([this]() { ReaderLoop(); });
+  }
+
+  void ReaderLoop() {
+    xb::platform_thread::SetName("xmedia-decode");
+    xb::platform_thread::SetCurrentThreadPriority(xb::ThreadPriority::kDisplayCritical);
+    double src_frame_accum = 0.0;
+    int reconnect_backoff_ms = 200;
+
+    while (!reader_stop_.IsSet() && !g_stop.IsSet()) {
+      if (!fmt_) {
+        if (!is_network_) break;
+        std::fprintf(stderr, "[xmedia-composer] reconnecting input %s in %dms\n",
+                     input_.c_str(), reconnect_backoff_ms);
+        for (int slept = 0; slept < reconnect_backoff_ms; slept += 50) {
+          if (reader_stop_.IsSet() || g_stop.IsSet()) return;
+          std::this_thread::sleep_for(xb::Milliseconds(50).ToChronoMicros());
+        }
+        if (OpenStream()) {
+          std::fprintf(stderr, "[xmedia-composer] reconnected input %s\n", input_.c_str());
+          reconnect_backoff_ms = 200;
+          src_frame_accum = 0.0;
+        } else {
+          reconnect_backoff_ms = std::min(5000, reconnect_backoff_ms * 2);
+          continue;
+        }
+      }
+
+      if (!is_network_) {
+        xb::AutoLock lk(vid_lock_);
+        while (vid_queue_.size() >= kMaxVideoQueue && !reader_stop_.IsSet() && !g_stop.IsSet()) {
+          vid_cv_space_.Wait();
+        }
+        if (reader_stop_.IsSet() || g_stop.IsSet()) break;
+      }
+
+      const double src_step =
+          (src_fps_ > target_fps_ * 1.1 && src_fps_ <= 240.0)
+              ? (src_fps_ / target_fps_)
+              : 1.0;
+      int skip_frames = 0;
+      if (src_step > 1.05) {
+        src_frame_accum += src_step;
+        const int advance = std::max(1, static_cast<int>(src_frame_accum));
+        src_frame_accum -= advance;
+        skip_frames = advance - 1;
+      }
+
+      bool stream_error = false;
+      bool stream_eof = false;
+      auto frame = DecodeNextFrame(skip_frames, &stream_eof, &stream_error);
+      if (frame) {
+        reconnect_backoff_ms = 200;
+        xb::AutoLock lk(vid_lock_);
+        if (is_network_ && vid_queue_.size() >= kMaxVideoQueue) {
+          vid_queue_.pop_front();
+          dropped_frames_.fetch_add(1);
+        }
+        vid_queue_.push_back(std::move(frame));
+        continue;
+      }
+
+      if (reader_stop_.IsSet() || g_stop.IsSet()) break;
+
+      if (stream_eof && loop_file_) {
+        av_seek_frame(fmt_, -1, 0, AVSEEK_FLAG_BACKWARD);
+        avcodec_flush_buffers(dec_);
+        if (aud_dec_) avcodec_flush_buffers(aud_dec_);
+        aud_conv_.Reset();
+        {
+          xb::AutoLock alk(aud_lock_);
+          if (aud_fifo_) av_audio_fifo_reset(aud_fifo_);
+        }
+        src_frame_accum = 0.0;
+        continue;
+      }
+
+      if (is_network_ && (stream_eof || stream_error)) {
+        std::fprintf(stderr, "[xmedia-composer] input stream interrupted (%s), closing for reconnect\n",
+                     stream_eof ? "EOF" : "I/O error");
+        CloseStream();
+        continue;
+      }
+
+      {
+        xb::AutoLock lk(vid_lock_);
+        eof_ = true;
+      }
+      break;
+    }
+  }
+
+  xb::scoped_refptr<VideoFrame> DecodeNextFrame(int skip_frames,
+                                                bool* out_eof,
+                                                bool* out_error) {
+    *out_eof = false;
+    *out_error = false;
+    if (!fmt_ || !dec_ || !pkt_ || !raw_) {
+      *out_error = true;
+      return nullptr;
+    }
+    int remaining_to_keep = std::max(0, skip_frames) + 1;
     int video_packets = 0;
     for (int reads = 0; reads < 2048; ++reads) {
+      if (reader_stop_.IsSet() || g_stop.IsSet()) return nullptr;
       const int recv = avcodec_receive_frame(dec_, raw_);
       if (recv == 0) {
-        return ConvertToVideoFrame(pts_ms, dur_ms);
+        if (--remaining_to_keep > 0) continue;
+        return ConvertToVideoFrame();
       }
       if (recv != AVERROR(EAGAIN) && recv != AVERROR_EOF) {
         std::fprintf(stderr, "xmedia-composer: avcodec_receive_frame failed: %d\n", recv);
+        *out_error = true;
         return nullptr;
       }
       const int read_ret = av_read_frame(fmt_, pkt_);
       if (read_ret < 0) {
-        if (loop_file_) {
-          av_seek_frame(fmt_, -1, 0, AVSEEK_FLAG_BACKWARD);
-          avcodec_flush_buffers(dec_);
-          if (aud_dec_) avcodec_flush_buffers(aud_dec_);
+        if (read_ret == AVERROR(EAGAIN)) {
+          std::this_thread::sleep_for(xb::Milliseconds(2).ToChronoMicros());
           continue;
+        }
+        if (read_ret == AVERROR_EOF) {
+          *out_eof = true;
+        } else {
+          *out_error = true;
         }
         return nullptr;
       }
@@ -290,9 +645,10 @@ class BaseVideoReader {
         if (++video_packets >= 256) {
           std::fprintf(stderr, "xmedia-composer: too many video packets without decoded frame\n");
           av_packet_unref(pkt_);
+          *out_error = true;
           return nullptr;
         }
-      } else if (has_audio() && pkt_->stream_index == audio_stream_) {
+      } else if (aud_dec_ && has_audio() && pkt_->stream_index == audio_stream_) {
         if (avcodec_send_packet(aud_dec_, pkt_) >= 0) {
           while (avcodec_receive_frame(aud_dec_, aud_raw_) == 0) {
             PushAudioFrame(*aud_raw_);
@@ -301,57 +657,11 @@ class BaseVideoReader {
       }
       av_packet_unref(pkt_);
     }
-    std::fprintf(stderr, "xmedia-composer: NextFrame exceeded max reads\n");
+    std::fprintf(stderr, "xmedia-composer: DecodeNextFrame exceeded max reads\n");
+    *out_error = true;
     return nullptr;
   }
 
-  std::vector<xmedia::base::scoped_refptr<AudioBuffer>> PopAudioBuffers(int frame_size,
-                                                                       bool flush_all) {
-    std::vector<xmedia::base::scoped_refptr<AudioBuffer>> out;
-    if (!has_audio() || frame_size <= 0) return out;
-    if (flush_all) {
-      avcodec_send_packet(aud_dec_, nullptr);
-      while (avcodec_receive_frame(aud_dec_, aud_raw_) == 0) {
-        PushAudioFrame(*aud_raw_);
-      }
-      if (aud_conv_.Configured()) {
-        for (auto& f : aud_conv_.Flush()) {
-          av_audio_fifo_write(aud_fifo_, reinterpret_cast<void**>(f->data), f->nb_samples);
-        }
-      }
-    }
-    while (av_audio_fifo_size(aud_fifo_) >= frame_size ||
-           (flush_all && av_audio_fifo_size(aud_fifo_) > 0)) {
-      const int n = std::min(frame_size, av_audio_fifo_size(aud_fifo_));
-      std::vector<uint8_t> data(static_cast<size_t>(n) * 2 * sizeof(float));
-      void* ptrs[2] = {data.data(), data.data() + static_cast<size_t>(n) * sizeof(float)};
-      if (av_audio_fifo_read(aud_fifo_, ptrs, n) < n) break;
-      const int64_t pts_us = audio_pts_samples_ * 1000000LL / 48000;
-      const int64_t dur_us = static_cast<int64_t>(n) * 1000000LL / 48000;
-      out.push_back(AudioBuffer::Create(
-          SampleFormat::kF32P, ChannelLayout::kStereo, 2, 48000, n,
-          xmedia::base::Microseconds(pts_us),
-          xmedia::base::Microseconds(dur_us), 0, std::move(data)));
-      audio_pts_samples_ += n;
-    }
-    return out;
-  }
-
-  void Close() {
-    converter_.Reset();
-    aud_conv_.Reset();
-    if (aud_fifo_) { av_audio_fifo_free(aud_fifo_); aud_fifo_ = nullptr; }
-    if (aud_raw_) av_frame_free(&aud_raw_);
-    if (aud_dec_) avcodec_free_context(&aud_dec_);
-    if (raw_) av_frame_free(&raw_);
-    if (pkt_) av_packet_free(&pkt_);
-    if (dec_) avcodec_free_context(&dec_);
-    if (fmt_) avformat_close_input(&fmt_);
-    video_stream_ = -1;
-    audio_stream_ = -1;
-  }
-
- private:
   void PushAudioFrame(const AVFrame& raw) {
     const int in_ch = raw.ch_layout.nb_channels > 0 ? raw.ch_layout.nb_channels : 2;
     if (raw.sample_rate <= 0 || raw.format < 0) return;
@@ -360,12 +670,15 @@ class BaseVideoReader {
                              48000, 2, AV_SAMPLE_FMT_FLTP)) {
       return;
     }
-    for (auto& f : aud_conv_.Push(raw)) {
+    auto converted = aud_conv_.Push(raw);
+    xb::AutoLock lk(aud_lock_);
+    if (!aud_fifo_) return;
+    for (auto& f : converted) {
       av_audio_fifo_write(aud_fifo_, reinterpret_cast<void**>(f->data), f->nb_samples);
     }
   }
 
-  xmedia::base::scoped_refptr<VideoFrame> ConvertToVideoFrame(int64_t pts_ms, int64_t dur_ms) {
+  xb::scoped_refptr<VideoFrame> ConvertToVideoFrame() {
     if (raw_->width <= 0 || raw_->height <= 0 || raw_->format < 0) return nullptr;
     if (!converter_.Configure(raw_->width, raw_->height,
                               static_cast<AVPixelFormat>(raw_->format),
@@ -377,8 +690,7 @@ class BaseVideoReader {
     auto out = VideoFrame::CreateBlackFrame(
         VideoFormat::kI420, Size{target_w_, target_h_},
         Size{target_w_, target_h_}, Rational{1, 1},
-        xmedia::base::Milliseconds(pts_ms),
-        xmedia::base::Milliseconds(dur_ms), 0);
+        xb::Microseconds(0), xb::Microseconds(0), 0);
     std::vector<uint8_t*> dst(4, nullptr);
     std::vector<int> dst_ls(4, 0);
     dst[0] = out->mutable_data(VideoFrame::kYPlane).data();
@@ -395,22 +707,42 @@ class BaseVideoReader {
     return out;
   }
 
+  static constexpr size_t kMaxVideoQueue = 4;
+
   std::string input_;
   int target_w_ = 0;
   int target_h_ = 0;
+  int target_fps_ = 30;
+  bool is_network_ = false;
   bool loop_file_ = false;
+  bool enable_audio_ = true;
+
   AVFormatContext* fmt_ = nullptr;
   AVCodecContext* dec_ = nullptr;
   AVCodecContext* aud_dec_ = nullptr;
   AVPacket* pkt_ = nullptr;
   AVFrame* raw_ = nullptr;
   AVFrame* aud_raw_ = nullptr;
-  AVAudioFifo* aud_fifo_ = nullptr;
   int video_stream_ = -1;
   int audio_stream_ = -1;
-  int64_t audio_pts_samples_ = 0;
+  double src_fps_ = 0.0;
   ff::VideoConverter converter_;
   ff::AudioConverter aud_conv_;
+
+  xb::AtomicFlag abort_io_;
+  xb::AtomicFlag reader_stop_;
+  std::atomic<bool> has_audio_{false};
+  std::atomic<uint64_t> dropped_frames_{0};
+  std::thread reader_thread_;
+
+  xb::Lock vid_lock_;
+  xb::ConditionVariable vid_cv_space_;
+  std::deque<xb::scoped_refptr<VideoFrame>> vid_queue_ GUARDED_BY(vid_lock_);
+  bool eof_ GUARDED_BY(vid_lock_) = false;
+
+  xb::Lock aud_lock_;
+  AVAudioFifo* aud_fifo_ GUARDED_BY(aud_lock_) = nullptr;
+  int64_t audio_pts_samples_ GUARDED_BY(aud_lock_) = 0;
 };
 
 }  // namespace
@@ -432,82 +764,78 @@ int main(int argc, char** argv) {
   std::signal(SIGTERM, OnSignal);
   std::signal(SIGINT, OnSignal);
   std::signal(SIGPIPE, SIG_IGN);
+  xb::platform_thread::SetName("xmedia-composer");
 
   const Args args = ParseArgs(argc, argv);
   if (args.input.empty() || args.out.empty()) {
     std::fprintf(stderr,
                  "usage: xmedia-composer --input <src> --out <rtmp://...|path> "
                  "[--overlay <http://...>] [--format flv] [--width 1280] "
-                 "[--height 720] [--fps 25] [--vcodec libx264] [--data json] "
+                 "[--height 720] [--fps 30] [--gop 60] [--vcodec libx264] "
+                 "[--preset veryfast] [--vbitrate 2500] [--data json] "
                  "[--visible 0|1]\n");
     return kExitUsage;
   }
 
   std::fprintf(stderr,
-               "[xmedia-composer] input=%s overlay=%s out=%s format=%s %dx%d@%dfps vcodec=%s\n",
+               "[xmedia-composer] input=%s overlay=%s out=%s format=%s %dx%d@%dfps "
+               "gop=%d vcodec=%s preset=%s vbitrate=%dk\n",
                args.input.c_str(), args.overlay_url.c_str(), args.out.c_str(),
                args.format.c_str(), args.width, args.height, args.fps,
-               args.vcodec.c_str());
+               args.gop, args.vcodec.c_str(), args.preset.c_str(), args.vbitrate_kbps);
   EmitStatus("init", 0);
 
-  // Offscreen GLFW + GlScene setup.
+  AsyncBaseReader base_reader;
+  if (!base_reader.Open(args.input, args.width, args.height, args.fps,
+                        args.loop_file, args.audio)) {
+    std::fprintf(stderr, "xmedia-composer: cannot open input %s\n", args.input.c_str());
+    return kExitFailure;
+  }
+
+  GlfwWindowGuard gl_guard;
 #if defined(__APPLE__) && defined(GLFW_COCOA_MENUBAR)
-  // Prevent GLFW from setting NSApplicationActivationPolicyRegular (Dock icon).
   glfwInitHint(GLFW_COCOA_MENUBAR, GLFW_FALSE);
 #endif
   if (glfwInit() != GLFW_TRUE) {
     std::fprintf(stderr, "xmedia-composer: glfwInit failed\n");
     return kExitFailure;
   }
+  gl_guard.glfw_inited = true;
   glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+#if defined(GLFW_COCOA_RETINA_FRAMEBUFFER)
+  glfwWindowHint(GLFW_COCOA_RETINA_FRAMEBUFFER, GLFW_FALSE);
+#endif
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
   glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-  GLFWwindow* window = glfwCreateWindow(args.width, args.height,
-                                        "xmedia-composer", nullptr, nullptr);
-  if (!window) {
+  gl_guard.window = glfwCreateWindow(args.width, args.height,
+                                     "xmedia-composer", nullptr, nullptr);
+  if (!gl_guard.window) {
     std::fprintf(stderr, "xmedia-composer: glfwCreateWindow failed\n");
-    glfwTerminate();
     return kExitFailure;
   }
-  auto ctx = std::make_unique<GlfwGLContext>(window);
+  auto ctx = std::make_unique<GlfwGLContext>(gl_guard.window);
   if (!ctx->MakeCurrent()) {
     std::fprintf(stderr, "xmedia-composer: MakeCurrent failed\n");
-    glfwDestroyWindow(window);
-    glfwTerminate();
     return kExitFailure;
   }
   GlPresenter presenter(std::move(ctx));
   if (!presenter.Init()) {
     std::fprintf(stderr, "xmedia-composer: presenter init failed\n");
-    glfwDestroyWindow(window);
-    glfwTerminate();
     return kExitFailure;
   }
   std::string gl_error;
   auto scene = GlScene::Create(*presenter.api(), &gl_error);
   if (!scene) {
     std::fprintf(stderr, "xmedia-composer: scene create failed: %s\n", gl_error.c_str());
-    glfwDestroyWindow(window);
-    glfwTerminate();
     return kExitFailure;
   }
   int drawable_w = args.width;
   int drawable_h = args.height;
-  glfwGetFramebufferSize(window, &drawable_w, &drawable_h);
+  glfwGetFramebufferSize(gl_guard.window, &drawable_w, &drawable_h);
   drawable_w = (drawable_w / 2) * 2;
   drawable_h = (drawable_h / 2) * 2;
 
-  // Open z=0 base video/audio reader.
-  BaseVideoReader base_reader;
-  if (!base_reader.Open(args.input, drawable_w, drawable_h, args.loop_file, args.audio)) {
-    std::fprintf(stderr, "xmedia-composer: cannot open input %s\n", args.input.c_str());
-    glfwDestroyWindow(window);
-    glfwTerminate();
-    return kExitFailure;
-  }
-
-  // z=0 base video layer, z=10 transparent CEF overlay layer.
   const GlScene::LayerId video_layer = scene->AddVideoLayer(0);
   scene->SetLayerRect(video_layer, 0.f, 0.f, 1.f, 1.f);
   scene->SetLayerVisible(video_layer, true);
@@ -517,7 +845,6 @@ int main(int argc, char** argv) {
   bool overlay_visible = args.visible && !args.overlay_url.empty();
   scene->SetLayerVisible(overlay_layer, overlay_visible);
 
-  // Start live transparent CEF OSR source (real-time clock, no VirtualTime).
   std::unique_ptr<CefLayerSource> cef_layer;
   auto start_cef = [&](const std::string& url) -> bool {
     if (cef_layer) {
@@ -543,15 +870,13 @@ int main(int argc, char** argv) {
     return true;
   };
   if (!args.overlay_url.empty() && !start_cef(args.overlay_url)) {
-    glfwDestroyWindow(window);
-    glfwTerminate();
+    base_reader.Close();
     return kExitFailure;
   }
   if (cef_layer && !args.data_json.empty()) {
     cef_layer->SetHtmlData(args.data_json);
   }
 
-  // Configure WHEP-compatible live encoder (libx264 baseline, bf=0, short GOP).
   FFmpegVideoEncoder::Params ep;
   ep.codec_name = args.vcodec;
   ep.width = drawable_w;
@@ -559,18 +884,35 @@ int main(int argc, char** argv) {
   ep.fps_num = args.fps;
   ep.fps_den = 1;
   ep.gop = args.gop;
-  ep.preset = args.preset;
-  if (IsNetworkUrl(args.out) && args.vcodec == "libx264") {
-    ep.options["profile"] = "baseline";
-    ep.options["bf"] = "0";
-    ep.options["tune"] = "zerolatency";
+  if (args.vcodec == "libx264") {
+    ep.preset = args.preset;
+  }
+  if (args.vbitrate_kbps > 0) {
+    const int max_kbps = std::max(args.vbitrate_kbps + 200, args.vbitrate_kbps * 12 / 10);
+    const int buf_kbps = args.vbitrate_kbps * 2;
+    ep.bit_rate = args.vbitrate_kbps * 1000;
+    ep.crf = -1;
+    ep.options["b"] = std::to_string(args.vbitrate_kbps) + "k";
+    ep.options["maxrate"] = std::to_string(max_kbps) + "k";
+    ep.options["bufsize"] = std::to_string(buf_kbps) + "k";
+  }
+  if (IsNetworkUrl(args.out)) {
+    if (args.vcodec == "libx264") {
+      ep.options["profile"] = "baseline";
+      ep.options["bf"] = "0";
+      ep.options["tune"] = "zerolatency";
+    } else if (args.vcodec == "h264_videotoolbox") {
+      ep.options["profile"] = "baseline";
+      ep.options["realtime"] = "1";
+      ep.options["allow_sw"] = "1";
+      ep.options["bf"] = "0";
+    }
   }
   FFmpegVideoEncoder encoder;
   if (!encoder.Initialize(ep)) {
     std::fprintf(stderr, "xmedia-composer: encoder %s init failed\n", args.vcodec.c_str());
     if (cef_layer) cef_layer->Stop();
-    glfwDestroyWindow(window);
-    glfwTerminate();
+    base_reader.Close();
     return kExitFailure;
   }
 
@@ -579,8 +921,7 @@ int main(int argc, char** argv) {
                               drawable_w, drawable_h, AV_PIX_FMT_YUV420P)) {
     std::fprintf(stderr, "xmedia-composer: BGRA->I420 setup failed\n");
     if (cef_layer) cef_layer->Stop();
-    glfwDestroyWindow(window);
-    glfwTerminate();
+    base_reader.Close();
     return kExitFailure;
   }
 
@@ -589,8 +930,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "xmedia-composer: cannot open output %s (format=%s)\n",
                  args.out.c_str(), args.format.c_str());
     if (cef_layer) cef_layer->Stop();
-    glfwDestroyWindow(window);
-    glfwTerminate();
+    base_reader.Close();
     return kExitFailure;
   }
   FFmpegEncodeMuxer::VideoStreamParams vsp;
@@ -609,8 +949,7 @@ int main(int argc, char** argv) {
   if (video_stream_idx < 0) {
     std::fprintf(stderr, "xmedia-composer: AddVideoStream failed\n");
     if (cef_layer) cef_layer->Stop();
-    glfwDestroyWindow(window);
-    glfwTerminate();
+    base_reader.Close();
     return kExitFailure;
   }
 
@@ -638,35 +977,149 @@ int main(int argc, char** argv) {
     }
   }
 
-  // Non-blocking stdin hot-control reader thread.
   ControlQueue control_queue;
-  std::thread stdin_thread([&control_queue]() {
-    std::string line;
-    while (std::getline(std::cin, line)) {
-      if (!line.empty() && line.back() == '\r') line.pop_back();
-      if (line.empty()) continue;
-      if (line == "STOP") {
-        g_stop.store(true);
-        break;
-      }
-      const size_t tab = line.find('\t');
-      if (tab == std::string::npos) continue;
-      control_queue.Push(line.substr(0, tab), line.substr(tab + 1));
-    }
-  });
-  stdin_thread.detach();
+  StdinControlReader stdin_reader;
+  stdin_reader.Start(&control_queue);
 
   EmitStatus("live", 0);
-  const auto frame_interval = std::chrono::microseconds(1000000 / std::max(1, args.fps));
-  auto next_tick = std::chrono::steady_clock::now();
+  const xb::TimeTicks stream_start = xb::TimeTicks::Now();
+  const xb::TimeDelta frame_interval = xb::Microseconds(1000000LL / std::max(1, args.fps));
   const size_t row_bytes = static_cast<size_t>(drawable_w) * 4;
-  std::vector<uint8_t> bgra(static_cast<size_t>(drawable_w) * drawable_h * 4);
-  std::vector<uint8_t> flip_row(row_bytes);
+  const size_t bgra_bytes = static_cast<size_t>(drawable_w) * drawable_h * 4;
+
+  struct EncodeJobItem {
+    std::vector<uint8_t> bgra;
+    int64_t pts_us = 0;
+    int64_t dur_us = 0;
+    std::vector<xb::scoped_refptr<AudioBuffer>> audio_bufs;
+  };
+
+  xb::Lock enc_lock;
+  xb::ConditionVariable enc_cv_data(&enc_lock);
+  xb::ConditionVariable enc_cv_space(&enc_lock);
+  std::deque<EncodeJobItem> enc_queue;
+  std::vector<std::vector<uint8_t>> free_bgra;
+  for (int i = 0; i < 3; ++i) {
+    free_bgra.emplace_back(bgra_bytes);
+  }
+  bool enc_eof = false;
+  std::atomic<bool> mux_ok{true};
+  std::atomic<int64_t> perf_enc_us{0};
+
+  std::thread encode_thread([&]() {
+    xb::platform_thread::SetName("xmedia-encode");
+    xb::platform_thread::SetCurrentThreadPriority(xb::ThreadPriority::kDisplayCritical);
+    std::vector<uint8_t> flip_row(row_bytes);
+    for (;;) {
+      EncodeJobItem item;
+      {
+        xb::AutoLock lk(enc_lock);
+        while (enc_queue.empty() && !enc_eof && mux_ok.load()) {
+          enc_cv_data.Wait();
+        }
+        if (enc_queue.empty() || !mux_ok.load()) break;
+        item = std::move(enc_queue.front());
+        enc_queue.pop_front();
+        enc_cv_space.Signal();
+      }
+
+      const xb::TimeTicks te0 = xb::TimeTicks::Now();
+      for (int top = 0, bottom = drawable_h - 1; top < bottom; ++top, --bottom) {
+        uint8_t* a = item.bgra.data() + static_cast<size_t>(top) * row_bytes;
+        uint8_t* b = item.bgra.data() + static_cast<size_t>(bottom) * row_bytes;
+        std::memcpy(flip_row.data(), a, row_bytes);
+        std::memcpy(a, b, row_bytes);
+        std::memcpy(b, flip_row.data(), row_bytes);
+      }
+
+      ff::FramePtr src = ff::MakeFrame();
+      src->width = drawable_w;
+      src->height = drawable_h;
+      src->format = AV_PIX_FMT_BGRA;
+      src->data[0] = item.bgra.data();
+      src->linesize[0] = drawable_w * 4;
+
+      auto out_frame = VideoFrame::CreateBlackFrame(
+          VideoFormat::kI420, Size{drawable_w, drawable_h},
+          Size{drawable_w, drawable_h}, Rational{1, 1},
+          xb::Microseconds(item.pts_us), xb::Microseconds(item.dur_us), 0);
+      std::vector<uint8_t*> dst(4, nullptr);
+      std::vector<int> dst_ls(4, 0);
+      dst[0] = out_frame->mutable_data(VideoFrame::kYPlane).data();
+      dst_ls[0] = out_frame->stride(VideoFrame::kYPlane);
+      dst[1] = out_frame->mutable_data(VideoFrame::kUPlane).data();
+      dst_ls[1] = out_frame->stride(VideoFrame::kUPlane);
+      dst[2] = out_frame->mutable_data(VideoFrame::kVPlane).data();
+      dst_ls[2] = out_frame->stride(VideoFrame::kVPlane);
+      if (!bgra_to_i420.Convert(*src, dst.data(), dst_ls.data())) {
+        std::fprintf(stderr, "xmedia-composer: BGRA->I420 failed\n");
+        mux_ok.store(false);
+        xb::AutoLock lk(enc_lock);
+        enc_cv_space.Broadcast();
+        break;
+      }
+
+      {
+        xb::AutoLock lk(enc_lock);
+        free_bgra.push_back(std::move(item.bgra));
+        enc_cv_space.Signal();
+      }
+
+      std::vector<EncodedPacket> packets;
+      if (!encoder.Encode(std::move(out_frame), &packets)) {
+        std::fprintf(stderr, "xmedia-composer: encode failed\n");
+        mux_ok.store(false);
+        xb::AutoLock lk(enc_lock);
+        enc_cv_space.Broadcast();
+        break;
+      }
+      for (const auto& pkt : packets) {
+        if (!muxer.WritePacket(video_stream_idx, pkt)) {
+          std::fprintf(stderr, "xmedia-composer: muxer WritePacket failed\n");
+          mux_ok.store(false);
+          xb::AutoLock lk(enc_lock);
+          enc_cv_space.Broadcast();
+          break;
+        }
+      }
+      if (mux_ok.load() && audio_stream_idx >= 0) {
+        for (auto& abuf : item.audio_bufs) {
+          std::vector<EncodedPacket> apkts;
+          if (!audio_encoder.Encode(std::move(abuf), &apkts)) {
+            std::fprintf(stderr, "xmedia-composer: audio encode failed\n");
+            mux_ok.store(false);
+            xb::AutoLock lk(enc_lock);
+            enc_cv_space.Broadcast();
+            break;
+          }
+          for (const auto& pkt : apkts) {
+            if (!muxer.WritePacket(audio_stream_idx, pkt)) {
+              std::fprintf(stderr, "xmedia-composer: muxer WritePacket(audio) failed\n");
+              mux_ok.store(false);
+              xb::AutoLock lk(enc_lock);
+              enc_cv_space.Broadcast();
+              break;
+            }
+          }
+          if (!mux_ok.load()) break;
+        }
+      }
+      perf_enc_us.fetch_add((xb::TimeTicks::Now() - te0).InMicroseconds());
+    }
+  });
 
   int64_t frame_index = 0;
-  bool mux_ok = true;
-  while (!g_stop.load() && mux_ok) {
-    // 1. Drain hot-control commands from bridge stdin.
+  int64_t encoded_frames = 0;
+  int64_t dropped_ticks = 0;
+  xb::scoped_refptr<VideoFrame> last_base_frame;
+  xb::scoped_refptr<VideoFrame> last_uploaded_ov;
+  xb::TimeTicks perf_window_start = xb::TimeTicks::Now();
+  int64_t perf_wait_us = 0;
+  int64_t perf_cef_us = 0;
+  int64_t perf_gl_us = 0;
+  int perf_frames = 0;
+
+  while (!g_stop.IsSet() && mux_ok.load()) {
     for (const auto& cmd : control_queue.Drain()) {
       if (cmd.kind == "OVERLAY_DATA" || cmd.kind == "OVERLAY_ACTION") {
         if (cef_layer) {
@@ -682,139 +1135,156 @@ int main(int argc, char** argv) {
           scene->SetLayerVisible(overlay_layer, false);
         } else if (cef_layer) {
           cef_layer->LoadUrl(cmd.payload);
+          last_uploaded_ov.reset();
           overlay_visible = true;
           scene->SetLayerVisible(overlay_layer, true);
         } else if (start_cef(cmd.payload)) {
+          last_uploaded_ov.reset();
           overlay_visible = true;
           scene->SetLayerVisible(overlay_layer, true);
         }
       }
     }
 
-    // 2. Decode base video frame (z=0).
-    const int64_t pts_ms = frame_index * 1000 / std::max(1, args.fps);
-    const int64_t dur_ms = 1000 / std::max(1, args.fps);
-    auto base_frame = base_reader.NextFrame(pts_ms, dur_ms);
-    if (!base_frame) {
-      if (IsNetworkUrl(args.input)) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        continue;
+    const int64_t pts_us = (frame_index * 1000000LL) / std::max(1, args.fps);
+    const int64_t next_pts_us = ((frame_index + 1) * 1000000LL) / std::max(1, args.fps);
+    const int64_t dur_us = std::max<int64_t>(1, next_pts_us - pts_us);
+
+    const xb::TimeTicks t0 = xb::TimeTicks::Now();
+    bool reader_eof = false;
+    size_t dec_q_depth = 0;
+    auto base_frame = base_reader.PopVideoFrame(&reader_eof, &dec_q_depth);
+    if (!base_frame && !last_base_frame && !reader_eof) {
+      for (int wait_i = 0; wait_i < 250 && !g_stop.IsSet(); ++wait_i) {
+        std::this_thread::sleep_for(xb::Milliseconds(10).ToChronoMicros());
+        base_frame = base_reader.PopVideoFrame(&reader_eof, &dec_q_depth);
+        if (base_frame || reader_eof) break;
       }
-      if (frame_index == 0) {
+    }
+    const xb::TimeTicks t1 = xb::TimeTicks::Now();
+    perf_wait_us += (t1 - t0).InMicroseconds();
+
+    if (base_frame) {
+      scene->Upload(video_layer, *base_frame);
+      last_base_frame = std::move(base_frame);
+    } else if (!last_base_frame) {
+      if (reader_eof) {
         std::fprintf(stderr, "xmedia-composer: failed to decode first video frame from %s\n",
                      args.input.c_str());
-        mux_ok = false;
+        mux_ok.store(false);
       }
-      break;  // finite non-looping file finished
+      break;
+    } else if (reader_eof) {
+      break;
     }
-    scene->Upload(video_layer, *base_frame);
 
-    // 3. Pump live CEF overlay frame (z=10) and upload when available.
+    const xb::TimeTicks t2 = xb::TimeTicks::Now();
     if (cef_layer) {
       cef_layer->Pump();
       const auto ov = cef_layer->last_frame();
-      if (ov && overlay_visible) {
+      if (ov && overlay_visible && ov.get() != last_uploaded_ov.get()) {
         scene->Upload(overlay_layer, *ov);
+        last_uploaded_ov = ov;
       }
     }
+    const xb::TimeTicks t3 = xb::TimeTicks::Now();
+    perf_cef_us += (t3 - t2).InMicroseconds();
 
-    // 4. GPU alpha composite + readback + top-down flip + I420 encode + mux.
     if (!presenter.ComposeScene(*scene)) {
       std::fprintf(stderr, "xmedia-composer: ComposeScene failed at frame %lld\n",
                    static_cast<long long>(frame_index));
-      mux_ok = false;
+      mux_ok.store(false);
       break;
+    }
+    std::vector<uint8_t> bgra;
+    size_t enc_q_depth = 0;
+    {
+      xb::AutoLock lk(enc_lock);
+      while ((free_bgra.empty() || enc_queue.size() >= 2) && !g_stop.IsSet() && mux_ok.load()) {
+        enc_cv_space.Wait();
+      }
+      if (g_stop.IsSet() || !mux_ok.load()) break;
+      bgra = std::move(free_bgra.back());
+      free_bgra.pop_back();
+      enc_q_depth = enc_queue.size();
     }
     presenter.api()->context().ReadPixels(0, 0, drawable_w, drawable_h,
                                           GL_BGRA, GL_UNSIGNED_BYTE, bgra.data());
-    for (int top = 0, bottom = drawable_h - 1; top < bottom; ++top, --bottom) {
-      uint8_t* a = bgra.data() + static_cast<size_t>(top) * row_bytes;
-      uint8_t* b = bgra.data() + static_cast<size_t>(bottom) * row_bytes;
-      std::memcpy(flip_row.data(), a, row_bytes);
-      std::memcpy(a, b, row_bytes);
-      std::memcpy(b, flip_row.data(), row_bytes);
-    }
+    const xb::TimeTicks t4 = xb::TimeTicks::Now();
+    perf_gl_us += (t4 - t3).InMicroseconds();
 
-    ff::FramePtr src = ff::MakeFrame();
-    src->width = drawable_w;
-    src->height = drawable_h;
-    src->format = AV_PIX_FMT_BGRA;
-    src->data[0] = bgra.data();
-    src->linesize[0] = drawable_w * 4;
-
-    auto out_frame = VideoFrame::CreateBlackFrame(
-        VideoFormat::kI420, Size{drawable_w, drawable_h},
-        Size{drawable_w, drawable_h}, Rational{1, 1},
-        xmedia::base::Milliseconds(pts_ms),
-        xmedia::base::Milliseconds(dur_ms), 0);
-    std::vector<uint8_t*> dst(4, nullptr);
-    std::vector<int> dst_ls(4, 0);
-    dst[0] = out_frame->mutable_data(VideoFrame::kYPlane).data();
-    dst_ls[0] = out_frame->stride(VideoFrame::kYPlane);
-    dst[1] = out_frame->mutable_data(VideoFrame::kUPlane).data();
-    dst_ls[1] = out_frame->stride(VideoFrame::kUPlane);
-    dst[2] = out_frame->mutable_data(VideoFrame::kVPlane).data();
-    dst_ls[2] = out_frame->stride(VideoFrame::kVPlane);
-    if (!bgra_to_i420.Convert(*src, dst.data(), dst_ls.data())) {
-      std::fprintf(stderr, "xmedia-composer: BGRA->I420 failed\n");
-      mux_ok = false;
-      break;
-    }
-
-    std::vector<EncodedPacket> packets;
-    if (!encoder.Encode(std::move(out_frame), &packets)) {
-      std::fprintf(stderr, "xmedia-composer: encode failed\n");
-      mux_ok = false;
-      break;
-    }
-    for (const auto& pkt : packets) {
-      if (!muxer.WritePacket(video_stream_idx, pkt)) {
-        std::fprintf(stderr, "xmedia-composer: muxer WritePacket failed\n");
-        mux_ok = false;
-        break;
-      }
-    }
-    if (mux_ok && audio_stream_idx >= 0) {
+    EncodeJobItem item;
+    item.bgra = std::move(bgra);
+    item.pts_us = pts_us;
+    item.dur_us = dur_us;
+    if (audio_stream_idx >= 0) {
       const int afs = audio_encoder.frame_size() > 0 ? audio_encoder.frame_size() : 1024;
-      for (auto& abuf : base_reader.PopAudioBuffers(afs, false)) {
-        std::vector<EncodedPacket> apkts;
-        if (!audio_encoder.Encode(std::move(abuf), &apkts)) {
-          std::fprintf(stderr, "xmedia-composer: audio encode failed\n");
-          mux_ok = false;
-          break;
-        }
-        for (const auto& pkt : apkts) {
-          if (!muxer.WritePacket(audio_stream_idx, pkt)) {
-            std::fprintf(stderr, "xmedia-composer: muxer WritePacket(audio) failed\n");
-            mux_ok = false;
-            break;
-          }
-        }
-        if (!mux_ok) break;
-      }
+      item.audio_bufs = base_reader.PopAudioBuffers(afs, pts_us, false);
+    }
+    {
+      xb::AutoLock lk(enc_lock);
+      enc_queue.push_back(std::move(item));
+      enc_cv_data.Signal();
     }
 
     ++frame_index;
-    if (frame_index % std::max(1, args.fps) == 0) {
-      EmitStatus("live", frame_index);
+    ++encoded_frames;
+    ++perf_frames;
+    if (encoded_frames % std::max(1, args.fps) == 0) {
+      EmitStatus("live", encoded_frames);
+    }
+    if (perf_frames >= std::max(30, args.fps * 4)) {
+      const xb::TimeTicks now_perf = xb::TimeTicks::Now();
+      const double sec = (now_perf - perf_window_start).InSecondsF();
+      const int64_t enc_us_snap = perf_enc_us.exchange(0);
+      std::fprintf(stderr,
+                   "[xmedia-composer] perf fps=%.1f avg_ms(wait=%.2f cef=%.2f gl_read=%.2f enc=%.2f) "
+                   "q(dec=%zu enc=%zu) drops(dec=%llu tick=%lld)\n",
+                   sec > 0.0 ? perf_frames / sec : 0.0,
+                   perf_wait_us / 1000.0 / perf_frames,
+                   perf_cef_us / 1000.0 / perf_frames,
+                   perf_gl_us / 1000.0 / perf_frames,
+                   enc_us_snap / 1000.0 / perf_frames,
+                   dec_q_depth, enc_q_depth,
+                   static_cast<unsigned long long>(base_reader.dropped_frames()),
+                   static_cast<long long>(dropped_ticks));
+      perf_window_start = now_perf;
+      perf_wait_us = 0;
+      perf_cef_us = 0;
+      perf_gl_us = 0;
+      perf_frames = 0;
     }
 
-    // Real-time pacing.
-    next_tick += frame_interval;
-    const auto now = std::chrono::steady_clock::now();
-    if (next_tick > now) {
-      std::this_thread::sleep_until(next_tick);
-    } else if (now - next_tick > std::chrono::milliseconds(500)) {
-      next_tick = now;
+    const xb::TimeTicks target_time = stream_start + xb::Microseconds(next_pts_us);
+    const xb::TimeTicks now = xb::TimeTicks::Now();
+    if (target_time > now) {
+      std::this_thread::sleep_for((target_time - now).ToChronoMicros());
+    } else if (now - target_time > frame_interval * 3) {
+      const int64_t elapsed_us = (now - stream_start).InMicroseconds();
+      const int64_t wall_frame = (elapsed_us * std::max(1, args.fps)) / 1000000LL;
+      if (wall_frame > frame_index) {
+        dropped_ticks += (wall_frame - frame_index);
+        frame_index = wall_frame;
+      }
     }
   }
+
+  stdin_reader.Stop();
+  {
+    xb::AutoLock lk(enc_lock);
+    enc_eof = true;
+    enc_cv_data.Broadcast();
+    enc_cv_space.Broadcast();
+  }
+  if (encode_thread.joinable()) encode_thread.join();
 
   std::vector<EncodedPacket> flushed;
   encoder.Flush(&flushed);
   for (const auto& pkt : flushed) muxer.WritePacket(video_stream_idx, pkt);
   if (audio_stream_idx >= 0) {
     const int afs = audio_encoder.frame_size() > 0 ? audio_encoder.frame_size() : 1024;
-    for (auto& abuf : base_reader.PopAudioBuffers(afs, true)) {
+    const int64_t final_pts_us = (frame_index * 1000000LL) / std::max(1, args.fps);
+    for (auto& abuf : base_reader.PopAudioBuffers(afs, final_pts_us, true)) {
       std::vector<EncodedPacket> apkts;
       if (audio_encoder.Encode(std::move(abuf), &apkts)) {
         for (const auto& pkt : apkts) muxer.WritePacket(audio_stream_idx, pkt);
@@ -827,11 +1297,9 @@ int main(int argc, char** argv) {
   muxer.Finish();
   if (cef_layer) cef_layer->Stop();
   base_reader.Close();
-  glfwDestroyWindow(window);
-  glfwTerminate();
 
-  EmitStatus(g_stop.load() ? "stopped" : (mux_ok ? "done" : "failed"), frame_index);
-  return g_stop.load() ? kExitCancelled : (mux_ok ? kExitOk : kExitFailure);
+  EmitStatus(g_stop.IsSet() ? "stopped" : (mux_ok ? "done" : "failed"), encoded_frames);
+  return g_stop.IsSet() ? kExitCancelled : (mux_ok ? kExitOk : kExitFailure);
 }
 
 #endif  // XMEDIA_HAS_CEF

@@ -1,6 +1,6 @@
 import { MsePlayer, isSafariWebKit } from "./lib/mse.js";
 import { chainOffsetMs, chainLocate, chainTotalMs } from "./lib/chain.js";
-import { b as fmtDur } from "../assets/_lib-uv4cCvQz.js";
+import { b as fmtDur } from "../assets/_lib-Bu1zt2Zh.js";
 import "../assets/mp4box-B8Dr3sm0.js";
 import "./lib/sync-math.js";
 const EMPTY_HINT = '<span style="color: var(--xm-faint)">从「推流状态」录制面板点「从此播放」放一条链上来</span>';

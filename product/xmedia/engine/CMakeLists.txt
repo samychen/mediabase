@@ -211,3 +211,9 @@ add_test(NAME xmedia-bridge.line-protocol
     COMMAND "${CMAKE_COMMAND}"
             "-DBRIDGE_BIN=$<TARGET_FILE:xmedia-bridge>"
             "-P" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/smoke.cmake")
+if(TARGET xmedia-composer)
+  add_test(NAME xmedia-composer.cli-contract
+      COMMAND "${CMAKE_COMMAND}"
+              "-DCOMPOSER_BIN=$<TARGET_FILE:xmedia-composer>"
+              "-P" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/composer-smoke.cmake")
+endif()

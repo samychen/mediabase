@@ -3,7 +3,7 @@ import { i as isHlsSupported, s as startHls } from "../assets/hls-CrnxfxQA.js";
 import { isSafariWebKit, MsePlayer } from "./lib/mse.js";
 import { chainOffsetMs } from "./lib/chain.js";
 import { SYNC_MAX_SLOTS, firstFreeSlot, parseSyncPayload, chainSeconds, syncRange, locateInSlot, locateInChain } from "./lib/sync-math.js";
-import { a as fmtClock, b as fmtDur } from "../assets/_lib-uv4cCvQz.js";
+import { a as fmtClock, b as fmtDur } from "../assets/_lib-Bu1zt2Zh.js";
 import "../assets/hls-DEoHuuT4.js";
 import "../assets/mp4box-B8Dr3sm0.js";
 const SYNC_DEADBAND_S = 0.08;

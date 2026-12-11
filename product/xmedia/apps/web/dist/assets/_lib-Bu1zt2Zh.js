@@ -12,7 +12,7 @@ function fmtBytes(n) {
 }
 function tracksSummary(tracks) {
   if (!Array.isArray(tracks) || tracks.length === 0) return "—";
-  return tracks.map((tr) => `${tr.type}:${tr.codec}`).join(" ");
+  return tracks.map((tr) => tr.type && tr.type !== "?" ? `${tr.type}:${tr.codec}` : tr.codec).join(" ");
 }
 const pad = (n) => String(n).padStart(2, "0");
 function fmtDay(iso) {

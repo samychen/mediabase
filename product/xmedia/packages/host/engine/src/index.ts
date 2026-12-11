@@ -129,6 +129,7 @@ export interface XmediaPublishOptions {
   format?: string | undefined
   videoCodec?: string | undefined
   audioCodec?: string | undefined
+  videoBitrate?: number | undefined
   realtime?: boolean | undefined
   // Cloud-vendor features (passed via optionsJson wire column)
   filterComplex?: string | undefined
@@ -289,6 +290,7 @@ export interface XmediaService {
   composeOverlay(command: XmediaComposeOverlayCommand, payload?: Record<string, unknown>, options?: { jobId?: string | undefined }): Promise<XmediaComposeResult>
   composeStatus(options?: { jobId?: string | undefined }): Promise<XmediaComposeResult>
   composeStop(options?: { jobId?: string | undefined }): Promise<XmediaComposeResult>
+  composeJobs(): Promise<XmediaComposeResult[]>
   viewers(path?: string): XmediaViewers
   engineState(): XmediaEngineState
   metrics(): MetricsSnapshot & { bake: MetricsSnapshot; compose: MetricsSnapshot }
@@ -396,6 +398,7 @@ export const API_NAMES = [
   'xmedia.compose.overlay',
   'xmedia.compose.status',
   'xmedia.compose.stop',
+  'xmedia.compose.jobs',
   'xmedia.metrics',
 ] as const
 
@@ -463,6 +466,7 @@ const PublishStartParamsS = z.object({
   format: z.string().description('容器格式;网络 URL 必填(rtmp 用 flv)'),
   videoCodec: z.string().description('视频编码器名;实时网络输出默认重编码(macOS h264_videotoolbox / 其他 libx264)以产生规律关键帧,离线文件默认 copy。显式传 copy 可关闭,但长 GOP 片源的 WHEP 会黑屏'),
   audioCodec: z.string().description('音频编码器名或 copy;实时网络输出默认丢弃(WHEP 不支持 AAC),离线文件默认 copy'),
+  videoBitrate: z.natural().max(50000).description('视频目标码率 (Kbps, 0=自动/不限)'),
   realtime: z.boolean().description('按媒体时戳实时配速;网络输出默认 true'),
   // Cloud-vendor features (passed via optionsJson wire column)
   filterComplex: z.string().description('FFmpeg filter_complex for watermark/logo overlay (image overlay or drawtext)'),
@@ -560,6 +564,7 @@ function jsonColumn(parts: string[], verb: string): unknown {
 /** Serialize publish start options to JSON for the optionsJson wire column. */
 function serializePublishOptions(options: XmediaPublishStartOptions): string {
   const obj: Record<string, unknown> = {}
+  if (options.videoBitrate !== undefined) obj.videoBitrate = options.videoBitrate
   if (options.filterComplex !== undefined) obj.filterComplex = options.filterComplex
   if (options.width !== undefined) obj.width = options.width
   if (options.height !== undefined) obj.height = options.height
@@ -1492,6 +1497,12 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   const composeStopFn = (options: { jobId?: string | undefined } = {}): Promise<XmediaComposeResult> =>
     composeControl(VERB.COMPOSE_STOP, options, 'stop')
 
+  const composeJobs = async (): Promise<XmediaComposeResult[]> => {
+    const ids = Array.from(composes.keys())
+    const list = await Promise.all(ids.map((jobId) => composeStatusFn({ jobId }).catch(() => null)))
+    return list.filter((item): item is XmediaComposeResult => item !== null)
+  }
+
   // 原生文件选择对话框：浏览器无法获取完整文件路径，由宿主进程代开系统对话框。
   async function pickFile(): Promise<string> {
     if (process.platform === 'darwin') {
@@ -1534,6 +1545,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     composeOverlay,
     composeStatus: composeStatusFn,
     composeStop: composeStopFn,
+    composeJobs,
     viewers: (path) => viewerUrls(path ?? config.publishPath),
     engineState: () => {
       let binaryMtimeMs: number | null = null
@@ -1610,12 +1622,12 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       if (!resp.ok) return { online: false, error: `MediaMTX API ${resp.status}` }
       const j = await resp.json() as Record<string, unknown>
       return {
-        online: j.online === true,
-        readerCount: Number(j.readerCount ?? 0),
+        online: j.online === true || j.ready === true,
+        readerCount: Array.isArray(j.readers) ? j.readers.length : Number(j.readerCount ?? 0),
         inboundBytes: Number(j.inboundBytes ?? 0),
         outboundBytes: Number(j.outboundBytes ?? 0),
         inboundFramesInError: Number(j.inboundFramesInError ?? 0),
-        tracks: Array.isArray(j.tracks2) ? j.tracks2 : [],
+        tracks: Array.isArray(j.tracks2) ? j.tracks2 : (Array.isArray(j.tracks) ? j.tracks : []),
       }
     },
   }))
@@ -1631,6 +1643,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       format: p.format,
       videoCodec: p.videoCodec,
       audioCodec: p.audioCodec,
+      videoBitrate: p.videoBitrate,
       realtime: p.realtime,
       // Cloud-vendor features
       filterComplex: p.filterComplex,
@@ -1995,6 +2008,11 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     params: JobIdParamsS,
     handler: (p) => composeStopFn({ jobId: p.jobId }),
   }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.compose.jobs',
+    description: '查询所有实时透明合成推流任务快照',
+    handler: () => composeJobs(),
+  }))
 
   // ---- agent / MCP tools -----------------------------------------------------
   const tool = (method: Parameters<typeof ctx.tools.register>[0]): void => {
@@ -2018,6 +2036,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       format: a.format === undefined ? undefined : String(a.format),
       videoCodec: a.videoCodec === undefined ? undefined : String(a.videoCodec),
       audioCodec: a.audioCodec === undefined ? undefined : String(a.audioCodec),
+      videoBitrate: a.videoBitrate === undefined ? undefined : Number(a.videoBitrate),
       realtime: a.realtime === undefined ? undefined : Boolean(a.realtime),
       // Cloud-vendor features
       filterComplex: a.filterComplex === undefined ? undefined : String(a.filterComplex),

@@ -24,7 +24,7 @@ export function shortId(id: string): string {
 
 export function tracksSummary(tracks: Array<{ type: string; codec: string }> | undefined | null): string {
   if (!Array.isArray(tracks) || tracks.length === 0) return '—'
-  return tracks.map((tr) => `${tr.type}:${tr.codec}`).join(' ')
+  return tracks.map((tr) => (tr.type && tr.type !== '?' ? `${tr.type}:${tr.codec}` : tr.codec)).join(' ')
 }
 
 const pad = (n: number): string => String(n).padStart(2, '0')

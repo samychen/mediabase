@@ -1,4 +1,4 @@
-import { e as entryDurationMs } from "../../assets/_lib-uv4cCvQz.js";
+import { e as entryDurationMs } from "../../assets/_lib-Bu1zt2Zh.js";
 import { locateInChain, chainSeconds } from "./sync-math.js";
 function chainTotalMs(entries) {
   return chainSeconds({ entries }) * 1e3;
