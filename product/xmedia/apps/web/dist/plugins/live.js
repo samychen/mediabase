@@ -2050,6 +2050,7 @@ const plugin = {
     const renderMtx = (s) => {
       const badge = $("mtx-badge");
       if (!s) {
+        lastMtxOnline = false;
         badge.className = "badge fail";
         badge.textContent = "流服务状态未知";
         $("mtx-start").style.display = "";
@@ -2911,7 +2912,7 @@ const plugin = {
           call("xmedia.publish.jobs"),
           call("xmedia.compose.jobs"),
           call("xmedia.events"),
-          call("mediamtx.paths.list")
+          lastMtxOnline === true ? call("mediamtx.paths.list") : Promise.resolve({ paths: [] })
         ]);
         if (evRes.status === "fulfilled" && Array.isArray(evRes.value)) {
           for (const ev of evRes.value) {

@@ -199,14 +199,17 @@ const plugin = {
       </details>
     `;
     el.innerHTML = renderHTML();
+    let mtxOnline = false;
     const renderMtx = (s) => {
       const badge = $id(el, "mtx-badge");
       if (!s) {
+        mtxOnline = false;
         badge.className = "badge fail";
         badge.textContent = "流服务状态未知";
         $id(el, "mtx-start").style.display = "";
         return;
       }
+      mtxOnline = s.online === true;
       badge.className = s.online ? "badge run" : "badge cancel";
       badge.textContent = s.online ? s.managed ? "流服务运行中" : "流服务运行中（外部）" : "流服务未运行";
       $id(el, "mtx-start").style.display = s.online ? "none" : "";
@@ -658,8 +661,12 @@ ${rows.join("\n")}` : "";
       }
     };
     const refreshAll = async () => {
+      await refreshMtx();
+      if (!mtxOnline) {
+        const results2 = await Promise.allSettled([refreshIngestGroups(), refreshDelays()]);
+        return { refreshed: true, failed: results2.filter((r) => r.status === "rejected").length };
+      }
       const results = await Promise.allSettled([
-        refreshMtx(),
         refreshInfo(),
         refreshEndpoints(),
         refreshPaths(),
@@ -1189,6 +1196,11 @@ ${rows.join("\n")}` : "";
       setInterval(async () => {
         if (!isStreamVisible()) return;
         pollTick += 1;
+        if (!mtxOnline) {
+          await refreshMtx();
+          if (mtxOnline) await refreshAll();
+          return;
+        }
         if (pollTick % 3 === 0) {
           await refreshAll();
         } else {

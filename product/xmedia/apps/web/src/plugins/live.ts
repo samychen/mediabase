@@ -1522,7 +1522,7 @@ const plugin: UiPanelDef = {
 
     const renderMtx = (s: MtxStatus | null): void => {
       const badge = $('mtx-badge')
-      if (!s) { badge.className = 'badge fail'; badge.textContent = '流服务状态未知'; $('mtx-start').style.display = ''; return }
+      if (!s) { lastMtxOnline = false; badge.className = 'badge fail'; badge.textContent = '流服务状态未知'; $('mtx-start').style.display = ''; return }
       const nextOnline = s.online === true
       if (lastMtxOnline !== null ? nextOnline !== lastMtxOnline : !nextOnline) {
         pushSystemEvent(nextOnline ? 'live' : 'error', 'MTX', nextOnline ? 'MediaMTX 流服务已就绪' : 'MediaMTX 流服务未运行', s.api ?? '')
@@ -2313,7 +2313,9 @@ const plugin: UiPanelDef = {
           call<PublishStatus[]>('xmedia.publish.jobs'),
           call<PublishStatus[]>('xmedia.compose.jobs'),
           call<Array<{ type?: string; jobId?: string; ok?: boolean; error?: string }>>('xmedia.events'),
-          call<{ paths?: Array<{ name: string; ready?: boolean; source?: string | null; readers?: number; record?: boolean }> }>('mediamtx.paths.list'),
+          lastMtxOnline === true
+            ? call<{ paths?: Array<{ name: string; ready?: boolean; source?: string | null; readers?: number; record?: boolean }> }>('mediamtx.paths.list')
+            : Promise.resolve({ paths: [] }),
         ])
         if (evRes.status === 'fulfilled' && Array.isArray(evRes.value)) {
           for (const ev of evRes.value) {
