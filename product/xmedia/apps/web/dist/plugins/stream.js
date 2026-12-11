@@ -211,9 +211,11 @@ ${rows.join("\n")}` : "";
     let pathSearch = "";
     let pathFilter = "";
     let lastApiRttMs = void 0;
+    const selectedPaths = /* @__PURE__ */ new Set();
     const prevPathSample = /* @__PURE__ */ new Map();
     const prevSessSample = /* @__PURE__ */ new Map();
     const updateBatchButtons = () => {
+      const allBoxes = $id(el, "stream-body").querySelectorAll(".path-check");
       const checked = $id(el, "stream-body").querySelectorAll(".path-check:checked");
       const bar = $id(el, "batch-bar");
       const count = $id(el, "batch-count");
@@ -223,7 +225,7 @@ ${rows.join("\n")}` : "";
       } else {
         bar.style.display = "none";
       }
-      $id(el, "select-all-paths").checked = checked.length > 0 && checked.length === allPaths.length;
+      $id(el, "select-all-paths").checked = allBoxes.length > 0 && checked.length === allBoxes.length;
     };
     const applyPathFilters = () => {
       let filtered = allPaths;
@@ -238,11 +240,12 @@ ${rows.join("\n")}` : "";
       const body = $id(el, "stream-body");
       if (filtered.length === 0) {
         body.innerHTML = '<tr><td colspan="10">无匹配路径</td></tr>';
+        updateBatchButtons();
         return;
       }
       body.innerHTML = filtered.map((p) => `
         <tr data-path="${p.name}">
-          <td><input type="checkbox" class="path-check" data-path="${p.name}"></td>
+          <td><input type="checkbox" class="path-check" data-path="${p.name}" ${selectedPaths.has(p.name) ? "checked" : ""}></td>
           <td class="path">${p.name}</td>
           <td><span class="badge ${p.ready ? "done" : "pause"}">${p.ready ? "就绪" : "未就绪"}</span></td>
           <td>${p.sourceType ?? "—"}</td>
@@ -277,6 +280,10 @@ ${rows.join("\n")}` : "";
         prevPathSample.set(p.name, { inBytes: inB, outBytes: outB, ts: now });
         return { ...p, inboundBps: inBps, outboundBps: outBps };
       });
+      const liveNames = new Set(allPaths.map((p) => p.name));
+      for (const name of Array.from(selectedPaths)) {
+        if (!liveNames.has(name)) selectedPaths.delete(name);
+      }
       applyPathFilters();
     };
     const refreshPaths = async () => {
@@ -518,27 +525,31 @@ ${rows.join("\n")}` : "";
     };
     const batchPatchPaths = async (patch) => {
       const checked = $id(el, "stream-body").querySelectorAll(".path-check:checked");
-      for (const cb of checked) {
+      const names = Array.from(checked).map((cb) => cb.dataset.path).filter((n) => !!n);
+      for (const name of names) {
         try {
-          await call("mediamtx.config.paths.patch", { name: cb.dataset.path, ...patch });
+          await call("mediamtx.config.paths.patch", { name, ...patch });
         } catch (e) {
-          show({ error: `批量修改 ${cb.dataset.path ?? ""} 失败: ${String(e)}` });
+          show({ error: `批量修改 ${name} 失败: ${String(e)}` });
         }
       }
-      show({ ok: true, message: `已对 ${checked.length} 条路径应用 ${patch.record ? "开启" : "关闭"}录制` });
+      show({ ok: true, message: `已对 ${names.length} 条路径应用 ${patch.record ? "开启" : "关闭"}录制` });
+      selectedPaths.clear();
       await refreshPaths();
     };
     const batchDeletePaths = async () => {
       const checked = $id(el, "stream-body").querySelectorAll(".path-check:checked");
-      if (!confirm(`确定删除 ${checked.length} 条路径？此操作不可恢复。`)) return;
-      for (const cb of checked) {
+      const names = Array.from(checked).map((cb) => cb.dataset.path).filter((n) => !!n);
+      if (!confirm(`确定删除 ${names.length} 条路径？此操作不可恢复。`)) return;
+      for (const name of names) {
         try {
-          await call("mediamtx.config.paths.delete", { name: cb.dataset.path });
+          await call("mediamtx.config.paths.delete", { name });
         } catch (e) {
-          show({ error: `删除 ${cb.dataset.path ?? ""} 失败: ${String(e)}` });
+          show({ error: `删除 ${name} 失败: ${String(e)}` });
         }
+        selectedPaths.delete(name);
       }
-      show({ ok: true, message: `已删除 ${checked.length} 条路径` });
+      show({ ok: true, message: `已删除 ${names.length} 条路径` });
       await refreshPaths();
     };
     const backToSessionList = () => {
@@ -744,7 +755,9 @@ ${rows.join("\n")}` : "";
       }
       const delBtn = target == null ? void 0 : target.closest("button[data-del]");
       if (delBtn) {
-        show(await call("mediamtx.config.paths.delete", { name: delBtn.dataset.del }));
+        const delName = delBtn.dataset.del ?? "";
+        show(await call("mediamtx.config.paths.delete", { name: delName }));
+        if (delName) selectedPaths.delete(delName);
         await refreshPaths();
         return;
       }
@@ -771,6 +784,11 @@ ${rows.join("\n")}` : "";
       const checked = e.target.checked;
       el.querySelectorAll(".path-check").forEach((cb) => {
         cb.checked = checked;
+        const p = cb.dataset.path;
+        if (p) {
+          if (checked) selectedPaths.add(p);
+          else selectedPaths.delete(p);
+        }
       });
       updateBatchButtons();
     });
@@ -899,8 +917,15 @@ ${rows.join("\n")}` : "";
       void exportJSON();
     });
     el.addEventListener("change", (e) => {
-      var _a;
-      if ((_a = e.target) == null ? void 0 : _a.matches(".path-check")) updateBatchButtons();
+      const target = e.target;
+      if (target == null ? void 0 : target.matches(".path-check")) {
+        const p = target.dataset.path;
+        if (p) {
+          if (target.checked) selectedPaths.add(p);
+          else selectedPaths.delete(p);
+        }
+        updateBatchButtons();
+      }
     });
     const resizeAllCharts = () => {
       for (const ch of Object.values(charts)) ch.resize();

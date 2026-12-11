@@ -99,6 +99,30 @@ describe('toSessionRow', () => {
     expect(row).toMatchObject({ kind: 'webrtc', path: 'cam1', bytes: 42, kickable: true })
   })
 
+  it('prefers bytesSent for read sessions and bytesReceived for publish sessions', () => {
+    const reader = toSessionRow('webrtc', {
+      id: 'w-read',
+      created: '2026-12-11T21:54:10Z',
+      remoteAddr: '127.0.0.1:57883',
+      path: 'live-1',
+      state: 'read',
+      bytesReceived: 3400,
+      bytesSent: 54000000,
+    })
+    expect(reader?.bytes).toBe(54000000)
+
+    const publisher = toSessionRow('rtmp', {
+      id: 'r-pub',
+      created: '2026-12-11T21:52:12Z',
+      remoteAddr: '127.0.0.1:57590',
+      path: 'live-1',
+      state: 'publish',
+      bytesReceived: 81200000,
+      bytesSent: 1200,
+    })
+    expect(publisher?.bytes).toBe(81200000)
+  })
+
   it('marks rtmp kickable and refuses id-less rows', () => {
     expect(toSessionRow('rtmp', { id: 'x', created: '', remoteAddr: '' })?.kickable).toBe(true)
     expect(toSessionRow('rtmp', { created: '' })).toBeNull()

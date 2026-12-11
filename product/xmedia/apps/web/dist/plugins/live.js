@@ -267,7 +267,7 @@ function ensureLiveStudioStyles() {
     /* Bottom stream source bar */
     .xm-st-sources {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       gap: 8px;
       padding: 8px 12px;
       background: var(--st-glass);
@@ -277,11 +277,11 @@ function ensureLiveStudioStyles() {
     }
     .xm-st-source-list {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 6px;
       flex: 1;
-      overflow-x: auto;
-      padding-bottom: 2px;
+      min-width: 0;
     }
     .xm-st-src-pill {
       display: inline-flex;
@@ -916,7 +916,11 @@ const plugin = {
     let charts = {};
     let monLast = null;
     let monTs = 0;
+    let monPath = "";
+    let monBusy = false;
     let fpsFrames = 0;
+    let lastDropFrames = null;
+    let visibleDroppedFrames = 0;
     let lastJbDelay = 0;
     let lastJbCount = 0;
     let studioEvents = [];
@@ -925,6 +929,7 @@ const plugin = {
     let rightTab = "overlay";
     let tlWindowMin = 10;
     let lastPoolRows = [];
+    let lastMtxPaths = /* @__PURE__ */ new Set();
     let restreamChannels = loadRestreamChannels();
     const restreamJobs = /* @__PURE__ */ new Map();
     const restreamErrors = /* @__PURE__ */ new Map();
@@ -1005,23 +1010,36 @@ const plugin = {
       updateRightCount();
     };
     const renderStreamPills = () => {
+      var _a2;
       const host = el.querySelector("#studio-stream-pills");
       if (!host) return;
-      if (lastPoolRows.length === 0) {
-        host.innerHTML = '<span class="xm-st-src-pill active"><span class="xm-st-dot"></span>主画面（未开播）</span>';
-        return;
-      }
-      host.innerHTML = lastPoolRows.map((r) => {
+      const byPath = /* @__PURE__ */ new Map();
+      for (const r of lastPoolRows) {
         let p = "—";
         try {
           p = new URL(r.output ?? "").pathname.replace(/^\//, "") || "—";
         } catch {
         }
+        if (p === "—" && ((_a2 = r.viewers) == null ? void 0 : _a2.path)) p = r.viewers.path;
+        if (p === "—") continue;
+        if (!r.running && !lastMtxPaths.has(p)) continue;
+        const existing = byPath.get(p);
+        if (!existing || r.running && !existing.r.running) {
+          byPath.set(p, { r, p });
+        }
+      }
+      const pillRows = Array.from(byPath.values()).sort((a, b) => Number(b.r.running === true) - Number(a.r.running === true));
+      if (pillRows.length === 0) {
+        host.innerHTML = '<span class="xm-st-src-pill active"><span class="xm-st-dot"></span>主画面（未开播）</span>';
+        return;
+      }
+      host.innerHTML = pillRows.map(({ r, p }) => {
         const jid = String(r.jobId ?? "");
-        const jobKind = r.kind === "compose" ? "compose" : "publish";
-        const active = currentJobId ? jid === currentJobId : false;
-        const dotCls = r.running ? "live" : r.done && !r.ok ? "fail" : "";
-        return `<button type="button" class="xm-st-src-pill ${active ? "active" : ""}" data-stream-path="${escHtml(p)}" data-stream-job="${escHtml(jid)}" data-stream-kind="${jobKind}"><span class="xm-st-dot ${dotCls}"></span>${escHtml(p)}</button>`;
+        const jobKind = r.kind === "compose" ? "compose" : r.kind === "external" ? "external" : "publish";
+        const active = (currentJobId ? jid === currentJobId : false) || (viewers == null ? void 0 : viewers.path) === p;
+        const dotCls = r.running ? "live" : "";
+        const title = r.running ? "直播中" : r.done && !r.ok ? "已失败" : "未就绪";
+        return `<button type="button" class="xm-st-src-pill ${active ? "active" : ""}" data-stream-path="${escHtml(p)}" data-stream-job="${escHtml(jid)}" data-stream-kind="${jobKind}" data-stream-running="${r.running ? "1" : "0"}" title="${title}"><span class="xm-st-dot ${dotCls}"></span>${escHtml(p)}</button>`;
       }).join("");
     };
     const renderPresetDetail = (c) => {
@@ -1967,6 +1985,10 @@ const plugin = {
       }
       lastJbDelay = 0;
       lastJbCount = 0;
+      lastDropFrames = null;
+      visibleDroppedFrames = 0;
+      monLast = null;
+      monTs = 0;
       const v = el.querySelector("#video");
       if (v) {
         v.srcObject = null;
@@ -2076,11 +2098,27 @@ HLS   ${viewers.hls ?? ""}`;
       };
       video.requestVideoFrameCallback(tick);
     };
+    const isVideoInViewport = (video) => {
+      if (document.visibilityState !== "visible") return false;
+      if (ctx.activeView && ctx.activeView() !== "live") return false;
+      const rect = video.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      return rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth;
+    };
     const updateCharts = (status) => {
       var _a2;
-      if (!cfg.monitor.enabled || !status) return;
+      if (!cfg.monitor.enabled || !status || monBusy) return;
       const path = (_a2 = status.viewers) == null ? void 0 : _a2.path;
       if (!path) return;
+      if (monPath !== path) {
+        monPath = path;
+        monLast = null;
+        monTs = 0;
+        lastDropFrames = null;
+        visibleDroppedFrames = 0;
+        fpsFrames = 0;
+      }
+      monBusy = true;
       void (async () => {
         var _a3, _b2, _c2, _d, _e, _f, _g;
         try {
@@ -2100,7 +2138,8 @@ HLS   ${viewers.hls ?? ""}`;
           }
           const inBytes = stats.inboundBytes ?? 0;
           const outBytes = stats.outboundBytes ?? 0;
-          if (monLast && dt > 0.2) {
+          const inboundErr = stats.inboundFramesInError ?? 0;
+          if (monLast && dt >= 0.5 && inBytes >= monLast.in && outBytes >= monLast.out) {
             const kbpsIn = Math.max(0, Math.round((inBytes - monLast.in) * 8 / dt / 1e3));
             const kbpsOut = Math.max(0, Math.round((outBytes - monLast.out) * 8 / dt / 1e3));
             (_a3 = charts.vbitrate) == null ? void 0 : _a3.push(kbpsIn);
@@ -2114,7 +2153,8 @@ HLS   ${viewers.hls ?? ""}`;
           const video = el.querySelector("#video");
           if (video) {
             ensureFpsMeter(video);
-            if (dt > 0.2 && !video.paused && !video.ended && video.readyState >= 2) {
+            const videoVisible = isVideoInViewport(video);
+            if (dt >= 0.5 && videoVisible && !video.paused && !video.ended && video.readyState >= 2) {
               const fps = fpsFrames / dt;
               fpsFrames = 0;
               (_d = charts.fps) == null ? void 0 : _d.push(fps);
@@ -2124,11 +2164,20 @@ HLS   ${viewers.hls ?? ""}`;
             }
             if (typeof video.getVideoPlaybackQuality === "function") {
               const q = video.getVideoPlaybackQuality();
-              (_e = charts.drop) == null ? void 0 : _e.push(q.droppedVideoFrames);
-              val("chart-drop-val", `累计 ${q.droppedVideoFrames} / 总帧 ${q.totalVideoFrames}`);
+              const rawDropped = q.droppedVideoFrames;
+              const rawDelta = lastDropFrames !== null && rawDropped >= lastDropFrames ? rawDropped - lastDropFrames : 0;
+              lastDropFrames = rawDropped;
+              const visibleDelta = videoVisible ? rawDelta : 0;
+              visibleDroppedFrames += visibleDelta;
+              (_e = charts.drop) == null ? void 0 : _e.push(visibleDelta);
+              val(
+                "chart-drop-val",
+                videoVisible ? `本周期 ${visibleDelta} 帧 · 可见累计 ${visibleDroppedFrames} · 入流错帧 ${inboundErr}` : `画面隐藏中（暂停计丢帧）· 入流错帧 ${inboundErr}`
+              );
             }
           } else {
             val("chart-fps-val", "未观看");
+            val("chart-drop-val", `未观看 · 入流错帧 ${inboundErr}`);
           }
           if ((whep == null ? void 0 : whep.pc) && typeof whep.pc.getStats === "function") {
             try {
@@ -2184,6 +2233,8 @@ HLS   ${viewers.hls ?? ""}`;
             val("chart-latency-val", "未观看");
           }
         } catch {
+        } finally {
+          monBusy = false;
         }
       })();
     };
@@ -2318,7 +2369,13 @@ HLS   ${viewers.hls ?? ""}`;
           bitrateKbps: Number(params.videoBitrate) || 2500,
           videoCodec: typeof params.videoCodec === "string" ? params.videoCodec : void 0,
           overlayVisible: cfg.overlay.visible,
-          data: buildOverlayDataPayload(cfg.overlay)
+          data: buildOverlayDataPayload(cfg.overlay),
+          ...cfg.record.enabled ? {
+            record: true,
+            recordFormat: cfg.record.format,
+            recordSegmentDuration: cfg.record.segmentDuration,
+            recordMaxDuration: cfg.record.maxDuration || void 0
+          } : {}
         });
       } else {
         if (!isAbrChild) currentJobKind = "publish";
@@ -2372,6 +2429,7 @@ HLS   ${viewers.hls ?? ""}`;
       playHls(`HLS 播放（hls.js / 原生，延迟高于 WHEP）· ${viewers.hls ?? ""} · 若提示无流，请先重新「开播」`, false);
     }
     async function ensurePublishing() {
+      var _a2;
       const statusVerb = currentJobKind === "compose" ? "xmedia.compose.status" : "xmedia.publish.status";
       const status = await call(statusVerb, jobParam());
       if (status && !status.error && status.running) return { running: true };
@@ -2383,6 +2441,7 @@ HLS   ${viewers.hls ?? ""}`;
       if (!result || result.error) {
         return { running: false, reason: `自动发布失败: ${JSON.stringify((result == null ? void 0 : result.error) ?? result)}` };
       }
+      pushStudioEvent("live", "LIVE", "自动重推已启动", ((_a2 = result.viewers) == null ? void 0 : _a2.path) || "");
       return { running: true, auto: true };
     }
     async function watch(path, isAutoRepublish = false) {
@@ -2515,6 +2574,45 @@ HLS   ${viewers.hls ?? ""}`;
       updateCharts(value);
     };
     const refreshPublish = async () => {
+      if (currentJobKind === "external") {
+        const activePath = (viewers == null ? void 0 : viewers.path) || "";
+        if (!activePath) {
+          renderPublishState({ running: false, done: false });
+          if (statusTimer !== null) {
+            clearInterval(statusTimer);
+            statusTimer = null;
+          }
+          return null;
+        }
+        const stats = await call("xmedia.media.stats", { path: activePath });
+        if (stats == null ? void 0 : stats.online) {
+          setBadge(playbackError ? "画面未接通" : "直播中（在线接管）", playbackError ? "fail" : "done");
+          $("live-progress").style.width = "100%";
+          $("live-metric").textContent = `在线接管 · ${activePath} · 观看 ${stats.readerCount ?? 0}`;
+          $("stop").style.display = "";
+          $("live-codec").style.display = "none";
+          const synthetic = {
+            kind: "external",
+            jobId: currentJobId ?? `mtx:${activePath}`,
+            running: true,
+            done: false,
+            ok: true,
+            viewers: viewers ?? { path: activePath }
+          };
+          updateCharts(synthetic);
+          return synthetic;
+        }
+        setBadge("已下线", "cancel");
+        $("live-progress").style.width = "0%";
+        $("live-metric").textContent = `${activePath} · 已下线`;
+        $("stop").style.display = "none";
+        if (statusTimer !== null) {
+          clearInterval(statusTimer);
+          statusTimer = null;
+        }
+        updateCharts(null);
+        return { kind: "external", running: false, done: true, ok: true };
+      }
       const statusVerb = currentJobKind === "compose" ? "xmedia.compose.status" : "xmedia.publish.status";
       const value = await call(statusVerb, jobParam());
       if (value && !value.error && value.jobId) currentJobId = value.jobId;
@@ -2532,13 +2630,13 @@ HLS   ${viewers.hls ?? ""}`;
         viewers = value.viewers ?? viewers;
         renderUrls();
         if (!value.running && value.done && value.ok) {
-          if (!loopIntent) {
+          if (!loopIntent || currentJobKind !== "publish") {
             if (statusTimer !== null) {
               clearInterval(statusTimer);
               statusTimer = null;
             }
             stopViewer();
-            note("片源已播完（未开启循环推流）。如需反复播放，请勾选「循环推流」后重新开播。", false);
+            note(currentJobKind === "compose" ? "包装合成推流已结束。" : "片源已播完（未开启循环推流）。如需反复播放，请勾选「循环推流」后重新开播。", false);
             return value;
           }
           if (watchingBusy || autoRepublishBusy) return value;
@@ -2645,6 +2743,22 @@ HLS   ${viewers.hls ?? ""}`;
         }
       }
     };
+    const kickMtxPublisher = async (path) => {
+      if (!path || path === "—") return;
+      try {
+        const res = await call("mediamtx.sessions.list");
+        const pubs = ((res == null ? void 0 : res.sessions) ?? []).filter((s) => s.path === path && /\bpublish\b/i.test(String(s.detail ?? "")));
+        for (const s of pubs) {
+          if (s.kind && s.id) {
+            try {
+              await call("mediamtx.sessions.kick", { kind: s.kind, id: s.id });
+            } catch {
+            }
+          }
+        }
+      } catch {
+      }
+    };
     const stopAll = async () => {
       watchSeq += 1;
       consecutiveAutoRepublishFailures = 0;
@@ -2652,12 +2766,16 @@ HLS   ${viewers.hls ?? ""}`;
       syncLoopIntent();
       stopViewer();
       await stopAllRestreams();
-      const jobsToStop = [currentJobId, ...currentMultiJobIds].filter((j) => typeof j === "string" && j !== "");
-      for (const jid of jobsToStop) {
-        const stopVerb = jid === currentJobId && currentJobKind === "compose" ? "xmedia.compose.stop" : "xmedia.publish.stop";
-        try {
-          await call(stopVerb, { jobId: jid });
-        } catch {
+      if (currentJobKind === "external") {
+        if (viewers == null ? void 0 : viewers.path) await kickMtxPublisher(viewers.path);
+      } else {
+        const jobsToStop = [currentJobId, ...currentMultiJobIds].filter((j) => typeof j === "string" && j !== "");
+        for (const jid of jobsToStop) {
+          const stopVerb = jid === currentJobId && currentJobKind === "compose" ? "xmedia.compose.stop" : "xmedia.publish.stop";
+          try {
+            await call(stopVerb, { jobId: jid });
+          } catch {
+          }
         }
       }
       currentJobId = null;
@@ -2719,23 +2837,23 @@ HLS   ${viewers.hls ?? ""}`;
       }
       body.innerHTML = rows.map((r) => {
         const path = poolPathOf(r);
-        const state = r.running ? r.paused ? "已暂停" : "直播中" : r.done ? r.ok ? "已完成" : "失败" : "空闲";
+        const jobKind = r.kind === "compose" ? "compose" : r.kind === "external" ? "external" : "publish";
+        const state = r.running ? r.paused ? "已暂停" : "直播中" : jobKind === "external" ? "未就绪" : r.done ? r.ok ? "已完成" : "失败" : "空闲";
         const kind = r.running ? r.paused ? "pause" : "done" : r.done ? r.ok ? "done" : "fail" : "cancel";
         const job = String(r.jobId ?? "");
-        const jobKind = r.kind === "compose" ? "compose" : "publish";
         const short = job.length > 12 ? job.slice(0, 12) + "…" : job;
         const inputName = (r.input ?? "").split("/").pop() ?? "";
-        let modeLabel = jobKind === "compose" ? "包装合成" : "单路";
+        let modeLabel = jobKind === "compose" ? "包装合成" : jobKind === "external" ? r.running ? "在线接管" : "流配置" : "单路";
         if (r._abrIndex !== void 0) modeLabel = `ABR-${r._abrIndex + 1}`;
         else if (r._isAbrChild) modeLabel = "ABR子任务";
-        const progressText = r.running ? jobKind === "compose" && typeof r.framesEncoded === "number" ? `${r.framesEncoded} 帧` : `${r.progress ?? 0}%` : r.done ? r.ok ? "已完成" : "失败" : "";
+        const progressText = r.running ? jobKind === "compose" && typeof r.framesEncoded === "number" ? `${r.framesEncoded} 帧` : jobKind === "external" ? `观看 ${r._mtxReaders ?? 0}` : `${r.progress ?? 0}%` : r.done ? r.ok ? "已完成" : "失败" : "";
         const specParts = [
           r.videoBitrate ? fmtBitrate(r.videoBitrate) : "",
           r.width && r.height ? `${r.width}×${r.height}` : "",
           r.fps ? `${r.fps}fps` : ""
         ].filter(Boolean);
-        const specText = specParts.length ? specParts.join(" · ") : "默认参数";
-        const isCurrent = currentJobId === job;
+        const specText = specParts.length ? specParts.join(" · ") : jobKind === "external" ? "MediaMTX 在线流" : "默认参数";
+        const isCurrent = currentJobId === job || jobKind === "external" && (viewers == null ? void 0 : viewers.path) === path;
         return `
           <div class="xm-clip-card" style="flex-direction:column;align-items:stretch;gap:6px">
             <div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:nowrap">
@@ -2751,7 +2869,7 @@ HLS   ${viewers.hls ?? ""}`;
             ${r.error ? `<div style="font-size:11px;color:var(--st-red);word-break:break-word">⚠ ${escHtml(String(r.error))}</div>` : ""}
             <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
               <button type="button" class="btn ${isCurrent ? "primary" : ""}" style="white-space:nowrap" data-pool-watch="${escHtml(path)}" data-pool-job="${escHtml(job)}" data-pool-kind="${jobKind}" title="把这一路接到上方画面">▶ 观看</button>
-              ${r.running ? `<button type="button" class="btn danger" style="white-space:nowrap" data-pool-stop="${escHtml(job)}" data-pool-kind="${jobKind}">■ 停播</button>` : ""}
+              ${r.running ? `<button type="button" class="btn danger" style="white-space:nowrap" data-pool-stop="${escHtml(job)}" data-pool-kind="${jobKind}" data-pool-path="${escHtml(path)}">■ 停播</button>` : ""}
               ${!r.running && (r.done && !r.ok || r.error) ? `<button type="button" class="btn cp-diag-btn" style="white-space:nowrap" data-pool-diag="${escHtml(job)}" data-pool-path="${escHtml(path)}" data-pool-err="${escHtml(String(r.error ?? "任务失败"))}">✨ 诊断</button>` : ""}
               <span class="xm-clip-meta" style="margin:0 0 0 auto;font-size:10.5px;white-space:nowrap" title="${escHtml(job)}">${escHtml(short)}</span>
             </div>
@@ -2760,11 +2878,13 @@ HLS   ${viewers.hls ?? ""}`;
       }).join("");
     };
     const refreshPool = async () => {
+      var _a2;
       try {
-        const [pubRes, compRes, evRes] = await Promise.allSettled([
+        const [pubRes, compRes, evRes, mtxRes] = await Promise.allSettled([
           call("xmedia.publish.jobs"),
           call("xmedia.compose.jobs"),
-          call("xmedia.events")
+          call("xmedia.events"),
+          call("mediamtx.paths.list")
         ]);
         if (evRes.status === "fulfilled" && Array.isArray(evRes.value)) {
           for (const ev of evRes.value) {
@@ -2779,14 +2899,31 @@ HLS   ${viewers.hls ?? ""}`;
             }
           }
         }
-        if (pubRes.status === "rejected" && compRes.status === "rejected") {
+        if (pubRes.status === "rejected" && compRes.status === "rejected" && mtxRes.status === "rejected") {
           const msg = pubRes.reason instanceof Error ? pubRes.reason.message : String(pubRes.reason);
           renderPool({ error: msg });
           return;
         }
         const pubRows = pubRes.status === "fulfilled" && Array.isArray(pubRes.value) ? pubRes.value.map((r) => ({ ...r, kind: "publish" })) : [];
         const compRows = compRes.status === "fulfilled" && Array.isArray(compRes.value) ? compRes.value.map((r) => ({ ...r, kind: "compose" })) : [];
-        renderPool([...pubRows, ...compRows]);
+        const engineKnownPaths = new Set(
+          [...pubRows, ...compRows].map((r) => poolPathOf(r)).filter((p) => p !== "—")
+        );
+        const mtxPaths = mtxRes.status === "fulfilled" && Array.isArray((_a2 = mtxRes.value) == null ? void 0 : _a2.paths) ? mtxRes.value.paths : [];
+        lastMtxPaths = new Set(mtxPaths.map((p) => p.name).filter((n) => Boolean(n)));
+        const extRows = mtxPaths.filter((p) => p.name && !engineKnownPaths.has(p.name)).map((p) => ({
+          kind: "external",
+          jobId: `mtx:${p.name}`,
+          running: p.ready === true,
+          done: false,
+          ok: p.ready === true,
+          input: p.source || (p.ready === true ? "MediaMTX 在线流" : "未就绪路径"),
+          output: `rtmp://127.0.0.1:1935/${p.name}`,
+          viewers: { path: p.name },
+          _mtxReaders: p.readers ?? 0,
+          _mtxRecord: p.record === true
+        }));
+        renderPool([...pubRows, ...compRows, ...extRows]);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         renderPool({ error: msg });
@@ -2798,9 +2935,15 @@ HLS   ${viewers.hls ?? ""}`;
       const stopBtn = target == null ? void 0 : target.closest("button[data-pool-stop]");
       if (stopBtn) {
         const job = stopBtn.dataset.poolStop ?? "";
-        const stopVerb = stopBtn.dataset.poolKind === "compose" ? "xmedia.compose.stop" : "xmedia.publish.stop";
-        show(await call(stopVerb, { jobId: job }));
-        if (currentJobId === job) {
+        if (stopBtn.dataset.poolKind === "external") {
+          const p = stopBtn.dataset.poolPath ?? "";
+          await kickMtxPublisher(p);
+          show({ ok: true, kicked: p });
+        } else {
+          const stopVerb = stopBtn.dataset.poolKind === "compose" ? "xmedia.compose.stop" : "xmedia.publish.stop";
+          show(await call(stopVerb, { jobId: job }));
+        }
+        if (currentJobId === job || stopBtn.dataset.poolKind === "external" && (viewers == null ? void 0 : viewers.path) === stopBtn.dataset.poolPath) {
           stopViewer();
           currentJobId = null;
           currentJobKind = "publish";
@@ -2824,12 +2967,17 @@ HLS   ${viewers.hls ?? ""}`;
       const watchBtn = target == null ? void 0 : target.closest("button[data-pool-watch]");
       if (watchBtn) {
         currentJobId = watchBtn.dataset.poolJob || null;
-        currentJobKind = watchBtn.dataset.poolKind === "compose" ? "compose" : "publish";
+        currentJobKind = watchBtn.dataset.poolKind === "compose" ? "compose" : watchBtn.dataset.poolKind === "external" ? "external" : "publish";
         const watchPath = watchBtn.dataset.poolWatch ?? "";
         const v = await call("xmedia.publish.viewers", { path: watchPath });
         if (v && !v.error) {
           viewers = v;
           renderUrls();
+        }
+        if (statusTimer === null && cfg.monitor.enabled) {
+          statusTimer = setInterval(() => {
+            void refreshPublish();
+          }, cfg.monitor.interval);
         }
         void watch(watchPath);
         void refreshPublish();
@@ -3006,9 +3154,27 @@ HLS   ${viewers.hls ?? ""}`;
       cfg.auth.ipBlacklist = e.target.value;
       saveConfig(cfg);
     });
+    const syncLiveRecording = async (enabled) => {
+      var _a2;
+      const recChk = el.querySelector("#rec-enabled");
+      if (recChk) recChk.checked = enabled;
+      (_a2 = el.querySelector("#studio-rec-pill")) == null ? void 0 : _a2.classList.toggle("active", enabled);
+      const activePath = (viewers == null ? void 0 : viewers.path) || "";
+      if (!activePath) return;
+      try {
+        const patchRes = await call("mediamtx.config.paths.patch", { name: activePath, record: enabled });
+        if (patchRes == null ? void 0 : patchRes.error) {
+          await call("mediamtx.config.paths.add", { name: activePath, record: enabled });
+        }
+      } catch {
+        await call("mediamtx.config.paths.add", { name: activePath, record: enabled }).catch(() => void 0);
+      }
+    };
     $("rec-enabled").addEventListener("change", (e) => {
       cfg.record.enabled = e.target.checked;
       saveConfig(cfg);
+      void syncLiveRecording(cfg.record.enabled);
+      pushStudioEvent("record", "REC", cfg.record.enabled ? "已开启录制" : "已关闭录制", cfg.record.format);
     });
     $("rec-format").addEventListener("change", (e) => {
       cfg.record.format = e.target.value;
@@ -3082,7 +3248,7 @@ HLS   ${viewers.hls ?? ""}`;
     };
     el.querySelectorAll("button[data-quick-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        var _a2;
+        var _a2, _b2;
         const key = btn.dataset.quickPreset ?? "";
         cfg.transcodeMode = "preset";
         if (key === "smooth") {
@@ -3105,11 +3271,12 @@ HLS   ${viewers.hls ?? ""}`;
         $("loop").checked = cfg.loop;
         const recChk = el.querySelector("#rec-enabled");
         if (recChk) recChk.checked = cfg.record.enabled;
+        (_a2 = el.querySelector("#studio-rec-pill")) == null ? void 0 : _a2.classList.toggle("active", cfg.record.enabled);
         saveConfig(cfg);
         renderTranscodePanel(cfg);
         syncCustomInputs();
         syncQuickPresetChips(key);
-        note(`已应用快捷预设：${((_a2 = btn.textContent) == null ? void 0 : _a2.trim()) ?? key}`, false);
+        note(`已应用快捷预设：${((_b2 = btn.textContent) == null ? void 0 : _b2.trim()) ?? key}`, false);
       });
     });
     ctx.on("xmedia:watch", ({ path }) => {
@@ -3244,9 +3411,7 @@ HLS   ${viewers.hls ?? ""}`;
         } else if (act === "toggle-rec") {
           cfg.record.enabled = !cfg.record.enabled;
           saveConfig(cfg);
-          const recChk = el.querySelector("#rec-enabled");
-          if (recChk) recChk.checked = cfg.record.enabled;
-          btn.classList.toggle("active", cfg.record.enabled);
+          void syncLiveRecording(cfg.record.enabled);
           pushStudioEvent("record", "REC", cfg.record.enabled ? "已开启录制" : "已关闭录制", cfg.record.format);
         }
       });
@@ -3260,12 +3425,38 @@ HLS   ${viewers.hls ?? ""}`;
       if (!pill) return;
       const watchPath = pill.dataset.streamPath ?? "";
       const jobId = pill.dataset.streamJob ?? "";
+      const isRunning = pill.dataset.streamRunning === "1";
       if (!watchPath || watchPath === "—") return;
       currentJobId = jobId || null;
-      currentJobKind = pill.dataset.streamKind === "compose" ? "compose" : "publish";
+      currentJobKind = pill.dataset.streamKind === "compose" ? "compose" : pill.dataset.streamKind === "external" ? "external" : "publish";
       renderStreamPills();
-      void watch(watchPath);
-      void refreshPublish();
+      void (async () => {
+        const v = await call("xmedia.publish.viewers", { path: watchPath });
+        if (v && !v.error) {
+          viewers = v;
+          renderUrls();
+        }
+        if (!isRunning) {
+          if (statusTimer !== null) {
+            clearInterval(statusTimer);
+            statusTimer = null;
+          }
+          stopViewer();
+          setBadge("未就绪", "cancel");
+          $("live-progress").style.width = "0%";
+          $("live-metric").textContent = `${watchPath} · 未就绪`;
+          $("stop").style.display = "none";
+          note(`${watchPath} 当前未就绪或已结束，无可用画面。`, false);
+          return;
+        }
+        if (statusTimer === null && cfg.monitor.enabled) {
+          statusTimer = setInterval(() => {
+            void refreshPublish();
+          }, cfg.monitor.interval);
+        }
+        await watch(watchPath);
+        await refreshPublish();
+      })();
     });
     const updateTlClock = () => {
       const clk = el.querySelector("#studio-tl-clock");
@@ -3298,6 +3489,28 @@ HLS   ${viewers.hls ?? ""}`;
           void refreshPublish();
         }, cfg.monitor.interval);
         await watch();
+      } else {
+        const firstLive = lastPoolRows.find((r) => r.running);
+        if (firstLive) {
+          currentJobId = firstLive.jobId ?? null;
+          currentJobKind = firstLive.kind === "compose" ? "compose" : firstLive.kind === "external" ? "external" : "publish";
+          const watchPath = poolPathOf(firstLive);
+          if (statusTimer === null && cfg.monitor.enabled) {
+            statusTimer = setInterval(() => {
+              void refreshPublish();
+            }, cfg.monitor.interval);
+          }
+          renderStreamPills();
+          if (watchPath && watchPath !== "—") {
+            const v = await call("xmedia.publish.viewers", { path: watchPath });
+            if (v && !v.error) {
+              viewers = v;
+              renderUrls();
+            }
+            await watch(watchPath);
+            await refreshPublish();
+          }
+        }
       }
       setInterval(() => {
         if (isLiveVisible()) void checkMtx();

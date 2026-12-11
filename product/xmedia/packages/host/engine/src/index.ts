@@ -31,11 +31,16 @@ const execFileAsync = (cmd: string, args: string[], opts?: Record<string, unknow
 import {
   closeSync,
   existsSync,
+  mkdirSync,
   openSync,
+  readdirSync,
+  readFileSync,
   readSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -265,6 +270,10 @@ export interface XmediaComposeOptions {
   bitrateKbps?: number | undefined
   overlayVisible?: boolean | undefined
   data?: Record<string, unknown> | undefined
+  record?: boolean | undefined
+  recordFormat?: string | undefined
+  recordSegmentDuration?: number | undefined
+  recordMaxDuration?: number | undefined
 }
 
 export type XmediaComposeOverlayCommand = 'data' | 'action' | 'visible' | 'url'
@@ -536,6 +545,10 @@ const ComposeStartParamsS = z.object({
   bitrateKbps: z.number().min(200).max(50000).description('目标视频码率(kbps);默认 3500'),
   overlayVisible: z.boolean().description('启动时是否显示包装图层;默认 true'),
   data: z.dict(z.any()).description('初始包装数据(比分/选手/队名等)'),
+  record: z.boolean().description('启用录制'),
+  recordFormat: z.string().description('录制格式 (fmp4/mpegts)'),
+  recordSegmentDuration: z.natural().min(1).description('分段时长(秒)'),
+  recordMaxDuration: z.natural().description('最大录制时长(秒, 0=不限)'),
 })
 const ComposeOverlayParamsS = z.object({
   jobId: z.string().description('合成任务 ID;省略时对最近一次合成任务生效'),
@@ -646,8 +659,9 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   // status every couple of seconds, so without this the retry would fire on
   // every poll of a finished job.
   const completionHandled = new Set<string>()
-  // Recording configs per jobId.
+  // Recording configs per jobId + dynamic MediaMTX path configs created by us.
   const recordConfigs = new Map<string, XmediaRecordConfig>()
+  const managedRecordPaths = new Set<string>()
   let lastJobId: string | null = null
   // Bake jobs: jobId -> output path (the route is registered lazily, once the
   // file actually exists). bakeMetrics is a SEPARATE collector so a bake job
@@ -658,9 +672,112 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   const bakeRoutes = new Map<string, { dispose: () => void }>()
   const MAX_BAKE_ROUTES = 24
   // Live dual-layer compose jobs (video z=0 + transparent CEF overlay z=10).
+  // Control sockets live under /tmp/xmedia-composer (< 104B sun_path on macOS)
+  // so a restarted host can discover & reattach to surviving composers without
+  // interrupting an active broadcast.
+  const COMPOSER_RUN_DIR = '/tmp/xmedia-composer'
+  interface ComposerEntry {
+    viewers: XmediaViewers
+    input: string
+    overlayUrl: string
+    output: string
+    format: string
+    controlSock: string
+    startedAtMs: number
+    adopted?: boolean
+  }
   const composeMetrics = new Metrics()
-  const composes = new Map<string, { viewers: XmediaViewers; input: string; overlayUrl: string }>()
+  const composes = new Map<string, ComposerEntry>()
   let lastComposeId: string | null = null
+
+  function sendComposerSock(sockPath: string, line: string, timeoutMs = 600): Promise<string | null> {
+    return new Promise((resolve) => {
+      if (!sockPath) { resolve(null); return }
+      let settled = false
+      let buf = ''
+      const finish = (val: string | null) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        sock.destroy()
+        resolve(val)
+      }
+      const sock = createConnection(sockPath)
+      const timer = setTimeout(() => finish(null), timeoutMs)
+      sock.once('error', () => finish(null))
+      sock.once('connect', () => {
+        sock.write(line.endsWith('\n') ? line : `${line}\n`)
+      })
+      sock.on('data', (chunk) => {
+        buf += chunk.toString('utf8')
+        const nl = buf.indexOf('\n')
+        if (nl >= 0) finish(buf.slice(0, nl).trim())
+      })
+      sock.once('end', () => finish(buf.trim() || null))
+    })
+  }
+
+  function saveComposerMeta(jobId: string, entry: ComposerEntry): void {
+    try {
+      mkdirSync(COMPOSER_RUN_DIR, { recursive: true })
+      writeFileSync(join(COMPOSER_RUN_DIR, `${jobId}.json`), JSON.stringify({
+        jobId,
+        path: entry.viewers.path,
+        input: entry.input,
+        overlayUrl: entry.overlayUrl,
+        output: entry.output,
+        format: entry.format,
+        controlSock: entry.controlSock,
+        startedAtMs: entry.startedAtMs,
+      }))
+    } catch { /* best-effort */ }
+  }
+
+  function removeComposerMeta(jobId: string): void {
+    try { unlinkSync(join(COMPOSER_RUN_DIR, `${jobId}.json`)) } catch { /* ignore */ }
+  }
+
+  async function discoverAdoptedComposes(): Promise<void> {
+    let files: string[] = []
+    try {
+      files = readdirSync(COMPOSER_RUN_DIR).filter((f) => f.endsWith('.json'))
+    } catch {
+      return
+    }
+    await Promise.all(files.map(async (file) => {
+      const metaPath = join(COMPOSER_RUN_DIR, file)
+      let meta: Record<string, unknown>
+      try {
+        meta = JSON.parse(readFileSync(metaPath, 'utf8')) as Record<string, unknown>
+      } catch {
+        return
+      }
+      const jobId = typeof meta.jobId === 'string' ? meta.jobId : ''
+      const controlSock = typeof meta.controlSock === 'string' ? meta.controlSock : ''
+      if (!jobId || !controlSock || composes.has(jobId)) return
+      const reply = await sendComposerSock(controlSock, 'STATUS', 400)
+      if (reply && reply.startsWith('STATUS\t')) {
+        const path = typeof meta.path === 'string' && meta.path ? meta.path : config.publishPath
+        const viewers = viewerUrls(path)
+        composes.set(jobId, {
+          viewers,
+          input: typeof meta.input === 'string' ? meta.input : '',
+          overlayUrl: typeof meta.overlayUrl === 'string' ? meta.overlayUrl : '',
+          output: typeof meta.output === 'string' ? meta.output : viewers.publish,
+          format: typeof meta.format === 'string' ? meta.format : 'flv',
+          controlSock,
+          startedAtMs: typeof meta.startedAtMs === 'number' ? meta.startedAtMs : Date.now(),
+          adopted: true,
+        })
+        if (lastComposeId === null) lastComposeId = jobId
+        log.info('已通过控制套接字接管在播包装合成流', { jobId, path, controlSock })
+      } else {
+        // Stale metadata from a composer that already exited: clean up.
+        try { unlinkSync(metaPath) } catch { /* ignore */ }
+        try { unlinkSync(controlSock) } catch { /* ignore */ }
+      }
+    }))
+  }
   // Shared in-memory overlay state for built-in OGraf host & browser preview.
   let overlayData: EsportsOverlayData = { ...DEFAULT_ESPORTS_OVERLAY_DATA }
   let overlayVersion = 1
@@ -679,6 +796,81 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
    * be looked up at /live/<key>/... — otherwise WHEP answers "no stream is
    * available on path '<key>'".
    */
+  function mtxPathFor(path: string): string {
+    const key = sanitizePath(path || config.publishPath)
+    return [publishPrefix(), key].filter(Boolean).join('/')
+  }
+
+  function normalizeMtxRecordFormat(fmt?: string): 'fmp4' | 'mpegts' {
+    return fmt === 'mpegts' ? 'mpegts' : 'fmp4'
+  }
+
+  /** Sync per-path recording setting to MediaMTX v3 API (best-effort). */
+  async function syncMtxPathRecording(
+    mtxPath: string,
+    rec: { enabled: boolean; format?: string | undefined; segmentDuration?: number | undefined },
+  ): Promise<void> {
+    const base = trimEnd(config.mtxApiBase || 'http://127.0.0.1:9997')
+    const encoded = encodeURIComponent(mtxPath)
+    if (rec.enabled) {
+      const body: Record<string, unknown> = {
+        record: true,
+        recordFormat: normalizeMtxRecordFormat(rec.format),
+      }
+      if (typeof rec.segmentDuration === 'number' && rec.segmentDuration > 0) {
+        body.recordSegmentDuration = `${Math.round(rec.segmentDuration)}s`
+      }
+      try {
+        const addResp = await fetch(`${base}/v3/config/paths/add/${encoded}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(3000),
+        })
+        if (addResp.ok) {
+          managedRecordPaths.add(mtxPath)
+          log.info('已为路径开启 MediaMTX 按需录制', { path: mtxPath, ...body })
+          return
+        }
+        // Path config may already exist; patch it in place.
+        const patchResp = await fetch(`${base}/v3/config/paths/patch/${encoded}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(3000),
+        })
+        if (patchResp.ok) {
+          log.info('已更新路径 MediaMTX 录制配置', { path: mtxPath, ...body })
+        } else {
+          log.warn('设置 MediaMTX 按需录制失败', { path: mtxPath, status: patchResp.status })
+        }
+      } catch (e) {
+        log.warn('设置 MediaMTX 按需录制异常(已忽略)', { path: mtxPath, error: String(e) })
+      }
+      return
+    }
+    // Disabling recording: only clean up dynamic path configs we created.
+    if (!managedRecordPaths.has(mtxPath)) return
+    try {
+      const delResp = await fetch(`${base}/v3/config/paths/delete/${encoded}`, {
+        method: 'DELETE',
+        signal: AbortSignal.timeout(3000),
+      })
+      if (delResp.ok || delResp.status === 404) {
+        managedRecordPaths.delete(mtxPath)
+      } else {
+        await fetch(`${base}/v3/config/paths/patch/${encoded}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ record: false }),
+          signal: AbortSignal.timeout(3000),
+        }).catch(() => undefined)
+      }
+    } catch (e) {
+      log.warn('清理 MediaMTX 动态录制配置异常(已忽略)', { path: mtxPath, error: String(e) })
+    }
+  }
+
   function viewerUrls(path: string): XmediaViewers {
     const key = sanitizePath(path || config.publishPath)
     const fullPath = [publishPrefix(), key].filter(Boolean).join('/')
@@ -901,6 +1093,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     }
   }
   void handshake()
+  void discoverAdoptedComposes()
 
   /** One command, one reply; a non-`ok` line becomes a coded ENGINE error. */
   async function call(parts: string[]): Promise<string[]> {
@@ -1057,6 +1250,13 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     startingOutputs.add(output)
     let status: XmediaPublishStatus
     try {
+      if (live) {
+        await syncMtxPathRecording(mtxPathFor(viewers.path), {
+          enabled: options.record === true,
+          format: options.recordFormat,
+          segmentDuration: options.recordSegmentDuration,
+        })
+      }
       const parts = await call([
         VERB.PUBLISH_START, jobId, wire(input), wire(output), wire(format),
         wire(videoCodec), wire(audioCodec),
@@ -1091,10 +1291,9 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
         attempts: 0,
       })
     }
-    if (options.record !== undefined || options.recordFormat !== undefined ||
-        options.recordSegmentDuration !== undefined || options.recordMaxDuration !== undefined) {
+    if (options.record === true) {
       recordConfigs.set(jobId, {
-        enabled: options.record ?? true,
+        enabled: true,
         format: options.recordFormat ?? 'fmp4',
         segmentDuration: options.recordSegmentDuration ?? 10,
         maxDuration: options.recordMaxDuration ?? 0,
@@ -1133,7 +1332,10 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       // Clean up configs on explicit stop
       if (phase === 'stop') {
         const pathKey = entry?.viewers?.path
-        if (pathKey) authConfigs.delete(pathKey)
+        if (pathKey) {
+          authConfigs.delete(pathKey)
+          void syncMtxPathRecording(mtxPathFor(pathKey), { enabled: false })
+        }
         retryConfigs.delete(jobId)
         recordConfigs.delete(jobId)
         jobs.delete(jobId)
@@ -1363,6 +1565,62 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     }
   }
 
+  function buildAdoptedStatus(jobId: string, entry: ComposerEntry, sockReply: string | null, cancelled = false): XmediaComposeResult {
+    if (sockReply && sockReply.startsWith('STATUS\t')) {
+      const cols = sockReply.split('\t')
+      const stage = cols[1] || 'live'
+      const frames = Number(cols[2] ?? 0) || 0
+      const visible = cols[3] !== '0'
+      return {
+        kind: 'compose',
+        running: true,
+        done: false,
+        ok: true,
+        cancelled: false,
+        stage,
+        input: entry.input,
+        overlayUrl: entry.overlayUrl,
+        output: entry.output,
+        format: entry.format,
+        overlayVisible: visible,
+        framesEncoded: frames,
+        error: '',
+        exitCode: -1,
+        elapsedMs: Math.max(0, Date.now() - entry.startedAtMs),
+        jobId,
+        viewers: entry.viewers,
+      }
+    }
+    return {
+      kind: 'compose',
+      running: false,
+      done: true,
+      ok: !cancelled,
+      cancelled,
+      stage: cancelled ? 'cancelled' : 'done',
+      input: entry.input,
+      overlayUrl: entry.overlayUrl,
+      output: entry.output,
+      format: entry.format,
+      overlayVisible: overlayData.visible,
+      framesEncoded: 0,
+      error: '',
+      exitCode: cancelled ? 3 : 0,
+      elapsedMs: Math.max(0, Date.now() - entry.startedAtMs),
+      jobId,
+      viewers: entry.viewers,
+    }
+  }
+
+  function formatComposerWireLine(command: XmediaComposeOverlayCommand, payload: Record<string, unknown>): string {
+    const serialized = wire(JSON.stringify(payload))
+    if (command === 'data') return `OVERLAY_DATA\t${serialized}`
+    if (command === 'action') return `OVERLAY_ACTION\t${serialized}`
+    if (command === 'visible') return `OVERLAY_VISIBLE\t${payload.visible === false ? '0' : '1'}`
+    const urlVal = typeof payload.url === 'string' ? payload.url : ''
+    return `OVERLAY_URL\t${wire(urlVal)}`
+  }
+
   async function composeStart(
     input: string,
     overlayUrl: string,
@@ -1380,6 +1638,10 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     const live = isNetworkUrl(output)
     const format = options.format ?? (live ? 'flv' : 'mp4')
     const codec = options.codec ?? (config.liveVideoCodec || 'libx264')
+    const controlSock = live ? join(COMPOSER_RUN_DIR, `${jobId}.sock`) : ''
+    if (controlSock) {
+      try { mkdirSync(COMPOSER_RUN_DIR, { recursive: true }) } catch { /* ignore */ }
+    }
     if (options.data) {
       overlayData = mergeEsportsOverlayData(overlayData, options.data)
       overlayVersion += 1
@@ -1394,14 +1656,32 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       bitrateKbps: options.bitrateKbps ?? 3500,
       overlayVisible: options.overlayVisible ?? overlayData.visible,
       data: options.data === undefined ? '' : JSON.stringify(options.data),
+      controlSock,
       composerBin: config.composerBinary,
     })
+    if (live) {
+      await syncMtxPathRecording(mtxPathFor(viewers.path), {
+        enabled: options.record === true,
+        format: options.recordFormat,
+        segmentDuration: options.recordSegmentDuration,
+      })
+    }
     const parts = await call([
       VERB.COMPOSE_START, jobId, wire(input), wire(overlayUrl), wire(output), wire(format), wire(optionsJson),
     ])
     const status = asComposeStatus(parts, VERB.COMPOSE_START)
     composeMetrics.recordStart(jobId, input)
-    composes.set(jobId, { viewers, input, overlayUrl })
+    const entry: ComposerEntry = {
+      viewers,
+      input,
+      overlayUrl,
+      output,
+      format,
+      controlSock,
+      startedAtMs: Date.now(),
+    }
+    composes.set(jobId, entry)
+    if (controlSock) saveComposerMeta(jobId, entry)
     lastComposeId = jobId
     ctx.events.emit('xmedia.compose', { phase: 'start', jobId, path: viewers.path, ...status })
     return { ...status, jobId, viewers }
@@ -1456,11 +1736,26 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
         viewers: viewerUrls(config.publishPath),
       }
     }
+    const entry = composes.get(jobId)
+    if (entry?.adopted && entry.controlSock) {
+      if (command === 'url' && typeof payload.url === 'string') {
+        entry.overlayUrl = payload.url
+        saveComposerMeta(jobId, entry)
+      }
+      const wireLine = formatComposerWireLine(command, payload)
+      const ok = await sendComposerSock(entry.controlSock, wireLine)
+      if (ok === null) {
+        throw new RpcError(RpcCode.ENGINE, `无法连接已接管合成流的控制套接字: ${jobId}`)
+      }
+      const reply = await sendComposerSock(entry.controlSock, 'STATUS')
+      const status = buildAdoptedStatus(jobId, entry, reply)
+      ctx.events.emit('xmedia.compose', { ...status, phase: 'overlay', command })
+      return status
+    }
     const parts = await call([
       VERB.COMPOSE_OVERLAY, jobId, wire(command), wire(JSON.stringify(payload)),
     ])
     const status = asComposeStatus(parts, VERB.COMPOSE_OVERLAY)
-    const entry = composes.get(jobId)
     ctx.events.emit('xmedia.compose', { phase: 'overlay', jobId, command, ...status })
     return {
       ...status,
@@ -1475,14 +1770,43 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     phase?: 'stop',
   ): Promise<XmediaComposeResult> {
     const jobId = options.jobId ?? lastComposeId ?? ''
+    const entry = composes.get(jobId)
+    if (entry?.adopted && entry.controlSock) {
+      if (phase === 'stop') {
+        await sendComposerSock(entry.controlSock, 'STOP')
+        if (entry.viewers?.path) {
+          void syncMtxPathRecording(mtxPathFor(entry.viewers.path), { enabled: false })
+        }
+        removeComposerMeta(jobId)
+        composes.delete(jobId)
+        const stopped = buildAdoptedStatus(jobId, entry, null, true)
+        ctx.events.emit('xmedia.compose', { ...stopped, phase: 'stop' })
+        return stopped
+      }
+      const reply = await sendComposerSock(entry.controlSock, 'STATUS')
+      if (reply === null) {
+        removeComposerMeta(jobId)
+        composes.delete(jobId)
+      }
+      return buildAdoptedStatus(jobId, entry, reply)
+    }
     const status = asComposeStatus(await call([verb, jobId]), verb)
     if (status.done && !status.running) {
       composeMetrics.recordCompletion(jobId, status.ok, status.elapsedMs, status.error || undefined)
+      if (entry?.viewers?.path) {
+        void syncMtxPathRecording(mtxPathFor(entry.viewers.path), { enabled: false })
+      }
+      removeComposerMeta(jobId)
     }
-    const entry = composes.get(jobId)
     if (phase !== undefined) {
       ctx.events.emit('xmedia.compose', { phase, jobId, ...status })
-      if (phase === 'stop') composes.delete(jobId)
+      if (phase === 'stop') {
+        if (entry?.viewers?.path) {
+          void syncMtxPathRecording(mtxPathFor(entry.viewers.path), { enabled: false })
+        }
+        removeComposerMeta(jobId)
+        composes.delete(jobId)
+      }
     }
     return {
       ...status,
@@ -1498,6 +1822,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     composeControl(VERB.COMPOSE_STOP, options, 'stop')
 
   const composeJobs = async (): Promise<XmediaComposeResult[]> => {
+    await discoverAdoptedComposes()
     const ids = Array.from(composes.keys())
     const list = await Promise.all(ids.map((jobId) => composeStatusFn({ jobId }).catch(() => null)))
     return list.filter((item): item is XmediaComposeResult => item !== null)
@@ -2048,6 +2373,10 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       bitrateKbps: p.bitrateKbps,
       overlayVisible: p.overlayVisible,
       data: p.data,
+      record: p.record,
+      recordFormat: p.recordFormat,
+      recordSegmentDuration: p.recordSegmentDuration,
+      recordMaxDuration: p.recordMaxDuration,
     }),
   }))
   disposers.push(ctx.api.register({
@@ -2204,6 +2533,10 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       bitrateKbps: a.bitrateKbps === undefined ? undefined : Number(a.bitrateKbps),
       overlayVisible: a.overlayVisible === undefined ? undefined : Boolean(a.overlayVisible),
       data: isRecord(a.data) ? a.data : undefined,
+      record: a.record === undefined ? undefined : Boolean(a.record),
+      recordFormat: a.recordFormat === undefined ? undefined : String(a.recordFormat),
+      recordSegmentDuration: a.recordSegmentDuration === undefined ? undefined : Number(a.recordSegmentDuration),
+      recordMaxDuration: a.recordMaxDuration === undefined ? undefined : Number(a.recordMaxDuration),
     }),
   })
   tool({

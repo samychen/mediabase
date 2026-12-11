@@ -87,10 +87,10 @@ srt: false
 moq: false
 
 pathDefaults:
-  # Record every path as fMP4 so published streams become replayable windows.
-  # fMP4 is required by the playback server (mpegts segments cannot be seeked).
-  # No recordDeleteAfter => segments are kept indefinitely; set e.g. 7d in prod.
-  record: yes
+  # Recording is OFF by default (on-demand per path). When a publish job or
+  # stream console enables recording for a path, MediaMTX writes fMP4 segments
+  # so the playback server can seek and replay them.
+  record: no
   recordFormat: fmp4
   
   # Per-path limits (v1.21.1 only supports maxReaders)

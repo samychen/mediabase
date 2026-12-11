@@ -98,7 +98,7 @@ interface ViewersInfo {
 }
 
 interface PublishStatus {
-  kind?: 'publish' | 'compose'
+  kind?: 'publish' | 'compose' | 'external'
   jobId?: string
   input?: string
   output?: string
@@ -120,6 +120,8 @@ interface PublishStatus {
   viewers?: ViewersInfo
   _abrIndex?: number
   _isAbrChild?: boolean
+  _mtxReaders?: number
+  _mtxRecord?: boolean
 }
 
 interface MtxStatus {
@@ -358,7 +360,7 @@ const plugin: UiPanelDef = {
     let playbackError = ''
     let watchSeq = 0
     let currentJobId: string | null = null
-    let currentJobKind: 'publish' | 'compose' = 'publish'
+    let currentJobKind: 'publish' | 'compose' | 'external' = 'publish'
     let currentMultiJobIds: string[] = []
     let loopIntent = false
     let watchingBusy = false
@@ -368,7 +370,11 @@ const plugin: UiPanelDef = {
     let charts: Record<string, MiniChart> = {}
     let monLast: { in: number; out: number } | null = null
     let monTs = 0
+    let monPath = ''
+    let monBusy = false
     let fpsFrames = 0
+    let lastDropFrames: number | null = null
+    let visibleDroppedFrames = 0
     let lastJbDelay = 0
     let lastJbCount = 0
 
@@ -378,6 +384,7 @@ const plugin: UiPanelDef = {
     let rightTab: 'overlay' | 'channels' | 'pool' | 'events' = 'overlay'
     let tlWindowMin: 10 | 30 = 10
     let lastPoolRows: PublishStatus[] = []
+    let lastMtxPaths = new Set<string>()
     let restreamChannels: RestreamChannel[] = loadRestreamChannels()
     const restreamJobs = new Map<string, string>()
     const restreamErrors = new Map<string, string>()
@@ -468,18 +475,31 @@ const plugin: UiPanelDef = {
     const renderStreamPills = (): void => {
       const host = el.querySelector('#studio-stream-pills')
       if (!host) return
-      if (lastPoolRows.length === 0) {
+      const byPath = new Map<string, { r: PublishStatus; p: string }>()
+      for (const r of lastPoolRows) {
+        let p = '—'
+        try { p = new URL(r.output ?? '').pathname.replace(/^\//, '') || '—' } catch { /* ignore */ }
+        if (p === '—' && r.viewers?.path) p = r.viewers.path
+        if (p === '—') continue
+        // Drop finished/stopped engine jobs whose path no longer exists in MediaMTX.
+        if (!r.running && !lastMtxPaths.has(p)) continue
+        const existing = byPath.get(p)
+        if (!existing || (r.running && !existing.r.running)) {
+          byPath.set(p, { r, p })
+        }
+      }
+      const pillRows = Array.from(byPath.values()).sort((a, b) => Number(b.r.running === true) - Number(a.r.running === true))
+      if (pillRows.length === 0) {
         host.innerHTML = '<span class="xm-st-src-pill active"><span class="xm-st-dot"></span>主画面（未开播）</span>'
         return
       }
-      host.innerHTML = lastPoolRows.map((r) => {
-        let p = '—'
-        try { p = new URL(r.output ?? '').pathname.replace(/^\//, '') || '—' } catch { /* ignore */ }
+      host.innerHTML = pillRows.map(({ r, p }) => {
         const jid = String(r.jobId ?? '')
-        const jobKind = r.kind === 'compose' ? 'compose' : 'publish'
-        const active = currentJobId ? jid === currentJobId : false
-        const dotCls = r.running ? 'live' : r.done && !r.ok ? 'fail' : ''
-        return `<button type="button" class="xm-st-src-pill ${active ? 'active' : ''}" data-stream-path="${escHtml(p)}" data-stream-job="${escHtml(jid)}" data-stream-kind="${jobKind}"><span class="xm-st-dot ${dotCls}"></span>${escHtml(p)}</button>`
+        const jobKind = r.kind === 'compose' ? 'compose' : r.kind === 'external' ? 'external' : 'publish'
+        const active = (currentJobId ? jid === currentJobId : false) || viewers?.path === p
+        const dotCls = r.running ? 'live' : ''
+        const title = r.running ? '直播中' : (r.done && !r.ok ? '已失败' : '未就绪')
+        return `<button type="button" class="xm-st-src-pill ${active ? 'active' : ''}" data-stream-path="${escHtml(p)}" data-stream-job="${escHtml(jid)}" data-stream-kind="${jobKind}" data-stream-running="${r.running ? '1' : '0'}" title="${title}"><span class="xm-st-dot ${dotCls}"></span>${escHtml(p)}</button>`
       }).join('')
     }
 
@@ -1430,6 +1450,10 @@ const plugin: UiPanelDef = {
       if (hlsHandle) { hlsHandle.dispose(); hlsHandle = null }
       lastJbDelay = 0
       lastJbCount = 0
+      lastDropFrames = null
+      visibleDroppedFrames = 0
+      monLast = null
+      monTs = 0
       const v = el.querySelector<HTMLVideoElement>('#video')
       if (v) { v.srcObject = null; v.removeAttribute('src'); v.load() }
       note('已停止观看', false)
@@ -1537,13 +1561,30 @@ const plugin: UiPanelDef = {
       video.requestVideoFrameCallback(tick)
     }
 
+    const isVideoInViewport = (video: HTMLVideoElement): boolean => {
+      if (document.visibilityState !== 'visible') return false
+      if (ctx.activeView && ctx.activeView() !== 'live') return false
+      const rect = video.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return false
+      return rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth
+    }
+
     const updateCharts = (status: PublishStatus | null): void => {
-      if (!cfg.monitor.enabled || !status) return
+      if (!cfg.monitor.enabled || !status || monBusy) return
       const path = status.viewers?.path
       if (!path) return
+      if (monPath !== path) {
+        monPath = path
+        monLast = null
+        monTs = 0
+        lastDropFrames = null
+        visibleDroppedFrames = 0
+        fpsFrames = 0
+      }
+      monBusy = true
       void (async () => {
         try {
-          const stats = await call<{ online?: boolean; inboundBytes?: number; outboundBytes?: number; readerCount?: number }>('xmedia.media.stats', { path })
+          const stats = await call<{ online?: boolean; inboundBytes?: number; outboundBytes?: number; readerCount?: number; inboundFramesInError?: number }>('xmedia.media.stats', { path })
           const val = (id: string, text: string): void => { const n = el.querySelector('#' + id); if (n) n.textContent = text }
           const now = Date.now()
           const dt = monTs > 0 ? (now - monTs) / 1000 : 0
@@ -1556,7 +1597,8 @@ const plugin: UiPanelDef = {
           }
           const inBytes = stats.inboundBytes ?? 0
           const outBytes = stats.outboundBytes ?? 0
-          if (monLast && dt > 0.2) {
+          const inboundErr = stats.inboundFramesInError ?? 0
+          if (monLast && dt >= 0.5 && inBytes >= monLast.in && outBytes >= monLast.out) {
             const kbpsIn = Math.max(0, Math.round((inBytes - monLast.in) * 8 / dt / 1000))
             const kbpsOut = Math.max(0, Math.round((outBytes - monLast.out) * 8 / dt / 1000))
             charts.vbitrate?.push(kbpsIn)
@@ -1570,7 +1612,8 @@ const plugin: UiPanelDef = {
           const video = el.querySelector<HTMLVideoElement>('#video')
           if (video) {
             ensureFpsMeter(video)
-            if (dt > 0.2 && !video.paused && !video.ended && video.readyState >= 2) {
+            const videoVisible = isVideoInViewport(video)
+            if (dt >= 0.5 && videoVisible && !video.paused && !video.ended && video.readyState >= 2) {
               const fps = fpsFrames / dt
               fpsFrames = 0
               charts.fps?.push(fps)
@@ -1580,11 +1623,22 @@ const plugin: UiPanelDef = {
             }
             if (typeof video.getVideoPlaybackQuality === 'function') {
               const q = video.getVideoPlaybackQuality()
-              charts.drop?.push(q.droppedVideoFrames)
-              val('chart-drop-val', `累计 ${q.droppedVideoFrames} / 总帧 ${q.totalVideoFrames}`)
+              const rawDropped = q.droppedVideoFrames
+              const rawDelta = lastDropFrames !== null && rawDropped >= lastDropFrames ? rawDropped - lastDropFrames : 0
+              lastDropFrames = rawDropped
+              const visibleDelta = videoVisible ? rawDelta : 0
+              visibleDroppedFrames += visibleDelta
+              charts.drop?.push(visibleDelta)
+              val(
+                'chart-drop-val',
+                videoVisible
+                  ? `本周期 ${visibleDelta} 帧 · 可见累计 ${visibleDroppedFrames} · 入流错帧 ${inboundErr}`
+                  : `画面隐藏中（暂停计丢帧）· 入流错帧 ${inboundErr}`,
+              )
             }
           } else {
             val('chart-fps-val', '未观看')
+            val('chart-drop-val', `未观看 · 入流错帧 ${inboundErr}`)
           }
           if (whep?.pc && typeof whep.pc.getStats === 'function') {
             try {
@@ -1639,7 +1693,9 @@ const plugin: UiPanelDef = {
           } else {
             val('chart-latency-val', '未观看')
           }
-        } catch { /* ignore */ }
+        } catch { /* ignore */ } finally {
+          monBusy = false
+        }
       })()
     }
 
@@ -1780,6 +1836,12 @@ const plugin: UiPanelDef = {
           videoCodec: typeof params.videoCodec === 'string' ? params.videoCodec : undefined,
           overlayVisible: cfg.overlay.visible,
           data: buildOverlayDataPayload(cfg.overlay),
+          ...(cfg.record.enabled ? {
+            record: true,
+            recordFormat: cfg.record.format,
+            recordSegmentDuration: cfg.record.segmentDuration,
+            recordMaxDuration: cfg.record.maxDuration || undefined,
+          } : {}),
         })
       } else {
         if (!isAbrChild) currentJobKind = 'publish'
@@ -1832,6 +1894,7 @@ const plugin: UiPanelDef = {
       if (!result || result.error) {
         return { running: false, reason: `自动发布失败: ${JSON.stringify(result?.error ?? result)}` }
       }
+      pushStudioEvent('live', 'LIVE', '自动重推已启动', result.viewers?.path || '')
       return { running: true, auto: true }
     }
 
@@ -1952,6 +2015,39 @@ const plugin: UiPanelDef = {
     }
 
     const refreshPublish = async (): Promise<PublishStatus | null> => {
+      if (currentJobKind === 'external') {
+        const activePath = viewers?.path || ''
+        if (!activePath) {
+          renderPublishState({ running: false, done: false })
+          if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+          return null
+        }
+        const stats = await call<{ online?: boolean; inboundBytes?: number; outboundBytes?: number; readerCount?: number }>('xmedia.media.stats', { path: activePath })
+        if (stats?.online) {
+          setBadge(playbackError ? '画面未接通' : '直播中（在线接管）', playbackError ? 'fail' : 'done')
+          $('live-progress').style.width = '100%'
+          $('live-metric').textContent = `在线接管 · ${activePath} · 观看 ${stats.readerCount ?? 0}`
+          $('stop').style.display = ''
+          $('live-codec').style.display = 'none'
+          const synthetic: PublishStatus = {
+            kind: 'external',
+            jobId: currentJobId ?? `mtx:${activePath}`,
+            running: true,
+            done: false,
+            ok: true,
+            viewers: viewers ?? { path: activePath },
+          }
+          updateCharts(synthetic)
+          return synthetic
+        }
+        setBadge('已下线', 'cancel')
+        $('live-progress').style.width = '0%'
+        $('live-metric').textContent = `${activePath} · 已下线`
+        $('stop').style.display = 'none'
+        if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+        updateCharts(null)
+        return { kind: 'external', running: false, done: true, ok: true }
+      }
       const statusVerb = currentJobKind === 'compose' ? 'xmedia.compose.status' : 'xmedia.publish.status'
       const value = await call<PublishStatus>(statusVerb, jobParam())
       if (value && !value.error && value.jobId) currentJobId = value.jobId
@@ -1966,10 +2062,10 @@ const plugin: UiPanelDef = {
         viewers = value.viewers ?? viewers
         renderUrls()
         if (!value.running && value.done && value.ok) {
-          if (!loopIntent) {
+          if (!loopIntent || currentJobKind !== 'publish') {
             if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
             stopViewer()
-            note('片源已播完（未开启循环推流）。如需反复播放，请勾选「循环推流」后重新开播。', false)
+            note(currentJobKind === 'compose' ? '包装合成推流已结束。' : '片源已播完（未开启循环推流）。如需反复播放，请勾选「循环推流」后重新开播。', false)
             return value
           }
           if (watchingBusy || autoRepublishBusy) return value
@@ -2057,6 +2153,19 @@ const plugin: UiPanelDef = {
       }
     }
 
+    const kickMtxPublisher = async (path: string): Promise<void> => {
+      if (!path || path === '—') return
+      try {
+        const res = await call<{ sessions?: Array<{ kind?: string; id?: string; path?: string | null; detail?: string | null }> }>('mediamtx.sessions.list')
+        const pubs = (res?.sessions ?? []).filter((s) => s.path === path && /\bpublish\b/i.test(String(s.detail ?? '')))
+        for (const s of pubs) {
+          if (s.kind && s.id) {
+            try { await call('mediamtx.sessions.kick', { kind: s.kind, id: s.id }) } catch { /* ignore */ }
+          }
+        }
+      } catch { /* ignore */ }
+    }
+
     const stopAll = async (): Promise<void> => {
       watchSeq += 1
       consecutiveAutoRepublishFailures = 0
@@ -2064,10 +2173,14 @@ const plugin: UiPanelDef = {
       syncLoopIntent()
       stopViewer()
       await stopAllRestreams()
-      const jobsToStop = [currentJobId, ...currentMultiJobIds].filter((j): j is string => typeof j === 'string' && j !== '')
-      for (const jid of jobsToStop) {
-        const stopVerb = jid === currentJobId && currentJobKind === 'compose' ? 'xmedia.compose.stop' : 'xmedia.publish.stop'
-        try { await call(stopVerb, { jobId: jid }) } catch { /* ignore */ }
+      if (currentJobKind === 'external') {
+        if (viewers?.path) await kickMtxPublisher(viewers.path)
+      } else {
+        const jobsToStop = [currentJobId, ...currentMultiJobIds].filter((j): j is string => typeof j === 'string' && j !== '')
+        for (const jid of jobsToStop) {
+          const stopVerb = jid === currentJobId && currentJobKind === 'compose' ? 'xmedia.compose.stop' : 'xmedia.publish.stop'
+          try { await call(stopVerb, { jobId: jid }) } catch { /* ignore */ }
+        }
       }
       currentJobId = null
       currentJobKind = 'publish'
@@ -2120,25 +2233,25 @@ const plugin: UiPanelDef = {
       if (rows.length === 0) { body.innerHTML = '<div class="hint" style="padding:12px;text-align:center">暂无任务 —— 点「开播」推一路</div>'; return }
       body.innerHTML = rows.map((r) => {
         const path = poolPathOf(r)
-        const state = r.running ? (r.paused ? '已暂停' : '直播中') : r.done ? (r.ok ? '已完成' : '失败') : '空闲'
+        const jobKind = r.kind === 'compose' ? 'compose' : r.kind === 'external' ? 'external' : 'publish'
+        const state = r.running ? (r.paused ? '已暂停' : '直播中') : jobKind === 'external' ? '未就绪' : r.done ? (r.ok ? '已完成' : '失败') : '空闲'
         const kind = r.running ? (r.paused ? 'pause' : 'done') : r.done ? (r.ok ? 'done' : 'fail') : 'cancel'
         const job = String(r.jobId ?? '')
-        const jobKind = r.kind === 'compose' ? 'compose' : 'publish'
         const short = job.length > 12 ? job.slice(0, 12) + '…' : job
         const inputName = (r.input ?? '').split('/').pop() ?? ''
-        let modeLabel = jobKind === 'compose' ? '包装合成' : '单路'
+        let modeLabel = jobKind === 'compose' ? '包装合成' : jobKind === 'external' ? (r.running ? '在线接管' : '流配置') : '单路'
         if (r._abrIndex !== undefined) modeLabel = `ABR-${r._abrIndex + 1}`
         else if (r._isAbrChild) modeLabel = 'ABR子任务'
         const progressText = r.running
-          ? (jobKind === 'compose' && typeof r.framesEncoded === 'number' ? `${r.framesEncoded} 帧` : `${r.progress ?? 0}%`)
+          ? (jobKind === 'compose' && typeof r.framesEncoded === 'number' ? `${r.framesEncoded} 帧` : jobKind === 'external' ? `观看 ${r._mtxReaders ?? 0}` : `${r.progress ?? 0}%`)
           : (r.done ? (r.ok ? '已完成' : '失败') : '')
         const specParts = [
           r.videoBitrate ? fmtBitrate(r.videoBitrate) : '',
           r.width && r.height ? `${r.width}×${r.height}` : '',
           r.fps ? `${r.fps}fps` : '',
         ].filter(Boolean)
-        const specText = specParts.length ? specParts.join(' · ') : '默认参数'
-        const isCurrent = currentJobId === job
+        const specText = specParts.length ? specParts.join(' · ') : (jobKind === 'external' ? 'MediaMTX 在线流' : '默认参数')
+        const isCurrent = currentJobId === job || (jobKind === 'external' && viewers?.path === path)
         return `
           <div class="xm-clip-card" style="flex-direction:column;align-items:stretch;gap:6px">
             <div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:nowrap">
@@ -2154,7 +2267,7 @@ const plugin: UiPanelDef = {
             ${r.error ? `<div style="font-size:11px;color:var(--st-red);word-break:break-word">⚠ ${escHtml(String(r.error))}</div>` : ''}
             <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
               <button type="button" class="btn ${isCurrent ? 'primary' : ''}" style="white-space:nowrap" data-pool-watch="${escHtml(path)}" data-pool-job="${escHtml(job)}" data-pool-kind="${jobKind}" title="把这一路接到上方画面">▶ 观看</button>
-              ${r.running ? `<button type="button" class="btn danger" style="white-space:nowrap" data-pool-stop="${escHtml(job)}" data-pool-kind="${jobKind}">■ 停播</button>` : ''}
+              ${r.running ? `<button type="button" class="btn danger" style="white-space:nowrap" data-pool-stop="${escHtml(job)}" data-pool-kind="${jobKind}" data-pool-path="${escHtml(path)}">■ 停播</button>` : ''}
               ${(!r.running && ((r.done && !r.ok) || r.error)) ? `<button type="button" class="btn cp-diag-btn" style="white-space:nowrap" data-pool-diag="${escHtml(job)}" data-pool-path="${escHtml(path)}" data-pool-err="${escHtml(String(r.error ?? '任务失败'))}">✨ 诊断</button>` : ''}
               <span class="xm-clip-meta" style="margin:0 0 0 auto;font-size:10.5px;white-space:nowrap" title="${escHtml(job)}">${escHtml(short)}</span>
             </div>
@@ -2165,10 +2278,11 @@ const plugin: UiPanelDef = {
 
     const refreshPool = async (): Promise<void> => {
       try {
-        const [pubRes, compRes, evRes] = await Promise.allSettled([
+        const [pubRes, compRes, evRes, mtxRes] = await Promise.allSettled([
           call<PublishStatus[]>('xmedia.publish.jobs'),
           call<PublishStatus[]>('xmedia.compose.jobs'),
           call<Array<{ type?: string; jobId?: string; ok?: boolean; error?: string }>>('xmedia.events'),
+          call<{ paths?: Array<{ name: string; ready?: boolean; source?: string | null; readers?: number; record?: boolean }> }>('mediamtx.paths.list'),
         ])
         if (evRes.status === 'fulfilled' && Array.isArray(evRes.value)) {
           for (const ev of evRes.value) {
@@ -2183,7 +2297,7 @@ const plugin: UiPanelDef = {
             }
           }
         }
-        if (pubRes.status === 'rejected' && compRes.status === 'rejected') {
+        if (pubRes.status === 'rejected' && compRes.status === 'rejected' && mtxRes.status === 'rejected') {
           const msg = pubRes.reason instanceof Error ? pubRes.reason.message : String(pubRes.reason)
           renderPool({ error: msg })
           return
@@ -2194,7 +2308,28 @@ const plugin: UiPanelDef = {
         const compRows = compRes.status === 'fulfilled' && Array.isArray(compRes.value)
           ? compRes.value.map((r) => ({ ...r, kind: 'compose' as const }))
           : []
-        renderPool([...pubRows, ...compRows])
+        const engineKnownPaths = new Set(
+          [...pubRows, ...compRows]
+            .map((r) => poolPathOf(r))
+            .filter((p) => p !== '—'),
+        )
+        const mtxPaths = mtxRes.status === 'fulfilled' && Array.isArray(mtxRes.value?.paths) ? mtxRes.value.paths : []
+        lastMtxPaths = new Set(mtxPaths.map((p) => p.name).filter((n): n is string => Boolean(n)))
+        const extRows: PublishStatus[] = mtxPaths
+          .filter((p) => p.name && !engineKnownPaths.has(p.name))
+          .map((p) => ({
+            kind: 'external' as const,
+            jobId: `mtx:${p.name}`,
+            running: p.ready === true,
+            done: false,
+            ok: p.ready === true,
+            input: p.source || (p.ready === true ? 'MediaMTX 在线流' : '未就绪路径'),
+            output: `rtmp://127.0.0.1:1935/${p.name}`,
+            viewers: { path: p.name },
+            _mtxReaders: p.readers ?? 0,
+            _mtxRecord: p.record === true,
+          }))
+        renderPool([...pubRows, ...compRows, ...extRows])
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
         renderPool({ error: msg })
@@ -2206,9 +2341,17 @@ const plugin: UiPanelDef = {
       const stopBtn = target?.closest<HTMLButtonElement>('button[data-pool-stop]')
       if (stopBtn) {
         const job = stopBtn.dataset.poolStop ?? ''
-        const stopVerb = stopBtn.dataset.poolKind === 'compose' ? 'xmedia.compose.stop' : 'xmedia.publish.stop'
-        show(await call(stopVerb, { jobId: job }))
-        if (currentJobId === job) { stopViewer(); currentJobId = null; currentJobKind = 'publish'; void refreshPublish() }
+        if (stopBtn.dataset.poolKind === 'external') {
+          const p = stopBtn.dataset.poolPath ?? ''
+          await kickMtxPublisher(p)
+          show({ ok: true, kicked: p })
+        } else {
+          const stopVerb = stopBtn.dataset.poolKind === 'compose' ? 'xmedia.compose.stop' : 'xmedia.publish.stop'
+          show(await call(stopVerb, { jobId: job }))
+        }
+        if (currentJobId === job || (stopBtn.dataset.poolKind === 'external' && viewers?.path === stopBtn.dataset.poolPath)) {
+          stopViewer(); currentJobId = null; currentJobKind = 'publish'; void refreshPublish()
+        }
         currentMultiJobIds = currentMultiJobIds.filter((j) => j !== job)
         void refreshPool()
         return
@@ -2227,10 +2370,13 @@ const plugin: UiPanelDef = {
       const watchBtn = target?.closest<HTMLButtonElement>('button[data-pool-watch]')
       if (watchBtn) {
         currentJobId = watchBtn.dataset.poolJob || null
-        currentJobKind = watchBtn.dataset.poolKind === 'compose' ? 'compose' : 'publish'
+        currentJobKind = watchBtn.dataset.poolKind === 'compose' ? 'compose' : watchBtn.dataset.poolKind === 'external' ? 'external' : 'publish'
         const watchPath = watchBtn.dataset.poolWatch ?? ''
         const v = await call<ViewersInfo>('xmedia.publish.viewers', { path: watchPath })
         if (v && !v.error) { viewers = v; renderUrls() }
+        if (statusTimer === null && cfg.monitor.enabled) {
+          statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+        }
         void watch(watchPath)
         void refreshPublish()
       }
@@ -2354,7 +2500,27 @@ const plugin: UiPanelDef = {
     $('auth-ip-white').addEventListener('input', (e) => { cfg.auth.ipWhitelist = (e.target as HTMLInputElement).value; saveConfig(cfg) })
     $('auth-ip-black').addEventListener('input', (e) => { cfg.auth.ipBlacklist = (e.target as HTMLInputElement).value; saveConfig(cfg) })
 
-    $('rec-enabled').addEventListener('change', (e) => { cfg.record.enabled = (e.target as HTMLInputElement).checked; saveConfig(cfg) })
+    const syncLiveRecording = async (enabled: boolean): Promise<void> => {
+      const recChk = el.querySelector<HTMLInputElement>('#rec-enabled')
+      if (recChk) recChk.checked = enabled
+      el.querySelector('#studio-rec-pill')?.classList.toggle('active', enabled)
+      const activePath = viewers?.path || ''
+      if (!activePath) return
+      try {
+        const patchRes = await call<{ error?: unknown }>('mediamtx.config.paths.patch', { name: activePath, record: enabled })
+        if (patchRes?.error) {
+          await call('mediamtx.config.paths.add', { name: activePath, record: enabled })
+        }
+      } catch {
+        await call('mediamtx.config.paths.add', { name: activePath, record: enabled }).catch(() => undefined)
+      }
+    }
+    $('rec-enabled').addEventListener('change', (e) => {
+      cfg.record.enabled = (e.target as HTMLInputElement).checked
+      saveConfig(cfg)
+      void syncLiveRecording(cfg.record.enabled)
+      pushStudioEvent('record', 'REC', cfg.record.enabled ? '已开启录制' : '已关闭录制', cfg.record.format)
+    })
     $('rec-format').addEventListener('change', (e) => { cfg.record.format = (e.target as HTMLSelectElement).value; saveConfig(cfg) })
     $('rec-seg').addEventListener('input', (e) => { cfg.record.segmentDuration = parseInt((e.target as HTMLInputElement).value, 10) || 10; saveConfig(cfg) })
     $('rec-max').addEventListener('input', (e) => { cfg.record.maxDuration = parseInt((e.target as HTMLInputElement).value, 10) || 0; saveConfig(cfg) })
@@ -2424,6 +2590,7 @@ const plugin: UiPanelDef = {
         $<HTMLInputElement>('loop').checked = cfg.loop
         const recChk = el.querySelector<HTMLInputElement>('#rec-enabled')
         if (recChk) recChk.checked = cfg.record.enabled
+        el.querySelector('#studio-rec-pill')?.classList.toggle('active', cfg.record.enabled)
         saveConfig(cfg)
         renderTranscodePanel(cfg)
         syncCustomInputs()
@@ -2568,9 +2735,7 @@ const plugin: UiPanelDef = {
         } else if (act === 'toggle-rec') {
           cfg.record.enabled = !cfg.record.enabled
           saveConfig(cfg)
-          const recChk = el.querySelector<HTMLInputElement>('#rec-enabled')
-          if (recChk) recChk.checked = cfg.record.enabled
-          btn.classList.toggle('active', cfg.record.enabled)
+          void syncLiveRecording(cfg.record.enabled)
           pushStudioEvent('record', 'REC', cfg.record.enabled ? '已开启录制' : '已关闭录制', cfg.record.format)
         }
       })
@@ -2582,12 +2747,30 @@ const plugin: UiPanelDef = {
       if (!pill) return
       const watchPath = pill.dataset.streamPath ?? ''
       const jobId = pill.dataset.streamJob ?? ''
+      const isRunning = pill.dataset.streamRunning === '1'
       if (!watchPath || watchPath === '—') return
       currentJobId = jobId || null
-      currentJobKind = pill.dataset.streamKind === 'compose' ? 'compose' : 'publish'
+      currentJobKind = pill.dataset.streamKind === 'compose' ? 'compose' : pill.dataset.streamKind === 'external' ? 'external' : 'publish'
       renderStreamPills()
-      void watch(watchPath)
-      void refreshPublish()
+      void (async () => {
+        const v = await call<ViewersInfo>('xmedia.publish.viewers', { path: watchPath })
+        if (v && !v.error) { viewers = v; renderUrls() }
+        if (!isRunning) {
+          if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+          stopViewer()
+          setBadge('未就绪', 'cancel')
+          $('live-progress').style.width = '0%'
+          $('live-metric').textContent = `${watchPath} · 未就绪`
+          $('stop').style.display = 'none'
+          note(`${watchPath} 当前未就绪或已结束，无可用画面。`, false)
+          return
+        }
+        if (statusTimer === null && cfg.monitor.enabled) {
+          statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+        }
+        await watch(watchPath)
+        await refreshPublish()
+      })()
     })
 
     const updateTlClock = (): void => {
@@ -2621,6 +2804,23 @@ const plugin: UiPanelDef = {
       if (status && !status.error && status.running) {
         if (statusTimer === null) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
         await watch()
+      } else {
+        const firstLive = lastPoolRows.find((r) => r.running)
+        if (firstLive) {
+          currentJobId = firstLive.jobId ?? null
+          currentJobKind = firstLive.kind === 'compose' ? 'compose' : firstLive.kind === 'external' ? 'external' : 'publish'
+          const watchPath = poolPathOf(firstLive)
+          if (statusTimer === null && cfg.monitor.enabled) {
+            statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+          }
+          renderStreamPills()
+          if (watchPath && watchPath !== '—') {
+            const v = await call<ViewersInfo>('xmedia.publish.viewers', { path: watchPath })
+            if (v && !v.error) { viewers = v; renderUrls() }
+            await watch(watchPath)
+            await refreshPublish()
+          }
+        }
       }
       setInterval(() => {
         if (isLiveVisible()) void checkMtx()

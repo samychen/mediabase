@@ -277,7 +277,7 @@ export function ensureLiveStudioStyles(): void {
     /* Bottom stream source bar */
     .xm-st-sources {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       gap: 8px;
       padding: 8px 12px;
       background: var(--st-glass);
@@ -287,11 +287,11 @@ export function ensureLiveStudioStyles(): void {
     }
     .xm-st-source-list {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 6px;
       flex: 1;
-      overflow-x: auto;
-      padding-bottom: 2px;
+      min-width: 0;
     }
     .xm-st-src-pill {
       display: inline-flex;

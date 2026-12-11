@@ -282,11 +282,13 @@ const plugin: UiPanelDef = {
     let pathSearch = ''
     let pathFilter = ''
     let lastApiRttMs: number | undefined = undefined
+    const selectedPaths = new Set<string>()
     const prevPathSample = new Map<string, { inBytes: number; outBytes: number; ts: number }>()
     const prevSessSample = new Map<string, { bytes: number; ts: number }>()
 
     const updateBatchButtons = (): void => {
-      const checked = $id(el, 'stream-body').querySelectorAll('.path-check:checked')
+      const allBoxes = $id(el, 'stream-body').querySelectorAll<HTMLInputElement>('.path-check')
+      const checked = $id(el, 'stream-body').querySelectorAll<HTMLInputElement>('.path-check:checked')
       const bar = $id(el, 'batch-bar')
       const count = $id(el, 'batch-count')
       if (checked.length > 0) {
@@ -295,7 +297,7 @@ const plugin: UiPanelDef = {
       } else {
         bar.style.display = 'none'
       }
-      $id<HTMLInputElement>(el, 'select-all-paths').checked = checked.length > 0 && checked.length === allPaths.length
+      $id<HTMLInputElement>(el, 'select-all-paths').checked = allBoxes.length > 0 && checked.length === allBoxes.length
     }
 
     const applyPathFilters = (): void => {
@@ -314,11 +316,12 @@ const plugin: UiPanelDef = {
       const body = $id(el, 'stream-body')
       if (filtered.length === 0) {
         body.innerHTML = '<tr><td colspan="10">无匹配路径</td></tr>'
+        updateBatchButtons()
         return
       }
       body.innerHTML = filtered.map((p) => `
         <tr data-path="${p.name}">
-          <td><input type="checkbox" class="path-check" data-path="${p.name}"></td>
+          <td><input type="checkbox" class="path-check" data-path="${p.name}" ${selectedPaths.has(p.name) ? 'checked' : ''}></td>
           <td class="path">${p.name}</td>
           <td><span class="badge ${p.ready ? 'done' : 'pause'}">${p.ready ? '就绪' : '未就绪'}</span></td>
           <td>${p.sourceType ?? '—'}</td>
@@ -354,6 +357,10 @@ const plugin: UiPanelDef = {
         prevPathSample.set(p.name, { inBytes: inB, outBytes: outB, ts: now })
         return { ...p, inboundBps: inBps, outboundBps: outBps }
       })
+      const liveNames = new Set(allPaths.map((p) => p.name))
+      for (const name of Array.from(selectedPaths)) {
+        if (!liveNames.has(name)) selectedPaths.delete(name)
+      }
       applyPathFilters()
     }
 
@@ -587,20 +594,24 @@ const plugin: UiPanelDef = {
 
     const batchPatchPaths = async (patch: { record: boolean }): Promise<void> => {
       const checked = $id(el, 'stream-body').querySelectorAll<HTMLInputElement>('.path-check:checked')
-      for (const cb of checked) {
-        try { await call('mediamtx.config.paths.patch', { name: cb.dataset.path, ...patch }) } catch (e) { show({ error: `批量修改 ${cb.dataset.path ?? ''} 失败: ${String(e)}` }) }
+      const names = Array.from(checked).map((cb) => cb.dataset.path).filter((n): n is string => !!n)
+      for (const name of names) {
+        try { await call('mediamtx.config.paths.patch', { name, ...patch }) } catch (e) { show({ error: `批量修改 ${name} 失败: ${String(e)}` }) }
       }
-      show({ ok: true, message: `已对 ${checked.length} 条路径应用 ${patch.record ? '开启' : '关闭'}录制` })
+      show({ ok: true, message: `已对 ${names.length} 条路径应用 ${patch.record ? '开启' : '关闭'}录制` })
+      selectedPaths.clear()
       await refreshPaths()
     }
 
     const batchDeletePaths = async (): Promise<void> => {
       const checked = $id(el, 'stream-body').querySelectorAll<HTMLInputElement>('.path-check:checked')
-      if (!confirm(`确定删除 ${checked.length} 条路径？此操作不可恢复。`)) return
-      for (const cb of checked) {
-        try { await call('mediamtx.config.paths.delete', { name: cb.dataset.path }) } catch (e) { show({ error: `删除 ${cb.dataset.path ?? ''} 失败: ${String(e)}` }) }
+      const names = Array.from(checked).map((cb) => cb.dataset.path).filter((n): n is string => !!n)
+      if (!confirm(`确定删除 ${names.length} 条路径？此操作不可恢复。`)) return
+      for (const name of names) {
+        try { await call('mediamtx.config.paths.delete', { name }) } catch (e) { show({ error: `删除 ${name} 失败: ${String(e)}` }) }
+        selectedPaths.delete(name)
       }
-      show({ ok: true, message: `已删除 ${checked.length} 条路径` })
+      show({ ok: true, message: `已删除 ${names.length} 条路径` })
       await refreshPaths()
     }
 
@@ -783,7 +794,13 @@ const plugin: UiPanelDef = {
         return
       }
       const delBtn = target?.closest<HTMLButtonElement>('button[data-del]')
-      if (delBtn) { show(await call('mediamtx.config.paths.delete', { name: delBtn.dataset.del })); await refreshPaths(); return }
+      if (delBtn) {
+        const delName = delBtn.dataset.del ?? ''
+        show(await call('mediamtx.config.paths.delete', { name: delName }))
+        if (delName) selectedPaths.delete(delName)
+        await refreshPaths()
+        return
+      }
       const patchBtn = target?.closest<HTMLButtonElement>('button[data-patch]')
       if (patchBtn && patchBtn.dataset.patch) { await openPatchModal(patchBtn.dataset.patch); return }
       const row = target?.closest<HTMLElement>('tr[data-path]')
@@ -795,7 +812,14 @@ const plugin: UiPanelDef = {
     $id(el, 'batch-delete').addEventListener('click', () => { void batchDeletePaths() })
     $id(el, 'select-all-paths').addEventListener('change', (e) => {
       const checked = (e.target as HTMLInputElement).checked
-      el.querySelectorAll<HTMLInputElement>('.path-check').forEach((cb) => { cb.checked = checked })
+      el.querySelectorAll<HTMLInputElement>('.path-check').forEach((cb) => {
+        cb.checked = checked
+        const p = cb.dataset.path
+        if (p) {
+          if (checked) selectedPaths.add(p)
+          else selectedPaths.delete(p)
+        }
+      })
       updateBatchButtons()
     })
     $id(el, 'path-search').addEventListener('input', (e) => { pathSearch = (e.target as HTMLInputElement).value; applyPathFilters() })
@@ -911,7 +935,15 @@ const plugin: UiPanelDef = {
     $id(el, 'export-json').addEventListener('click', () => { void exportJSON() })
 
     el.addEventListener('change', (e) => {
-      if ((e.target as HTMLElement | null)?.matches('.path-check')) updateBatchButtons()
+      const target = e.target as HTMLInputElement | null
+      if (target?.matches('.path-check')) {
+        const p = target.dataset.path
+        if (p) {
+          if (target.checked) selectedPaths.add(p)
+          else selectedPaths.delete(p)
+        }
+        updateBatchButtons()
+      }
     })
 
     const resizeAllCharts = (): void => {

@@ -29,6 +29,9 @@
 #include <GLFW/glfw3.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -127,6 +130,7 @@ struct Args {
   std::string acodec = "aac";
   int abitrate_kbps = 128;
   std::string data_json;
+  std::string control_sock;
   bool visible = true;
   bool loop_file = true;
 };
@@ -150,6 +154,7 @@ Args ParseArgs(int argc, char** argv) {
     else if (std::strcmp(argv[i], "--acodec") == 0 && !v.empty()) a.acodec = v, ++i;
     else if (std::strcmp(argv[i], "--abitrate") == 0) a.abitrate_kbps = std::max(32, std::atoi(v.c_str())), ++i;
     else if (std::strcmp(argv[i], "--data") == 0 && !v.empty()) a.data_json = v, ++i;
+    else if (std::strcmp(argv[i], "--control-sock") == 0 && !v.empty()) a.control_sock = v, ++i;
     else if (std::strcmp(argv[i], "--visible") == 0) a.visible = v != "0", ++i;
     else if (std::strcmp(argv[i], "--loop") == 0) a.loop_file = v != "0", ++i;
   }
@@ -291,6 +296,172 @@ class StdinControlReader {
   }
 
   ControlQueue* queue_ = nullptr;
+  int wake_pipe_[2] = {-1, -1};
+  xb::AtomicFlag stop_;
+  std::thread thread_;
+};
+
+struct LiveStatusShared {
+  std::atomic<int64_t> frames{0};
+  std::atomic<bool> visible{true};
+};
+
+// Unix domain socket control server so a restarted host can reattach to a
+// running xmedia-composer without interrupting the live stream.
+class SocketControlServer {
+ public:
+  SocketControlServer() = default;
+  ~SocketControlServer() { Stop(); }
+
+  bool Start(const std::string& sock_path, ControlQueue* queue, LiveStatusShared* shared) {
+    if (sock_path.empty()) return false;
+    sock_path_ = sock_path;
+    queue_ = queue;
+    shared_ = shared;
+
+    const size_t slash = sock_path.find_last_of('/');
+    if (slash != std::string::npos && slash > 0) {
+      ::mkdir(sock_path.substr(0, slash).c_str(), 0755);
+    }
+    ::unlink(sock_path.c_str());
+
+    listen_fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (listen_fd_ < 0) return false;
+    fcntl(listen_fd_, F_SETFD, FD_CLOEXEC);
+    fcntl(listen_fd_, F_SETFL, O_NONBLOCK);
+
+    struct sockaddr_un addr {};
+    addr.sun_family = AF_UNIX;
+    if (sock_path.size() >= sizeof(addr.sun_path)) {
+      close(listen_fd_);
+      listen_fd_ = -1;
+      return false;
+    }
+    std::strncpy(addr.sun_path, sock_path.c_str(), sizeof(addr.sun_path) - 1);
+    if (::bind(listen_fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0 ||
+        ::listen(listen_fd_, 8) != 0) {
+      close(listen_fd_);
+      listen_fd_ = -1;
+      return false;
+    }
+
+    if (pipe(wake_pipe_) != 0) {
+      wake_pipe_[0] = -1;
+      wake_pipe_[1] = -1;
+    } else {
+      fcntl(wake_pipe_[0], F_SETFD, FD_CLOEXEC);
+      fcntl(wake_pipe_[1], F_SETFD, FD_CLOEXEC);
+    }
+    stop_.Reset();
+    thread_ = std::thread([this]() { Run(); });
+    return true;
+  }
+
+  void Stop() {
+    stop_.Set();
+    if (wake_pipe_[1] >= 0) {
+      const char b = 1;
+      const ssize_t ignored = ::write(wake_pipe_[1], &b, 1);
+      (void)ignored;
+    }
+    if (thread_.joinable()) thread_.join();
+    if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
+    if (wake_pipe_[0] >= 0) { close(wake_pipe_[0]); wake_pipe_[0] = -1; }
+    if (wake_pipe_[1] >= 0) { close(wake_pipe_[1]); wake_pipe_[1] = -1; }
+    if (!sock_path_.empty()) {
+      ::unlink(sock_path_.c_str());
+      sock_path_.clear();
+    }
+  }
+
+ private:
+  void HandleClient(int fd) {
+    std::string buffer;
+    char chunk[4096];
+    struct pollfd pfd { fd, POLLIN, 0 };
+    while (!stop_.IsSet()) {
+      const int pr = ::poll(&pfd, 1, 200);
+      if (pr < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      if (pr == 0) break;
+      if (pfd.revents & (POLLERR | POLLNVAL)) break;
+      if (!(pfd.revents & POLLIN)) {
+        if (pfd.revents & POLLHUP) break;
+        continue;
+      }
+      const ssize_t n = ::read(fd, chunk, sizeof(chunk));
+      if (n <= 0) break;
+      buffer.append(chunk, static_cast<size_t>(n));
+      size_t nl;
+      while ((nl = buffer.find('\n')) != std::string::npos) {
+        std::string line = buffer.substr(0, nl);
+        buffer.erase(0, nl + 1);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        if (line == "STATUS") {
+          const int64_t f = shared_ ? shared_->frames.load() : 0;
+          const int vis = (shared_ && shared_->visible.load()) ? 1 : 0;
+          char resp[128];
+          const int len = std::snprintf(resp, sizeof(resp), "STATUS\tlive\t%lld\t%d\n",
+                                        static_cast<long long>(f), vis);
+          if (len > 0) {
+            const ssize_t ignored = ::write(fd, resp, static_cast<size_t>(len));
+            (void)ignored;
+          }
+          continue;
+        }
+        if (line == "STOP") {
+          const char ok[] = "OK\n";
+          const ssize_t ignored = ::write(fd, ok, sizeof(ok) - 1);
+          (void)ignored;
+          g_stop.Set();
+          return;
+        }
+        const size_t tab = line.find('\t');
+        if (tab != std::string::npos && queue_) {
+          queue_->Push(line.substr(0, tab), line.substr(tab + 1));
+          const char ok[] = "OK\n";
+          const ssize_t ignored = ::write(fd, ok, sizeof(ok) - 1);
+          (void)ignored;
+        }
+      }
+    }
+  }
+
+  void Run() {
+    xb::platform_thread::SetName("xmedia-sock");
+    while (!stop_.IsSet()) {
+      struct pollfd fds[2];
+      nfds_t nfds = 1;
+      fds[0].fd = listen_fd_;
+      fds[0].events = POLLIN;
+      fds[0].revents = 0;
+      if (wake_pipe_[0] >= 0) {
+        fds[1].fd = wake_pipe_[0];
+        fds[1].events = POLLIN;
+        fds[1].revents = 0;
+        nfds = 2;
+      }
+      const int pr = ::poll(fds, nfds, 100);
+      if (pr < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      if (nfds == 2 && (fds[1].revents & POLLIN)) break;
+      if (!(fds[0].revents & POLLIN)) continue;
+      const int cfd = ::accept(listen_fd_, nullptr, nullptr);
+      if (cfd < 0) continue;
+      HandleClient(cfd);
+      close(cfd);
+    }
+  }
+
+  std::string sock_path_;
+  ControlQueue* queue_ = nullptr;
+  LiveStatusShared* shared_ = nullptr;
+  int listen_fd_ = -1;
   int wake_pipe_[2] = {-1, -1};
   xb::AtomicFlag stop_;
   std::thread thread_;
@@ -978,8 +1149,18 @@ int main(int argc, char** argv) {
   }
 
   ControlQueue control_queue;
+  LiveStatusShared live_status;
+  live_status.visible.store(overlay_visible);
   StdinControlReader stdin_reader;
   stdin_reader.Start(&control_queue);
+  SocketControlServer socket_server;
+  if (!args.control_sock.empty()) {
+    if (socket_server.Start(args.control_sock, &control_queue, &live_status)) {
+      std::fprintf(stderr, "[xmedia-composer] control socket ready: %s\n", args.control_sock.c_str());
+    } else {
+      std::fprintf(stderr, "[xmedia-composer] warning: failed to bind control socket %s\n", args.control_sock.c_str());
+    }
+  }
 
   EmitStatus("live", 0);
   const xb::TimeTicks stream_start = xb::TimeTicks::Now();
@@ -1128,19 +1309,23 @@ int main(int argc, char** argv) {
         }
       } else if (cmd.kind == "OVERLAY_VISIBLE") {
         overlay_visible = cmd.payload != "0" && cmd.payload != "false";
+        live_status.visible.store(overlay_visible);
         scene->SetLayerVisible(overlay_layer, overlay_visible);
       } else if (cmd.kind == "OVERLAY_URL") {
         if (cmd.payload.empty()) {
           overlay_visible = false;
+          live_status.visible.store(false);
           scene->SetLayerVisible(overlay_layer, false);
         } else if (cef_layer) {
           cef_layer->LoadUrl(cmd.payload);
           last_uploaded_ov.reset();
           overlay_visible = true;
+          live_status.visible.store(true);
           scene->SetLayerVisible(overlay_layer, true);
         } else if (start_cef(cmd.payload)) {
           last_uploaded_ov.reset();
           overlay_visible = true;
+          live_status.visible.store(true);
           scene->SetLayerVisible(overlay_layer, true);
         }
       }
@@ -1229,6 +1414,7 @@ int main(int argc, char** argv) {
 
     ++frame_index;
     ++encoded_frames;
+    live_status.frames.store(encoded_frames);
     ++perf_frames;
     if (encoded_frames % std::max(1, args.fps) == 0) {
       EmitStatus("live", encoded_frames);
@@ -1269,6 +1455,7 @@ int main(int argc, char** argv) {
     }
   }
 
+  socket_server.Stop();
   stdin_reader.Stop();
   {
     xb::AutoLock lk(enc_lock);

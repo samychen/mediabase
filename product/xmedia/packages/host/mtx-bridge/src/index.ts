@@ -12,9 +12,9 @@
 // and its published route table; no third-party console's code was read.
 
 import { existsSync, readFileSync } from 'node:fs'
-import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdir, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { mkdir, readdir, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { parse, z, type Schema } from '@mediabase/schema'
@@ -543,6 +543,31 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     }
   }
 
+  // Operator-deleted paths that MediaMTX may briefly retain as unready all_others
+  // runtime entries (e.g. while hlsAlwaysRemux keeps the muxer alive).
+  const dismissedPaths = new Set<string>()
+
+  async function deletePath(pathName: string): Promise<void> {
+    try {
+      await mtx('DELETE', `/v3/config/paths/delete/${encodeURIComponent(pathName)}`)
+    } catch (e) {
+      // Dynamic all_others paths have no dedicated config entry (MediaMTX answers 404).
+      if (!(e instanceof RpcError && e.code === RpcCode.NOT_FOUND)) throw e
+    }
+    try {
+      const sessions = await listSessions(SESSION_KINDS)
+      for (const s of sessions) {
+        if (s.path !== pathName) continue
+        const route = SESSION_KICK_ROUTE[s.kind]
+        if (route !== null) {
+          await mtx('POST', `${route}${encodeURIComponent(s.id)}`).catch(() => undefined)
+        }
+      }
+    } catch { /* best-effort */ }
+    dismissedPaths.add(pathName)
+    log.info(`path deleted: ${pathName}`)
+  }
+
   /** Runtime paths + the config's record flags, merged into PathRows. */
   async function listPaths(): Promise<PathRow[]> {
     interface Page { items?: unknown[] }
@@ -564,9 +589,22 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     }
     const rows: PathRow[] = []
     for (const item of runtime.items ?? []) {
-      const pathName = (item as { name?: string })?.name ?? ''
-      const row = toPathRow(item, confFacts.get(pathName) ?? { record: false })
-      if (row !== null) rows.push(row)
+      const raw = item as { name?: string; confName?: string } | null
+      const pathName = raw?.name ?? ''
+      const confName = typeof raw?.confName === 'string' ? raw.confName : ''
+      const conf = confFacts.get(pathName)
+        ?? (confName !== '' ? confFacts.get(confName) : undefined)
+        ?? { record: false }
+      const row = toPathRow(item, conf)
+      if (row !== null) {
+        const hasDedicatedConfig = confFacts.has(row.name)
+        if (row.ready || hasDedicatedConfig) {
+          dismissedPaths.delete(row.name)
+        } else if (row.readers === 0 && (dismissedPaths.has(row.name) || row.confName === 'all_others')) {
+          continue
+        }
+        rows.push(row)
+      }
     }
     return rows
   }
@@ -692,8 +730,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     params: z.object({ name: z.string().min(1).required() }),
     result: OkS,
     handler: async (p) => {
-      await mtx('DELETE', `/v3/config/paths/delete/${encodeURIComponent(p.name)}`)
-      log.info(`path deleted: ${p.name}`)
+      await deletePath(p.name)
       return OK
     },
   })
@@ -847,6 +884,116 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
           }
         }
       }
+      // MediaMTX's segment delete API only unlinks files it still indexes and
+      // leaves empty per-path subdirectories (and orphaned recordings from
+      // disabled/removed paths) behind on disk. For a local MediaMTX server,
+      // clean up .DS_Store, stale orphaned recording files (>5s old so active
+      // recordings are never touched), and empty subdirectories.
+      try {
+        const host = new URL(activeServer().url).hostname
+        if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]') {
+          const baseDirs = new Set<string>([
+            dirname(mtxConfigFile),
+            process.cwd(),
+          ])
+          // An external MediaMTX process may have been started from a different
+          // working directory than the host (e.g. a parent workspace folder).
+          // Discover its actual cwd so relative recordPath resolves accurately.
+          try {
+            const lsofOut = await new Promise<string>((res) => {
+              execFile('lsof', ['-a', '-d', 'cwd', '-Fn', '-c', 'mediamtx'], { timeout: 2000 }, (err, stdout) => {
+                res(err ? '' : String(stdout))
+              })
+            })
+            for (const line of lsofOut.split('\n')) {
+              if (line.startsWith('n/')) {
+                const dir = line.slice(1).trim()
+                if (dir !== '') baseDirs.add(dir)
+              }
+            }
+          } catch { /* best-effort cwd discovery */ }
+
+          const rootSet = new Set<string>()
+          for (const base of baseDirs) {
+            rootSet.add(resolve(base, 'recordings'))
+          }
+          try {
+            const defaults = await mtx<Record<string, unknown>>('GET', '/v3/config/pathdefaults/get')
+            if (typeof defaults.recordPath === 'string' && defaults.recordPath.trim() !== '') {
+              const prefix = defaults.recordPath.split('%')[0]?.replace(/\/+$/, '') ?? ''
+              if (prefix !== '' && prefix !== '.') {
+                if (isAbsolute(prefix)) {
+                  rootSet.add(resolve(prefix))
+                } else {
+                  for (const base of baseDirs) {
+                    rootSet.add(resolve(base, prefix))
+                  }
+                }
+              }
+            }
+          } catch { /* best-effort recordPath discovery */ }
+
+          const staleCutoffMs = Date.now() - 5000
+          const pruneRecordingDir = async (dir: string, removeSelf: boolean): Promise<boolean> => {
+            let entries
+            try {
+              entries = await readdir(dir, { withFileTypes: true })
+            } catch {
+              return false
+            }
+            let remaining = 0
+            for (const entry of entries) {
+              const full = join(dir, entry.name)
+              if (entry.isDirectory()) {
+                const removed = await pruneRecordingDir(full, true)
+                if (!removed) remaining += 1
+              } else if (entry.isFile() && entry.name === '.DS_Store') {
+                try {
+                  await unlink(full)
+                } catch {
+                  remaining += 1
+                }
+              } else if (removeSelf && entry.isFile() && /\.(mp4|fmp4|ts)$/i.test(entry.name)) {
+                try {
+                  const st = await stat(full)
+                  if (st.mtimeMs < staleCutoffMs) {
+                    await unlink(full)
+                    segments += 1
+                    deleted += 1
+                  } else {
+                    remaining += 1
+                  }
+                } catch {
+                  remaining += 1
+                }
+              } else {
+                remaining += 1
+              }
+            }
+            if (remaining === 0 && removeSelf) {
+              try {
+                await rmdir(dir)
+                return true
+              } catch {
+                return false
+              }
+            }
+            return remaining === 0
+          }
+
+          for (const root of rootSet) {
+            if (!existsSync(root)) continue
+            if (p.path !== undefined && p.path !== '') {
+              const target = resolve(root, p.path)
+              if (target.startsWith(`${root}/`)) {
+                await pruneRecordingDir(target, true)
+              }
+            } else {
+              await pruneRecordingDir(root, false)
+            }
+          }
+        }
+      } catch { /* best-effort local directory cleanup */ }
       return { paths: names.length, segments, deleted, failed }
     },
   })
@@ -1131,7 +1278,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     description: 'Delete a stream path.',
     params: z.object({ name: z.string().min(1).required() }),
     execute: async (args) => {
-      await mtx('DELETE', `/v3/config/paths/delete/${encodeURIComponent(String(args.name))}`)
+      await deletePath(String(args.name))
       return { ok: true, name: String(args.name) }
     },
   })

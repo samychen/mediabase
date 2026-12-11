@@ -101,14 +101,14 @@ const checks = checker()
     !!liveSrc?.includes('binaryStale') &&
     !!liveSrc?.includes('请重启宿主服务后再开播'))
 
-  // 回放/同步回放 needs the upstream playback server AND fMP4 recording. If
-  // either is disabled the two panels render but list zero windows — which
-  // reads to the user as "no entry point". Guard the config that makes them real.
+  // 回放/同步回放 needs the upstream playback server AND fMP4 recordFormat;
+  // default recording is OFF (on-demand per path) so unrecorded pushes do not
+  // silently fill disk with .mp4 segments.
   const mtxCfgPath = fileURLToPath(new URL('../mediamtx.yml', import.meta.url))
   const mtxCfg = existsSync(mtxCfgPath) ? readFileSync(mtxCfgPath, 'utf8') : null
-  checks.expect('MediaMTX 开启 playback + fMP4 录制以支持回放/同步回放',
+  checks.expect('MediaMTX 开启 playback + 默认关闭录制(按需 fMP4 录制)',
     !!mtxCfg && /^playback:\s*true/m.test(mtxCfg) &&
-    /^pathDefaults:[\s\S]*?^\s*record:\s*yes/m.test(mtxCfg) &&
+    /^pathDefaults:[\s\S]*?^\s*record:\s*no/m.test(mtxCfg) &&
     /^pathDefaults:[\s\S]*?^\s*recordFormat:\s*fmp4/m.test(mtxCfg))
 
   // The FLV→librtmp reassembler lives in xmedia-kit, outside this repo. This

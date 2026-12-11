@@ -253,9 +253,13 @@ export function toSessionRow(kind: SessionKind, raw: unknown): SessionRow | null
   const path = typeof s.path === 'string' ? s.path : null
   const transport = typeof s.transport === 'string' ? s.transport : null
   const state = typeof s.state === 'string' ? s.state : null
-  const bytes = typeof s.bytesReceived === 'number'
-    ? s.bytesReceived
-    : typeof s.bytesSent === 'number' ? s.bytesSent : null
+  const sent = typeof s.bytesSent === 'number' ? s.bytesSent : null
+  const recv = typeof s.bytesReceived === 'number' ? s.bytesReceived : null
+  const bytes = state === 'read'
+    ? (sent ?? recv)
+    : state === 'publish'
+      ? (recv ?? sent)
+      : (recv !== null && sent !== null ? Math.max(recv, sent) : (recv ?? sent))
   return {
     kind,
     id: s.id,

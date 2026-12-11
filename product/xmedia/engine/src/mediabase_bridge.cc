@@ -39,6 +39,7 @@
 // not the header.
 
 #include <algorithm>
+#include <cerrno>
 #include <climits>
 #include <cstdint>
 #include <cstdio>
@@ -79,6 +80,43 @@ bool g_sandboxed = false;
 // argv[0] of this bridge: the bake/composer binary is probed as a SIBLING of
 // the bridge unless optionsJson names one explicitly.
 std::string g_argv0;
+
+volatile sig_atomic_t g_stop_requested = 0;
+
+void HandleStopSignal(int /*sig*/) {
+  g_stop_requested = 1;
+}
+
+bool ReadStdinLine(std::string* buffer, std::string* line) {
+  for (;;) {
+    const size_t nl = buffer->find('\n');
+    if (nl != std::string::npos) {
+      *line = buffer->substr(0, nl);
+      buffer->erase(0, nl + 1);
+      return true;
+    }
+    if (g_stop_requested) return false;
+    char chunk[4096];
+    const ssize_t n = ::read(STDIN_FILENO, chunk, sizeof(chunk));
+    if (n > 0) {
+      buffer->append(chunk, static_cast<size_t>(n));
+      continue;
+    }
+    if (n == 0) {
+      if (!buffer->empty()) {
+        *line = std::move(*buffer);
+        buffer->clear();
+        return true;
+      }
+      return false;
+    }
+    if (errno == EINTR) {
+      if (g_stop_requested) return false;
+      continue;
+    }
+    return false;
+  }
+}
 
 constexpr size_t kMaxQueuedEvents = 256;
 
@@ -523,8 +561,28 @@ class Bridge {
   }
 
   void TerminateAll() {
+    // Stop offline one-shot bakes, but detach live composes so host restarts
+    // or upgrades never interrupt an active broadcast (the restarted host
+    // reattaches via each composer's Unix control socket).
     TerminateChildJobs(&bakes_lock_, &bakes_, /*send_stop_stdin=*/false);
-    TerminateChildJobs(&composes_lock_, &composes_, /*send_stop_stdin=*/true);
+    DetachComposeJobs();
+  }
+
+  void DetachComposeJobs() {
+    xb::AutoLock lk(composes_lock_);
+    for (auto& [id, job] : composes_) {
+      {
+        xb::AutoLock jlk(job->lock);
+        if (job->stdin_fd >= 0) {
+          close(job->stdin_fd);
+          job->stdin_fd = -1;
+        }
+      }
+      if (job->waiter.joinable()) job->waiter.detach();
+      if (job->reader.joinable()) job->reader.detach();
+      (void)job.release();
+    }
+    composes_.clear();
   }
 
  private:
@@ -1213,6 +1271,11 @@ class Bridge {
       argv.push_back("--data");
       argv.push_back(data_json);
     }
+    const std::string control_sock = JsonStringField(options_json, "controlSock");
+    if (!control_sock.empty()) {
+      argv.push_back("--control-sock");
+      argv.push_back(control_sock);
+    }
     if (!visible) {
       argv.push_back("--visible");
       argv.push_back("0");
@@ -1275,6 +1338,7 @@ class Bridge {
       return Err("ENGINE", raw->snap.error);
     }
     if (pid == 0) {
+      setsid();
       dup2(stdin_pipe[0], 0);
       dup2(stderr_pipe[1], 2);
       close(stdin_pipe[0]);
@@ -1414,6 +1478,12 @@ class Bridge {
 int main(int argc, char** argv) {
   if (argc > 0) g_argv0 = argv[0];
   signal(SIGPIPE, SIG_IGN);
+  struct sigaction sa {};
+  sa.sa_handler = HandleStopSignal;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = 0;
+  sigaction(SIGTERM, &sa, nullptr);
+  sigaction(SIGINT, &sa, nullptr);
 
   bool sandbox = false;
   for (int i = 1; i < argc; ++i) {
@@ -1422,13 +1492,14 @@ int main(int argc, char** argv) {
   g_sandboxed = xmedia_sandbox::ApplySandbox(sandbox);
 
   Bridge bridge;
+  std::string buffer;
   std::string line;
-  while (std::getline(std::cin, line)) {
+  while (ReadStdinLine(&buffer, &line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line.empty()) continue;
     const std::vector<std::string> parts = SplitTabs(line);
     std::cout << bridge.Dispatch(parts) << '\n' << std::flush;
-    if (parts[0] == xmedia_protocol::kQuit.data()) break;
+    if (parts[0] == xmedia_protocol::kQuit.data() || g_stop_requested) break;
   }
   bridge.TerminateAll();
   return 0;
