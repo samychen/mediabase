@@ -243,6 +243,9 @@ int main(int argc, char** argv) {
   // --- GL: hidden window (offscreen composite + readback); the DRAWABLE size
   // is authoritative (HiDPI scales the framebuffer past the logical size).
   GlfwWindowGuard glfw_guard;
+#if defined(__APPLE__) && defined(GLFW_COCOA_MENUBAR)
+  glfwInitHint(GLFW_COCOA_MENUBAR, GLFW_FALSE);
+#endif
   if (glfwInit() != GLFW_TRUE) {
     std::fprintf(stderr, "xmedia-bake: glfwInit failed\n");
     return kExitFailure;

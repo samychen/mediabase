@@ -166,6 +166,12 @@ if(XMEDIA_KIT_SOURCE_DIR
   # Helper.app assembled around the binary; the bundle's MacOS/<bin> path is
   # what the bridge spawns).
   xmedia_assemble_cef_app(xmedia-bake)
+  if(APPLE)
+    add_custom_command(TARGET xmedia-bake POST_BUILD
+      COMMAND /bin/sh -c "/usr/libexec/PlistBuddy -c 'Delete :LSUIElement' \"$1\" 2>/dev/null || true; /usr/libexec/PlistBuddy -c 'Add :LSUIElement bool true' \"$1\"" _ "$<TARGET_FILE_DIR:xmedia-bake>/xmedia-bake.app/Contents/Info.plist"
+      COMMENT "Hide xmedia-bake Dock icon (LSUIElement=true)"
+      VERBATIM)
+  endif()
   if(XMEDIA_DEPS_LIBDIR)
     set_target_properties(xmedia-bake PROPERTIES
         BUILD_RPATH "${XMEDIA_DEPS_LIBDIR}"
