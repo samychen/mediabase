@@ -835,6 +835,10 @@ class Bridge {
             QueueEvent(std::string("{\"type\":\"PublishDone\",\"jobId\":\"") +
                        JsonEscape(jobId) + "\",\"ok\":" + (ok ? "true" : "false") +
                        ",\"error\":\"" + JsonEscape(reason) + "\"}");
+          },
+          [raw](std::string diag) {
+            xb::AutoLock l(raw->lock);
+            if (raw->snap.running) raw->snap.error = std::move(diag);
           });
       raw->delay_job->Start();
       LOG(INFO) << "[xmedia-bridge] program-delay " << input << " -> " << output

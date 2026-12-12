@@ -34,7 +34,8 @@ class ProgramDelayRunner {
                      int delay_sec,
                      bool include_audio,
                      std::function<void(int)> on_progress,
-                     std::function<void(bool ok, std::string error)> on_done);
+                     std::function<void(bool ok, std::string error)> on_done,
+                     std::function<void(std::string diag)> on_diag = nullptr);
   ~ProgramDelayRunner();
 
   ProgramDelayRunner(const ProgramDelayRunner&) = delete;
@@ -69,6 +70,7 @@ class ProgramDelayRunner {
   bool include_audio_ = false;
   std::function<void(int)> on_progress_;
   std::function<void(bool, std::string)> on_done_;
+  std::function<void(std::string)> on_diag_;
 
   std::atomic<bool> cancel_{false};
   std::atomic<bool> paused_{false};

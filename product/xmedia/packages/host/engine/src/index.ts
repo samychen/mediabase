@@ -344,6 +344,7 @@ export interface XmediaDelayStatus {
   delaySec: number
   chunkSec: number
   state: 'buffering' | 'live' | 'stopped' | 'error'
+  bufferProgress?: number | undefined
   startedAt: string
   readyAt: string
   currentJobId?: string | undefined
@@ -2128,17 +2129,18 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       try {
         const st = await publishStatus({ jobId })
         if (st.running) {
+          session.status.bufferProgress = Math.max(0, Math.min(100, Math.round(st.progress)))
           if (st.progress >= 100) {
             if (session.status.state !== 'live') {
               session.status.state = 'live'
               session.status.chunksPublished = 1
-              session.status.error = undefined
               session.status.lastWindowStart = new Date(Date.now() - session.status.delaySec * 1000).toISOString()
               ctx.events.emit('xmedia.delay', { phase: 'live', ...session.status })
             }
+            session.status.error = st.error || undefined
           } else {
             session.status.state = 'buffering'
-            session.status.error = undefined
+            session.status.error = st.error || undefined
           }
         } else if (st.done) {
           session.status.currentJobId = undefined
@@ -2194,6 +2196,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       delaySec,
       chunkSec,
       state: 'buffering',
+      bufferProgress: 0,
       startedAt: new Date(now).toISOString(),
       readyAt: new Date(now + delaySec * 1000).toISOString(),
       currentJobId: pub.jobId,
