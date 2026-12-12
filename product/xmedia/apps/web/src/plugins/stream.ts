@@ -1,6 +1,6 @@
 import { fmtBytes, fmtClock, fmtDay, fmtDur, tracksSummary } from './lib/_lib.js'
 import { MiniChart } from './lib/mini-chart.js'
-import { pushPlaybackToLive } from './lib/replay-tools.js'
+import { escHtml, pushPlaybackToLive } from './lib/replay-tools.js'
 import { encodeSyncPayload, type PlaybackEntry } from './lib/sync-math.js'
 import type { UiPanelDef } from '../types.ts'
 
@@ -685,11 +685,11 @@ const plugin: UiPanelDef = {
       }
       wrap.innerHTML = groups.map((g) => `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--xm-border)">
-          <div><strong>${g.name}</strong> <span class="label" style="font-family:var(--xm-mono)">${g.paths.join(', ')}</span></div>
+          <div><strong>${escHtml(g.name)}</strong> <span class="label" style="font-family:var(--xm-mono)">${escHtml(g.paths.join(', '))}</span></div>
           <div style="display:flex;gap:6px">
-            <button class="btn primary" type="button" data-ig-rec="1" data-ig-name="${g.name}" style="font-size:12px">全组开录</button>
-            <button class="btn" type="button" data-ig-rec="0" data-ig-name="${g.name}" style="font-size:12px">全组停录</button>
-            <button class="btn" type="button" data-ig-del="${g.name}" style="font-size:12px;color:var(--xm-danger)">删除</button>
+            <button class="btn primary" type="button" data-ig-rec="1" data-ig-name="${escHtml(g.name)}" style="font-size:12px">全组开录</button>
+            <button class="btn" type="button" data-ig-rec="0" data-ig-name="${escHtml(g.name)}" style="font-size:12px">全组停录</button>
+            <button class="btn" type="button" data-ig-del="${escHtml(g.name)}" style="font-size:12px;color:var(--xm-danger)">删除</button>
           </div>
         </div>
       `).join('')
@@ -716,12 +716,12 @@ const plugin: UiPanelDef = {
         return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--xm-border)">
           <div>
             <span class="badge ${badgeCls}">${stateLabel}</span>
-            <strong style="font-family:var(--xm-mono);margin-left:6px">${d.sourcePath} → ${d.targetPath}</strong>
-            <span class="label" style="margin-left:6px">延时 ${d.delaySec}s · 已播 ${d.chunksPublished} 段${d.error ? ` · ${d.error}` : ''}</span>
+            <strong style="font-family:var(--xm-mono);margin-left:6px">${escHtml(d.sourcePath)} → ${escHtml(d.targetPath)}</strong>
+            <span class="label" style="margin-left:6px">延时 ${d.delaySec}s · 已播 ${d.chunksPublished} 段${d.error ? ` · ${escHtml(d.error)}` : ''}</span>
           </div>
           <div style="display:flex;gap:6px">
-            <button class="btn" type="button" data-delay-watch="${d.targetPath}" style="font-size:12px">📺 监看</button>
-            ${d.state !== 'stopped' ? `<button class="btn" type="button" data-delay-stop="${d.delayId}" style="font-size:12px;color:var(--xm-danger)">停止</button>` : ''}
+            <button class="btn" type="button" data-delay-watch="${escHtml(d.targetPath)}" style="font-size:12px">📺 监看</button>
+            ${d.state !== 'stopped' ? `<button class="btn" type="button" data-delay-stop="${escHtml(d.delayId)}" style="font-size:12px;color:var(--xm-danger)">停止</button>` : ''}
           </div>
         </div>`
       }).join('')

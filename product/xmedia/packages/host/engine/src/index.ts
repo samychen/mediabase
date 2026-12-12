@@ -2145,6 +2145,10 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
           path: targetPath,
           realtime: true,
         })
+        if (session.stopped || disposed) {
+          await publishStop({ jobId: pub.jobId }).catch(() => undefined)
+          break
+        }
         session.status.currentJobId = pub.jobId
         session.status.error = undefined
         while (!session.stopped && !disposed) {
@@ -2213,6 +2217,12 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       readyAt: new Date(now + delaySec * 1000).toISOString(),
       chunksPublished: 0,
       viewers: viewerUrls(targetPath),
+    }
+    // Prune oldest stopped delay sessions to bound memory growth.
+    const stoppedIds = Array.from(delays.entries()).filter(([, s]) => s.stopped).map(([id]) => id)
+    while (stoppedIds.length >= 10) {
+      const oldId = stoppedIds.shift()
+      if (oldId !== undefined) delays.delete(oldId)
     }
     const session: DelaySession = { status, stopped: false }
     delays.set(delayId, session)
@@ -3110,6 +3120,10 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   ctx.effect(() => () => {
     disposed = true
     for (const s of delays.values()) s.stopped = true
+    delays.clear()
+    for (const r of clipRoutes.values()) r.dispose()
+    clipRoutes.clear()
+    clips.clear()
     for (const dispose of disposers) dispose()
     for (const timer of timers) clearTimeout(timer)
     timers.clear()

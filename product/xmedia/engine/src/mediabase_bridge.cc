@@ -810,6 +810,7 @@ class Bridge {
           const bool ok = static_cast<bool>(status);
           std::string reason;
           if (!ok) reason = status.error().ToString();
+          if (raw->backup_job) raw->backup_job->Cancel();
           {
             xb::AutoLock l(raw->lock);
             raw->snap.running = false;
@@ -893,6 +894,7 @@ class Bridge {
     const std::string jobId = Col(parts, xmedia_protocol::PublishPauseReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
       raw->job->Pause();
+      if (raw->backup_job) raw->backup_job->Pause();
       bool first = false;
       {
         xb::AutoLock l(raw->lock);
@@ -914,6 +916,7 @@ class Bridge {
     const std::string jobId = Col(parts, xmedia_protocol::PublishResumeReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
       raw->job->Resume();
+      if (raw->backup_job) raw->backup_job->Resume();
       bool first = false;
       {
         xb::AutoLock l(raw->lock);

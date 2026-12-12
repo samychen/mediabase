@@ -1,7 +1,7 @@
 import { MsePlayer, isSafariWebKit } from './lib/mse.js'
 import { chainLocate, chainOffsetMs, chainTotalMs } from './lib/chain.js'
 import { fmtDur } from './lib/_lib.js'
-import { addClipMarker, attachPanZoom, isTypingTarget, loadClipMarkers, pushPlaybackToLive, removeClipMarker, runClipExportFlow, type ClipExportPreset, type PanZoomHandle } from './lib/replay-tools.js'
+import { addClipMarker, attachPanZoom, escHtml, isTypingTarget, loadClipMarkers, pushPlaybackToLive, removeClipMarker, runClipExportFlow, type ClipExportPreset, type PanZoomHandle } from './lib/replay-tools.js'
 import type { PlaybackEntry } from './lib/sync-math.js'
 import type { UiPanelDef } from '../types.ts'
 
@@ -158,16 +158,16 @@ const plugin: UiPanelDef = {
       }
       wrap.innerHTML = `<table class="jobs"><thead><tr><th style="width:28px">选</th><th>路径</th><th>区间</th><th>时长</th><th>标签</th><th>操作</th></tr></thead><tbody>` +
         markers.map((m) => `<tr>
-          <td><input type="checkbox" data-mk-chk="${m.id}"></td>
-          <td class="path">${m.path}</td>
+          <td><input type="checkbox" data-mk-chk="${escHtml(m.id)}"></td>
+          <td class="path">${escHtml(m.path)}</td>
           <td class="path">${fmtDur(m.startMs / 1000)} → ${fmtDur(m.endMs / 1000)}</td>
           <td>${fmtDur(m.durationSec)}</td>
-          <td>${m.tag || '—'}</td>
+          <td>${escHtml(m.tag || '—')}</td>
           <td>
-            <button class="btn" type="button" data-mk-jump="${m.id}">定位</button>
-            <button class="btn" type="button" data-mk-export="${m.id}">导出</button>
-            <button class="btn" type="button" data-mk-broadcast="${m.id}" title="将该打点录像窗口实时推入 pgm-replay 播出通道">📡 推入播出通道</button>
-            <button class="btn" type="button" data-mk-del="${m.id}" style="color:var(--xm-danger)">删除</button>
+            <button class="btn" type="button" data-mk-jump="${escHtml(m.id)}">定位</button>
+            <button class="btn" type="button" data-mk-export="${escHtml(m.id)}">导出</button>
+            <button class="btn" type="button" data-mk-broadcast="${escHtml(m.id)}" title="将该打点录像窗口实时推入 pgm-replay 播出通道">📡 推入播出通道</button>
+            <button class="btn" type="button" data-mk-del="${escHtml(m.id)}" style="color:var(--xm-danger)">删除</button>
           </td>
         </tr>`).join('') + '</tbody></table>'
     }

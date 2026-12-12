@@ -1,3 +1,13 @@
+function escHtml(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function setBadgeStatus(el, cls, text) {
+  el.innerHTML = "";
+  const span = document.createElement("span");
+  span.className = `badge ${cls}`;
+  span.textContent = text;
+  el.appendChild(span);
+}
 const STORAGE_MARKERS = "xmedia:replay:markers";
 function loadClipMarkers() {
   try {
@@ -129,7 +139,7 @@ async function runClipExportFlow(opts) {
     return;
   }
   statusEl.style.color = "";
-  statusEl.innerHTML = `<span class="badge run">正在提交 ${valid.length} 段导出（${preset}）…</span>`;
+  setBadgeStatus(statusEl, "run", `正在提交 ${valid.length} 段导出（${preset}）…`);
   const clips = valid.map((m) => ({
     path: m.path.split("+")[0] || m.path,
     startIso: m.startIso,
@@ -216,7 +226,7 @@ async function runClipExportFlow(opts) {
         }
       } else {
         const msg = typeof st.error === "string" && st.error ? st.error : st.cancelled ? "已取消" : "导出失败";
-        statusEl.innerHTML = `<span class="badge fail">${msg}</span>`;
+        setBadgeStatus(statusEl, "fail", msg);
       }
     } catch (e) {
       statusEl.textContent = `查询导出进度失败：${e instanceof Error ? e.message : String(e)}`;
@@ -234,7 +244,7 @@ async function pushPlaybackToLive(opts) {
     const mk = opts.marker;
     if (!mk.startIso || !mk.path) {
       const msg = "该打点缺少录像时间戳（startIso），无法直接推入播出通道。";
-      if (statusEl) statusEl.innerHTML = `<span class="badge fail">${msg}</span>`;
+      if (statusEl) setBadgeStatus(statusEl, "fail", msg);
       return { ok: false, error: msg };
     }
     let playbackBase = "";
@@ -261,12 +271,12 @@ async function pushPlaybackToLive(opts) {
   }
   if (input === "") {
     const msg = "缺少可推流的媒体源地址";
-    if (statusEl) statusEl.innerHTML = `<span class="badge fail">${msg}</span>`;
+    if (statusEl) setBadgeStatus(statusEl, "fail", msg);
     return { ok: false, error: msg };
   }
   if (statusEl) {
     statusEl.style.color = "";
-    statusEl.innerHTML = `<span class="badge run">正在推入播出通道 ${targetPath}…</span>`;
+    setBadgeStatus(statusEl, "run", `正在推入播出通道 ${targetPath}…`);
   }
   try {
     const pub = await call("xmedia.publish.start", {
@@ -298,7 +308,7 @@ async function pushPlaybackToLive(opts) {
   } catch (err) {
     const msg = `推入播出通道失败：${err instanceof Error ? err.message : String(err)}`;
     if (statusEl) {
-      statusEl.innerHTML = `<span class="badge fail">${msg}</span>`;
+      setBadgeStatus(statusEl, "fail", msg);
     }
     return { ok: false, error: msg };
   }
@@ -307,6 +317,7 @@ export {
   addClipMarker as a,
   removeClipMarker as b,
   attachPanZoom as c,
+  escHtml as e,
   isTypingTarget as i,
   loadClipMarkers as l,
   pushPlaybackToLive as p,
