@@ -964,7 +964,11 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       }
       return
     }
-    // Disabling recording: only clean up dynamic path configs we created.
+    // Disabling recording: preserve recording if an active program delay depends on this source.
+    for (const s of delays.values()) {
+      if (!s.stopped && mtxPathFor(s.status.sourcePath) === mtxPath) return
+    }
+    // Only clean up dynamic path configs we created.
     if (!managedRecordPaths.has(mtxPath)) return
     try {
       const delResp = await fetch(`${base}/v3/config/paths/delete/${encoded}`, {
@@ -2131,7 +2135,46 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
         await sleepDelay(nextWindowStartMs - maxStartMs, session)
         if (session.stopped || disposed) break
       }
-      const windowStartIso = new Date(nextWindowStartMs).toISOString()
+      // Check MediaMTX playback index first so we don't spawn futile 404 jobs when source isn't recording yet.
+      let effectiveStartMs = nextWindowStartMs
+      try {
+        const listResp = await fetch(`${playbackBaseUrl()}/list?path=${encodeURIComponent(mtxSrc)}`, {
+          signal: AbortSignal.timeout(3000),
+        })
+        if (!listResp.ok) {
+          session.status.error = `等待源路径 ${sourcePath} 产生录像分段（请确认 ${sourcePath} 正在推流且已开启录制）`
+          await sleepDelay(2000, session)
+          continue
+        }
+        const spans = (await listResp.json()) as Array<{ start?: string; duration?: number }>
+        const targetMs = Math.min(nextWindowStartMs, Date.now() - delaySec * 1000)
+        const matched = Array.isArray(spans)
+          ? spans.find((sp) => {
+              const st = Date.parse(sp.start ?? '')
+              const dur = Number(sp.duration ?? 0) * 1000
+              return Number.isFinite(st) && dur > 0 && st <= targetMs + 1000 && st + dur >= targetMs + 1000
+            })
+          : undefined
+        if (!matched) {
+          const latest = Array.isArray(spans) && spans.length > 0 ? spans[spans.length - 1] : undefined
+          const latestStart = latest ? Date.parse(latest.start ?? '') : NaN
+          const latestDur = latest ? Number(latest.duration ?? 0) * 1000 : 0
+          if (Number.isFinite(latestStart) && latestDur > 0 && latestStart <= Date.now() - delaySec * 1000) {
+            effectiveStartMs = Math.max(latestStart, Date.now() - delaySec * 1000)
+          } else {
+            session.status.error = `等待源路径 ${sourcePath} 缓冲满 ${delaySec}s 录像分段`
+            await sleepDelay(2000, session)
+            continue
+          }
+        } else {
+          effectiveStartMs = Math.max(Date.parse(matched.start ?? ''), targetMs)
+        }
+      } catch (e) {
+        session.status.error = `查询源路径 ${sourcePath} 录像索引失败: ${e instanceof Error ? e.message : String(e)}`
+        await sleepDelay(2000, session)
+        continue
+      }
+      const windowStartIso = new Date(effectiveStartMs).toISOString()
       session.status.lastWindowStart = windowStartIso
       const qs = new URLSearchParams({
         path: mtxSrc,
