@@ -829,7 +829,11 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
       }
       let text: string
       try {
-        const res = await fetch(`${endpoints.metrics}/metrics`, { signal: AbortSignal.timeout(timeoutMs) })
+        const auth = authHeaderFor(activeServer())
+        const res = await fetch(`${endpoints.metrics}/metrics`, {
+          signal: AbortSignal.timeout(timeoutMs),
+          ...(auth !== null ? { headers: { authorization: auth } } : {}),
+        })
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         text = await res.text()
       } catch (e) {

@@ -1431,7 +1431,8 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     }
     const isDelayJob = typeof options.delaySec === 'number' && options.delaySec > 0
     const isRestreamJob = jobId.startsWith('restream-')
-    if (live && !isDelayJob && !isRestreamJob) {
+    const isExtJob = jobId.startsWith('extjob-')
+    if (live && !isDelayJob && !isRestreamJob && !isExtJob) {
       lastJobId = jobId
     }
     ctx.events.emit('xmedia.publish', { phase: 'start', jobId, path: viewers.path, ...status })

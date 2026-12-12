@@ -46,6 +46,7 @@ authInternalUsers:
     ips: []
     permissions:
       - action: api
+      - action: metrics
       - action: publish
       - action: read
       - action: playback
