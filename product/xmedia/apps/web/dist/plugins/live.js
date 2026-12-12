@@ -783,6 +783,7 @@ const genJobId = () => {
   return ((_b = (_a = globalThis.crypto) == null ? void 0 : _a.randomUUID) == null ? void 0 : _b.call(_a)) ?? `live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 };
 const genPath = () => `live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+const isLiveOutput = (output) => typeof output === "string" && /^[a-z][a-z0-9+.-]*:\/\//i.test(output);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const STORAGE_KEY = "xmedia:live:config";
@@ -911,6 +912,7 @@ const plugin = {
     let currentJobKind = "publish";
     let currentMultiJobIds = [];
     let loopIntent = false;
+    let wantPlaying = false;
     let watchingBusy = false;
     let autoRepublishBusy = false;
     let consecutiveAutoRepublishFailures = 0;
@@ -2449,6 +2451,7 @@ const plugin = {
         note("观看地址尚未就绪", true);
         return;
       }
+      wantPlaying = true;
       stopViewer();
       if (!isHlsSupported()) {
         note("此浏览器不支持 HLS 播放", true);
@@ -2475,6 +2478,7 @@ const plugin = {
     async function watch(path, isAutoRepublish = false) {
       const seq = ++watchSeq;
       const live = () => seq === watchSeq;
+      wantPlaying = true;
       watchingBusy = true;
       try {
         const external = typeof path === "string" && path !== "";
@@ -2602,6 +2606,7 @@ const plugin = {
       updateCharts(value);
     };
     const refreshPublish = async () => {
+      var _a2;
       if (currentJobKind === "external") {
         const activePath = (viewers == null ? void 0 : viewers.path) || "";
         if (!activePath) {
@@ -2643,9 +2648,29 @@ const plugin = {
       }
       const statusVerb = currentJobKind === "compose" ? "xmedia.compose.status" : "xmedia.publish.status";
       const value = await call(statusVerb, jobParam());
-      if (value && !value.error && value.jobId) currentJobId = value.jobId;
+      if (!value) {
+        renderPublishState(value);
+        return value;
+      }
+      if (currentJobKind === "publish" && value.output && !isLiveOutput(value.output)) {
+        if (currentJobId && value.jobId === currentJobId) currentJobId = null;
+        return null;
+      }
+      const jobPath = ((_a2 = value.viewers) == null ? void 0 : _a2.path) || poolPathOf(value);
+      const watchingOtherLivePath = Boolean(
+        (viewers == null ? void 0 : viewers.path) && jobPath && jobPath !== "—" && viewers.path !== jobPath && (whep || hlsHandle || lastMtxPaths.has(viewers.path))
+      );
+      if (watchingOtherLivePath) {
+        if (lastMtxPaths.has(viewers.path)) {
+          currentJobKind = "external";
+          currentJobId = `mtx:${viewers.path}`;
+        }
+        return null;
+      }
+      if (!value.error && value.jobId && (currentJobId !== null || value.running)) {
+        currentJobId = value.jobId;
+      }
       renderPublishState(value);
-      if (!value) return value;
       if (value.done && !value.ok && !value.running) {
         if (statusTimer !== null) {
           clearInterval(statusTimer);
@@ -2655,14 +2680,17 @@ const plugin = {
         return value;
       }
       if (!value.error) {
-        viewers = value.viewers ?? viewers;
-        renderUrls();
+        if (value.viewers && (value.running || !(viewers == null ? void 0 : viewers.path))) {
+          viewers = value.viewers;
+          renderUrls();
+        }
         if (!value.running && value.done && value.ok) {
           if (!loopIntent || currentJobKind !== "publish") {
             if (statusTimer !== null) {
               clearInterval(statusTimer);
               statusTimer = null;
             }
+            wantPlaying = false;
             stopViewer();
             note(currentJobKind === "compose" ? "包装合成推流已结束。" : "片源已播完（未开启循环推流）。如需反复播放，请勾选「循环推流」后重新开播。", false);
             return value;
@@ -2789,6 +2817,7 @@ const plugin = {
     };
     const stopAll = async () => {
       watchSeq += 1;
+      wantPlaying = false;
       consecutiveAutoRepublishFailures = 0;
       $("loop").checked = false;
       syncLoopIntent();
@@ -2932,7 +2961,7 @@ const plugin = {
           renderPool({ error: msg });
           return;
         }
-        const pubRows = pubRes.status === "fulfilled" && Array.isArray(pubRes.value) ? pubRes.value.map((r) => ({ ...r, kind: "publish" })) : [];
+        const pubRows = pubRes.status === "fulfilled" && Array.isArray(pubRes.value) ? pubRes.value.filter((r) => isLiveOutput(r.output)).map((r) => ({ ...r, kind: "publish" })) : [];
         const compRows = compRes.status === "fulfilled" && Array.isArray(compRes.value) ? compRes.value.map((r) => ({ ...r, kind: "compose" })) : [];
         const engineKnownPaths = new Set(
           [...pubRows, ...compRows].map((r) => poolPathOf(r)).filter((p) => p !== "—")
@@ -2972,6 +3001,7 @@ const plugin = {
           show(await call(stopVerb, { jobId: job }));
         }
         if (currentJobId === job || stopBtn.dataset.poolKind === "external" && (viewers == null ? void 0 : viewers.path) === stopBtn.dataset.poolPath) {
+          wantPlaying = false;
           stopViewer();
           currentJobId = null;
           currentJobKind = "publish";
@@ -3500,6 +3530,7 @@ const plugin = {
           renderUrls();
         }
         if (!isRunning) {
+          wantPlaying = false;
           if (statusTimer !== null) {
             clearInterval(statusTimer);
             statusTimer = null;
@@ -3540,6 +3571,34 @@ const plugin = {
     };
     const resizeAllCharts = () => {
       for (const ch of Object.values(charts)) ch.resize();
+    };
+    const ensureActivePlayback = () => {
+      var _a2, _b2;
+      if (watchingBusy || !wantPlaying || !(viewers == null ? void 0 : viewers.path)) return;
+      const video = el.querySelector("#video");
+      if (whep) {
+        const st = (_a2 = whep.pc) == null ? void 0 : _a2.connectionState;
+        const ice = (_b2 = whep.pc) == null ? void 0 : _b2.iceConnectionState;
+        if (st === "failed" || st === "closed" || st === "disconnected" || ice === "failed" || ice === "closed" || ice === "disconnected") {
+          void watch(viewers.path);
+          return;
+        }
+        if (video && video.paused && video.srcObject) {
+          void video.play().catch(() => {
+            if (viewers == null ? void 0 : viewers.path) void watch(viewers.path);
+          });
+        }
+        return;
+      }
+      if (hlsHandle) {
+        if (video && video.paused) {
+          void video.play().catch(() => void 0);
+        }
+        return;
+      }
+      if (lastMtxPaths.has(viewers.path)) {
+        void watch(viewers.path);
+      }
     };
     const initialize = async () => {
       await checkMtx();
@@ -3585,13 +3644,17 @@ const plugin = {
         if (id === "live") {
           void checkMtx();
           void refreshPool();
-          requestAnimationFrame(resizeAllCharts);
+          requestAnimationFrame(() => {
+            resizeAllCharts();
+            ensureActivePlayback();
+          });
         }
       });
       document.addEventListener("visibilitychange", () => {
         if (isLiveVisible()) {
           void checkMtx();
           void refreshPool();
+          ensureActivePlayback();
         }
       });
     };

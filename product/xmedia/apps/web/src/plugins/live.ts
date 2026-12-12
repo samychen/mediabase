@@ -230,6 +230,7 @@ const fmtBitrate = (kbps: number): string => (kbps >= 1000 ? (kbps / 1000).toFix
 const fmtResolution = (w: number, h: number): string => (w && h ? `${w}×${h}` : '—')
 const genJobId = (): string => globalThis.crypto?.randomUUID?.() ?? `live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 const genPath = (): string => `live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+const isLiveOutput = (output?: string): boolean => typeof output === 'string' && /^[a-z][a-z0-9+.-]*:\/\//i.test(output)
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 const clamp = (v: number, min: number, max: number): number => Math.max(min, Math.min(max, v))
 
@@ -369,6 +370,7 @@ const plugin: UiPanelDef = {
     let currentJobKind: 'publish' | 'compose' | 'external' = 'publish'
     let currentMultiJobIds: string[] = []
     let loopIntent = false
+    let wantPlaying = false
     let watchingBusy = false
     let autoRepublishBusy = false
     let consecutiveAutoRepublishFailures = 0
@@ -1908,6 +1910,7 @@ const plugin: UiPanelDef = {
 
     function watchHls(): void {
       if (!viewers) { note('观看地址尚未就绪', true); return }
+      wantPlaying = true
       stopViewer()
       if (!isHlsSupported()) { note('此浏览器不支持 HLS 播放', true); return }
       playHls(`HLS 播放（hls.js / 原生，延迟高于 WHEP）· ${viewers.hls ?? ''} · 若提示无流，请先重新「开播」`, false)
@@ -1932,6 +1935,7 @@ const plugin: UiPanelDef = {
     async function watch(path?: string, isAutoRepublish = false): Promise<boolean> {
       const seq = ++watchSeq
       const live = (): boolean => seq === watchSeq
+      wantPlaying = true
       watchingBusy = true
       try {
         const external = typeof path === 'string' && path !== ''
@@ -2081,20 +2085,45 @@ const plugin: UiPanelDef = {
       }
       const statusVerb = currentJobKind === 'compose' ? 'xmedia.compose.status' : 'xmedia.publish.status'
       const value = await call<PublishStatus>(statusVerb, jobParam())
-      if (value && !value.error && value.jobId) currentJobId = value.jobId
+      if (!value) {
+        renderPublishState(value)
+        return value
+      }
+      // Ignore offline local-file transcodes (e.g. started from monitor view)
+      // so they never hijack the live studio player or state.
+      if (currentJobKind === 'publish' && value.output && !isLiveOutput(value.output)) {
+        if (currentJobId && value.jobId === currentJobId) currentJobId = null
+        return null
+      }
+      const jobPath = value.viewers?.path || poolPathOf(value)
+      const watchingOtherLivePath = Boolean(
+        viewers?.path && jobPath && jobPath !== '—' && viewers.path !== jobPath && (whep || hlsHandle || lastMtxPaths.has(viewers.path)),
+      )
+      if (watchingOtherLivePath) {
+        if (lastMtxPaths.has(viewers!.path!)) {
+          currentJobKind = 'external'
+          currentJobId = `mtx:${viewers!.path!}`
+        }
+        return null
+      }
+      if (!value.error && value.jobId && (currentJobId !== null || value.running)) {
+        currentJobId = value.jobId
+      }
       renderPublishState(value)
-      if (!value) return value
       if (value.done && !value.ok && !value.running) {
         if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
         note(`推流已中断：${value.error || '编码/写包失败'}。请重新开播。`, true)
         return value
       }
       if (!value.error) {
-        viewers = value.viewers ?? viewers
-        renderUrls()
+        if (value.viewers && (value.running || !viewers?.path)) {
+          viewers = value.viewers
+          renderUrls()
+        }
         if (!value.running && value.done && value.ok) {
           if (!loopIntent || currentJobKind !== 'publish') {
             if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+            wantPlaying = false
             stopViewer()
             note(currentJobKind === 'compose' ? '包装合成推流已结束。' : '片源已播完（未开启循环推流）。如需反复播放，请勾选「循环推流」后重新开播。', false)
             return value
@@ -2199,6 +2228,7 @@ const plugin: UiPanelDef = {
 
     const stopAll = async (): Promise<void> => {
       watchSeq += 1
+      wantPlaying = false
       consecutiveAutoRepublishFailures = 0
       $<HTMLInputElement>('loop').checked = false
       syncLoopIntent()
@@ -2336,7 +2366,9 @@ const plugin: UiPanelDef = {
           return
         }
         const pubRows = pubRes.status === 'fulfilled' && Array.isArray(pubRes.value)
-          ? pubRes.value.map((r) => ({ ...r, kind: 'publish' as const }))
+          ? pubRes.value
+              .filter((r) => isLiveOutput(r.output))
+              .map((r) => ({ ...r, kind: 'publish' as const }))
           : []
         const compRows = compRes.status === 'fulfilled' && Array.isArray(compRes.value)
           ? compRes.value.map((r) => ({ ...r, kind: 'compose' as const }))
@@ -2383,7 +2415,7 @@ const plugin: UiPanelDef = {
           show(await call(stopVerb, { jobId: job }))
         }
         if (currentJobId === job || (stopBtn.dataset.poolKind === 'external' && viewers?.path === stopBtn.dataset.poolPath)) {
-          stopViewer(); currentJobId = null; currentJobKind = 'publish'; void refreshPublish()
+          wantPlaying = false; stopViewer(); currentJobId = null; currentJobKind = 'publish'; void refreshPublish()
         }
         currentMultiJobIds = currentMultiJobIds.filter((j) => j !== job)
         void refreshPool()
@@ -2809,6 +2841,7 @@ const plugin: UiPanelDef = {
         const v = await call<ViewersInfo>('xmedia.publish.viewers', { path: watchPath })
         if (v && !v.error) { viewers = v; renderUrls() }
         if (!isRunning) {
+          wantPlaying = false
           if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
           stopViewer()
           setBadge('未就绪', 'cancel')
@@ -2848,6 +2881,34 @@ const plugin: UiPanelDef = {
       for (const ch of Object.values(charts)) ch.resize()
     }
 
+    const ensureActivePlayback = (): void => {
+      if (watchingBusy || !wantPlaying || !viewers?.path) return
+      const video = el.querySelector<HTMLVideoElement>('#video')
+      if (whep) {
+        const st = whep.pc?.connectionState
+        const ice = whep.pc?.iceConnectionState
+        if (st === 'failed' || st === 'closed' || st === 'disconnected' || ice === 'failed' || ice === 'closed' || ice === 'disconnected') {
+          void watch(viewers.path)
+          return
+        }
+        if (video && video.paused && video.srcObject) {
+          void video.play().catch(() => {
+            if (viewers?.path) void watch(viewers.path)
+          })
+        }
+        return
+      }
+      if (hlsHandle) {
+        if (video && video.paused) {
+          void video.play().catch(() => undefined)
+        }
+        return
+      }
+      if (lastMtxPaths.has(viewers.path)) {
+        void watch(viewers.path)
+      }
+    }
+
     const initialize = async (): Promise<void> => {
       await checkMtx()
       await refreshViewers()
@@ -2885,13 +2946,17 @@ const plugin: UiPanelDef = {
         if (id === 'live') {
           void checkMtx()
           void refreshPool()
-          requestAnimationFrame(resizeAllCharts)
+          requestAnimationFrame(() => {
+            resizeAllCharts()
+            ensureActivePlayback()
+          })
         }
       })
       document.addEventListener('visibilitychange', () => {
         if (isLiveVisible()) {
           void checkMtx()
           void refreshPool()
+          ensureActivePlayback()
         }
       })
     }

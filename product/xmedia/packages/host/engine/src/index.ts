@@ -763,8 +763,8 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   let helloInfo: { protocol: number; engine: string } | null = null
   // Sandbox engagement, read once from the engine after handshake.
   let sandboxActive = false
-  // Task pool: jobId -> viewers + encoder + original options + input (for retry). Lets many jobs run concurrently.
-  const jobs = new Map<string, { viewers: XmediaViewers; videoCodec: string; options: XmediaPublishStartOptions; input: string }>()
+  // Task pool: jobId -> viewers + encoder + original options + input + live flag. Lets many jobs run concurrently.
+  const jobs = new Map<string, { viewers: XmediaViewers; videoCodec: string; options: XmediaPublishStartOptions; input: string; live: boolean }>()
   // Outputs whose publish.start is still awaiting the engine. The jobs map is
   // only populated AFTER that await resolves, so two starts racing a few ms
   // apart (e.g. a UI double-fire) would both pass the jobs-map guard below and
@@ -1395,7 +1395,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       ])
       status = asPublishStatus(parts, VERB.PUBLISH_START)
       metrics.recordStart(jobId, input)
-      jobs.set(jobId, { viewers, videoCodec, options, input })
+      jobs.set(jobId, { viewers, videoCodec, options, input, live })
     } finally {
       startingOutputs.delete(output)
     }
@@ -1429,7 +1429,11 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
         maxDuration: options.recordMaxDuration ?? 0,
       })
     }
-    lastJobId = jobId
+    const isDelayJob = typeof options.delaySec === 'number' && options.delaySec > 0
+    const isRestreamJob = jobId.startsWith('restream-')
+    if (live && !isDelayJob && !isRestreamJob) {
+      lastJobId = jobId
+    }
     ctx.events.emit('xmedia.publish', { phase: 'start', jobId, path: viewers.path, ...status })
     return { ...status, jobId, viewers, videoCodec }
   }
@@ -1459,16 +1463,21 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     const entry = jobs.get(jobId)
     if (phase !== undefined) {
       ctx.events.emit('xmedia.publish', { phase, jobId, ...status })
-      // Clean up configs on explicit stop
+      // Clean up configs on explicit stop (only for live publishes and when
+      // no other active live job still owns the same MediaMTX path).
       if (phase === 'stop') {
-        const pathKey = entry?.viewers?.path
-        if (pathKey) {
-          authConfigs.delete(pathKey)
-          void syncMtxPathRecording(mtxPathFor(pathKey), { enabled: false })
-        }
         retryConfigs.delete(jobId)
         recordConfigs.delete(jobId)
         jobs.delete(jobId)
+        if (lastJobId === jobId) lastJobId = null
+        const pathKey = entry?.live ? entry.viewers?.path : undefined
+        if (pathKey) {
+          const anotherOwnsPath = Array.from(jobs.values()).some((e) => e.live && e.viewers.path === pathKey)
+          if (!anotherOwnsPath) {
+            authConfigs.delete(pathKey)
+            void syncMtxPathRecording(mtxPathFor(pathKey), { enabled: false })
+          }
+        }
       }
     }
     return {
