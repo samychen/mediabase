@@ -9,7 +9,6 @@ import type { RpcResult, UiPanelDef, UiRegistry, XMediaContext } from './types.t
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!
 const STORAGE_DEV_MODE = 'xmedia:shell:devMode:v1'
-const STORAGE_THEME = 'xmedia:shell:theme:v1'
 
 interface WorkbenchDef {
   id: string
@@ -92,9 +91,10 @@ const call = <T = Record<string, unknown>>(
   else queued.push({ id, method, params })
 })
 
+import { applyGlobalTheme, mountThemePicker } from './themes.ts'
+
 let lastConsoleError = ''
 let devMode = localStorage.getItem(STORAGE_DEV_MODE) === '1'
-let theme: 'light' | 'dark' = localStorage.getItem(STORAGE_THEME) === 'dark' ? 'dark' : 'light'
 let errToastTimer: ReturnType<typeof setTimeout> | null = null
 
 const applyDevMode = (): void => {
@@ -104,24 +104,13 @@ const applyDevMode = (): void => {
   localStorage.setItem(STORAGE_DEV_MODE, devMode ? '1' : '0')
 }
 
-const applyTheme = (): void => {
-  document.documentElement.dataset.theme = theme
-  const btn = document.getElementById('theme-toggle')
-  if (btn) btn.textContent = theme === 'dark' ? '☀ 浅色' : '🌙 深色'
-  localStorage.setItem(STORAGE_THEME, theme)
-  window.dispatchEvent(new CustomEvent('xmedia:theme-changed', { detail: { theme } }))
-}
-
 document.getElementById('dev-mode-toggle')?.addEventListener('change', (e) => {
   devMode = (e.target as HTMLInputElement).checked
   applyDevMode()
 })
-document.getElementById('theme-toggle')?.addEventListener('click', () => {
-  theme = theme === 'dark' ? 'light' : 'dark'
-  applyTheme()
-})
 applyDevMode()
-applyTheme()
+mountThemePicker(document.getElementById('theme-toggle'))
+void applyGlobalTheme
 
 const hideErrToast = (): void => {
   document.getElementById('xm-err-toast')?.classList.remove('show')
