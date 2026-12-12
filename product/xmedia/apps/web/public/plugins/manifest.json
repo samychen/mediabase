@@ -4,6 +4,7 @@
     "live.js",
     "mixer.js",
     "replay.js",
+    "asr.js",
     "monitor.js",
     "stream.js",
     "player.js",
