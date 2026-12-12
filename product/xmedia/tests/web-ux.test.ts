@@ -22,6 +22,23 @@ import {
 } from '../apps/web/src/plugins/lib/monitor-helpers.ts'
 import { fmtTimecode } from '../apps/web/src/plugins/lib/sync-math.ts'
 import { BitrateTracker, evaluatePathHealth } from '../apps/web/src/plugins/lib/stream-health.ts'
+import {
+  DEFAULT_CONFIG,
+  alignHeight,
+  alignWidth,
+  applyPreset,
+  buildFilterComplex,
+  buildPublishParams,
+  buildScaleFilter,
+  poolPathOf,
+} from '../apps/web/src/plugins/lib/live-config.ts'
+import {
+  detectDependencyConflicts,
+  fmtLatencyMs,
+  recordPluginMetric,
+  summarizePluginHealth,
+  type PluginLoadMetric,
+} from '../apps/web/src/plugins/lib/market-health.ts'
 
 describe('live error diagnosis & one-click fixes', () => {
   it('translates SourceOpenFailed into MediaMTX restart action', () => {
@@ -237,5 +254,85 @@ describe('config diff preview & rollback snapshots', () => {
     const h2 = pushConfigSnapshot(h1, { id: 's2', savedAt: '2026-12-12T00:01:00Z', changedKeys: ['rtspAddress'], rollbackPatch: rollback }, 2)
     const h3 = pushConfigSnapshot(h2, { id: 's3', savedAt: '2026-12-12T00:02:00Z', changedKeys: ['readTimeout'], rollbackPatch: rollback }, 2)
     expect(h3.map((s) => s.id)).toEqual(['s3', 's2'])
+  })
+})
+
+describe('live-config pure helpers & param assembly', () => {
+  it('aligns dimensions to 128x8 stride boundaries and builds scale/filter chains', () => {
+    expect(alignWidth(854)).toBe(896)
+    expect(alignWidth(0)).toBe(0)
+    expect(alignHeight(721)).toBe(720)
+    expect(buildScaleFilter(1280, 720)).toContain('scale=1280:720')
+    expect(buildScaleFilter(0, 720)).toBe('scale=-2:720')
+
+    const withWm = {
+      ...structuredClone(DEFAULT_CONFIG),
+      watermark: { ...DEFAULT_CONFIG.watermark, enabled: true, type: 'image' as const, imageUrl: 'https://cdn.test/logo.png', position: 'bottom-right', margin: 16 },
+    }
+    const fc = buildFilterComplex(withWm, 1280, 720, 30)
+    expect(fc).toContain('colorchannelmixer=aa=0.8')
+    expect(fc).toContain('overlay=main_w-overlay_w-16:main_h-overlay_h-16')
+    expect(fc).toContain('fps=30')
+  })
+
+  it('assembles publish params for preset, passthrough, record, and backup targets', () => {
+    const cfg = {
+      ...applyPreset(structuredClone(DEFAULT_CONFIG), '1080p'),
+      selectedPreset: '1080p',
+      record: { ...DEFAULT_CONFIG.record, enabled: true, backupEnabled: true, backupOut: '/tmp/pgm.mp4' },
+    }
+    const params = buildPublishParams(cfg, { input: '/tmp/in.mp4', jobId: 'job-1', path: 'live/main' })
+    expect(params.videoCodec).toBe('libx264')
+    expect(params.width).toBe(1920)
+    expect(params.height).toBe(1080)
+    expect(params.record).toBe(true)
+    expect(params.backupOut).toBe('/tmp/pgm.mp4')
+
+    expect(poolPathOf({ output: 'rtmp://127.0.0.1:1935/live/cam1' })).toBe('live/cam1')
+    expect(poolPathOf({ output: '', viewers: { path: 'fallback-path' } })).toBe('fallback-path')
+  })
+})
+
+describe('market-health fault isolation & conflict diagnostics', () => {
+  it('detects tool collisions and duplicate packages across installed plugins', () => {
+    const installed = [
+      { id: 'p1', packageName: 'pkg-alpha', version: '1.0.0', enabled: true, adaptedTools: ['search.web', 'alpha.run'] },
+      { id: 'p2', packageName: 'pkg-beta', version: '1.2.0', enabled: true, adaptedTools: ['search.web', 'beta.run'] },
+      { id: 'p3', packageName: 'PKG-ALPHA', version: '1.1.0', enabled: false, adaptedTools: ['search.web'] },
+    ]
+    const conflicts = detectDependencyConflicts(installed)
+    expect(conflicts).toHaveLength(2)
+    expect(conflicts[0]).toEqual({ kind: 'tool-collision', subject: 'search.web', plugins: ['p1', 'p2'], severity: 'crit' })
+    expect(conflicts[1]).toEqual({ kind: 'duplicate-package', subject: 'pkg-alpha', plugins: ['p1', 'p3'], severity: 'warn' })
+  })
+
+  it('tracks plugin load latency, rollback counts, and health summary', () => {
+    const map = new Map<string, PluginLoadMetric>()
+    recordPluginMetric(map, { id: 'p1', lastAction: 'load', loadMs: 42.4, ok: true, rolledBack: false })
+    recordPluginMetric(map, { id: 'p2', lastAction: 'reload', loadMs: 1200.6, ok: false, rolledBack: true, rollbackReason: 'SyntaxError' })
+
+    const summary = summarizePluginHealth(
+      [
+        { id: 'p1', packageName: 'a', version: '1.0.0', enabled: true, runtimeState: 'loaded' },
+        { id: 'p2', packageName: 'b', version: '1.0.0', enabled: true, runtimeState: 'error' },
+      ],
+      [
+        { id: 'p1', state: 'loaded' },
+        { id: 'p2', state: 'error' },
+      ],
+      map,
+      [],
+    )
+    expect(summary).toEqual({
+      totalInstalled: 2,
+      enabledCount: 2,
+      errorCount: 1,
+      rolledBackCount: 1,
+      conflictCount: 0,
+      avgLoadMs: 622,
+    })
+    expect(fmtLatencyMs(42)).toBe('42ms')
+    expect(fmtLatencyMs(1250)).toBe('1.25s')
+    expect(fmtLatencyMs(null)).toBe('—')
   })
 })

@@ -1,351 +1,47 @@
 import { startWhep, nativeHlsSupported } from '../whep.js'
+import { escHtml } from './lib/agent-md.js'
 import { isHlsSupported, startHls, type HlsHandle } from './lib/hls.js'
-import { diagnoseLiveError } from './lib/live-diagnose.js'
-import { RESTREAM_PLATFORMS, buildRestreamOutputUrl, ensureLiveStudioStyles, fmtClock, loadRestreamChannels, maskStreamKey, saveRestreamChannels, type RestreamChannel, type RestreamPlatformId, type StudioEvent, type StudioEventKind } from './lib/live-studio.js'
-import { MiniChart } from './lib/mini-chart.js'
 import {
-  DEFAULT_OVERLAY_CONFIG,
-  adjustOverlayScore,
-  buildOverlayDataPayload,
-  normalizeOverlayConfig,
-  resetOverlayScores,
-  resolveOverlayUrl,
-  swapOverlaySides,
-  type OverlayConfig,
-} from './lib/overlay-state.js'
+  ABR_LADDERS,
+  BUILTIN_PRESETS,
+  alignHeight,
+  alignWidth,
+  applyPreset,
+  buildFilterComplex,
+  buildPublishParams,
+  clamp,
+  fmtBitrate,
+  genJobId,
+  genPath,
+  hasActiveWatermark,
+  isLiveOutput,
+  loadConfig,
+  poolPathOf,
+  resolveWatermarkImage,
+  saveConfig,
+  wait,
+  type LiveConfig,
+  type MtxStatus,
+  type PublishStatus,
+  type TranscodePreset,
+  type ViewersInfo,
+} from './lib/live-config.js'
+import { diagnoseLiveError } from './lib/live-diagnose.js'
+import { createLiveMonitor } from './lib/live-monitor.js'
+import { createOverlayController } from './lib/live-overlay.js'
+import { createRestreamController } from './lib/live-restream.js'
+import {
+  renderABRDetail,
+  renderAuthPanel,
+  renderPresetDetail,
+  renderRecordPanel,
+  renderRetryPanel,
+  renderTranscodePanel,
+  renderWatermarkPanel,
+} from './lib/live-settings.js'
+import { ensureLiveStudioStyles, fmtClock, type StudioEvent, type StudioEventKind } from './lib/live-studio.js'
+import { adjustOverlayScore, buildOverlayDataPayload, resolveOverlayUrl } from './lib/overlay-state.js'
 import type { UiPanelDef } from '../types.ts'
-
-interface TranscodePreset {
-  id: string
-  name: string
-  videoCodec: string
-  audioCodec: string
-  videoBitrate: number
-  audioBitrate: number
-  width: number
-  height: number
-  fps: number
-  gop: number
-  profile: string
-  desc: string
-}
-
-interface LiveConfig {
-  input: string
-  path: string
-  loop: boolean
-  transcodeMode: 'preset' | 'abr' | 'custom'
-  selectedPreset: string
-  abrLadder: string
-  customPresets: string[]
-  custom: {
-    videoCodec: string
-    audioCodec: string
-    videoBitrate: number
-    audioBitrate: number
-    width: number
-    height: number
-    fps: number
-    gop: number
-    profile: string
-    preset: string
-    tune: string
-  }
-  watermark: {
-    enabled: boolean
-    type: 'image' | 'text'
-    imageUrl: string
-    text: string
-    fontSize: number
-    fontColor: string
-    opacity: number
-    position: string
-    margin: number
-  }
-  auth: {
-    enabled: boolean
-    token: string
-    tokenExpire: number
-    refererWhitelist: string
-    ipWhitelist: string
-    ipBlacklist: string
-  }
-  record: {
-    enabled: boolean
-    format: string
-    segmentDuration: number
-    maxDuration: number
-    backupEnabled?: boolean
-    backupOut?: string
-  }
-  retry: {
-    enabled: boolean
-    maxRetries: number
-    retryInterval: number
-    alertWebhook: string
-  }
-  monitor: {
-    enabled: boolean
-    interval: number
-    showCharts: boolean
-  }
-  overlay: OverlayConfig
-}
-
-interface ViewersInfo {
-  path?: string
-  publish?: string
-  whep?: string
-  hls?: string
-  srtPublish?: string
-  srtRead?: string
-}
-
-interface PublishStatus {
-  kind?: 'publish' | 'compose' | 'external'
-  jobId?: string
-  input?: string
-  output?: string
-  running?: boolean
-  paused?: boolean
-  done?: boolean
-  ok?: boolean
-  error?: string
-  progress?: number
-  elapsedMs?: number
-  framesEncoded?: number
-  overlayVisible?: boolean
-  overlayUrl?: string
-  videoCodec?: string
-  videoBitrate?: number
-  width?: number
-  height?: number
-  fps?: number
-  viewers?: ViewersInfo
-  _abrIndex?: number
-  _isAbrChild?: boolean
-  _mtxReaders?: number
-  _mtxRecord?: boolean
-}
-
-interface MtxStatus {
-  online?: boolean
-  managed?: boolean
-  api?: string
-  pid?: number
-  error?: string
-}
-
-const BUILTIN_PRESETS: TranscodePreset[] = [
-  { id: 'passthrough', name: '直通 (无转码)', videoCodec: 'copy', audioCodec: 'copy', videoBitrate: 0, audioBitrate: 0, width: 0, height: 0, fps: 0, gop: 0, profile: '', desc: '原封不动转发，适合已是标准编码的源' },
-  { id: '1080p', name: '1080p 高清', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 5000, audioBitrate: 128, width: 1920, height: 1080, fps: 30, gop: 60, profile: 'high', desc: '主流高清，5 Mbps，适合 PC/TV' },
-  { id: '720p', name: '720p 标清', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 2500, audioBitrate: 128, width: 1280, height: 720, fps: 30, gop: 60, profile: 'high', desc: '移动端首选，2.5 Mbps' },
-  { id: '480p', name: '480p 流畅', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 1000, audioBitrate: 96, width: 896, height: 480, fps: 30, gop: 60, profile: 'main', desc: '弱网兜底，1 Mbps（128 字节对齐）' },
-  { id: '360p', name: '360p 极速', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 500, audioBitrate: 64, width: 640, height: 360, fps: 25, gop: 50, profile: 'baseline', desc: '最低带宽，500 Kbps' },
-  { id: 'audio-only', name: '纯音频', videoCodec: 'none', audioCodec: 'aac', videoBitrate: 0, audioBitrate: 128, width: 0, height: 0, fps: 0, gop: 0, profile: '', desc: '仅转码音频，适合电台/播客' },
-]
-
-const ABR_LADDERS: Record<string, { name: string; presets: string[]; desc: string }> = {
-  'live-standard': { name: '标准直播阶梯 (3档)', presets: ['1080p', '720p', '480p'], desc: '覆盖 PC/移动/弱网，最常用配置' },
-  'live-full': { name: '全阶梯 (5档)', presets: ['1080p', '720p', '480p', '360p', 'audio-only'], desc: '最大兼容性，含纯音频兜底' },
-  'mobile-first': { name: '移动优先 (3档)', presets: ['720p', '480p', '360p'], desc: '移动端为主，省带宽' },
-  'custom': { name: '自定义阶梯', presets: [], desc: '手动勾选预设组合' },
-}
-
-const WATERMARK_POSITIONS = [
-  { value: 'top-left', label: '左上', x: '10', y: '10' },
-  { value: 'top-center', label: '顶中', x: '(main_w-overlay_w)/2', y: '10' },
-  { value: 'top-right', label: '右上', x: 'main_w-overlay_w-10', y: '10' },
-  { value: 'middle-left', label: '左中', x: '10', y: '(main_h-overlay_h)/2' },
-  { value: 'center', label: '正中', x: '(main_w-overlay_w)/2', y: '(main_h-overlay_h)/2' },
-  { value: 'middle-right', label: '右中', x: 'main_w-overlay_w-10', y: '(main_h-overlay_h)/2' },
-  { value: 'bottom-left', label: '左下', x: '10', y: 'main_h-overlay_h-10' },
-  { value: 'bottom-center', label: '底中', x: '(main_w-overlay_w)/2', y: 'main_h-overlay_h-10' },
-  { value: 'bottom-right', label: '右下', x: 'main_w-overlay_w-10', y: 'main_h-overlay_h-10' },
-]
-
-const DEFAULT_CONFIG: LiveConfig = {
-  input: '',
-  path: '',
-  loop: false,
-  transcodeMode: 'preset',
-  selectedPreset: '720p',
-  abrLadder: 'live-standard',
-  customPresets: ['720p', '480p'],
-  custom: {
-    videoCodec: 'libx264',
-    audioCodec: 'aac',
-    videoBitrate: 2500,
-    audioBitrate: 128,
-    width: 1280,
-    height: 720,
-    fps: 30,
-    gop: 60,
-    profile: 'high',
-    preset: 'veryfast',
-    tune: 'zerolatency',
-  },
-  watermark: {
-    enabled: false,
-    type: 'image',
-    imageUrl: '',
-    text: 'xmedia',
-    fontSize: 24,
-    fontColor: '#FFFFFF',
-    opacity: 0.8,
-    position: 'top-right',
-    margin: 10,
-  },
-  auth: {
-    enabled: false,
-    token: '',
-    tokenExpire: 3600,
-    refererWhitelist: '',
-    ipWhitelist: '',
-    ipBlacklist: '',
-  },
-  record: {
-    enabled: false,
-    format: 'fmp4',
-    segmentDuration: 10,
-    maxDuration: 0,
-    backupEnabled: false,
-    backupOut: '',
-  },
-  retry: {
-    enabled: true,
-    maxRetries: 3,
-    retryInterval: 5,
-    alertWebhook: '',
-  },
-  monitor: {
-    enabled: true,
-    interval: 2000,
-    showCharts: true,
-  },
-  overlay: { ...DEFAULT_OVERLAY_CONFIG },
-}
-
-const fmtBitrate = (kbps: number): string => (kbps >= 1000 ? (kbps / 1000).toFixed(1) + ' Mbps' : kbps + ' Kbps')
-const fmtResolution = (w: number, h: number): string => (w && h ? `${w}×${h}` : '—')
-const genJobId = (): string => globalThis.crypto?.randomUUID?.() ?? `live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-const genPath = (): string => `live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-const isLiveOutput = (output?: string): boolean => typeof output === 'string' && /^[a-z][a-z0-9+.-]*:\/\//i.test(output)
-const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
-const clamp = (v: number, min: number, max: number): number => Math.max(min, Math.min(max, v))
-
-const STORAGE_KEY = 'xmedia:live:config'
-
-function loadConfig(): LiveConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<LiveConfig>
-      return {
-        ...DEFAULT_CONFIG,
-        ...parsed,
-        overlay: normalizeOverlayConfig(parsed.overlay),
-      }
-    }
-  } catch { /* ignore */ }
-  return structuredClone(DEFAULT_CONFIG)
-}
-
-function saveConfig(cfg: LiveConfig): void {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg)) } catch { /* ignore */ }
-}
-
-function applyPreset(cfg: LiveConfig, presetId: string): LiveConfig {
-  const preset = BUILTIN_PRESETS.find((p) => p.id === presetId)
-  if (!preset) return cfg
-  if (preset.id === 'passthrough') {
-    return { ...cfg, custom: { ...cfg.custom, videoCodec: 'copy', audioCodec: 'copy' } }
-  }
-  if (preset.id === 'audio-only') {
-    return { ...cfg, custom: { ...cfg.custom, videoCodec: 'none', audioCodec: preset.audioCodec, videoBitrate: 0, width: 0, height: 0, fps: 0, gop: 0 } }
-  }
-  return { ...cfg, custom: { ...cfg.custom, ...preset } }
-}
-
-/** Align width to 128 so BOTH luma (w) and YUV420p chroma (w/2) are 64-byte aligned (zero stride padding/color banding). */
-function alignWidth(w: number): number {
-  return w > 0 ? Math.max(128, Math.round(w / 128) * 128) : 0
-}
-function alignHeight(h: number): number {
-  return h > 0 ? Math.max(8, Math.round(h / 8) * 8) : 0
-}
-
-function buildScaleFilter(outputWidth: number, outputHeight: number): string {
-  const w = alignWidth(outputWidth)
-  const h = alignHeight(outputHeight)
-  if (w > 0 && h > 0) {
-    return `scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2`
-  }
-  if (w > 0) return `scale=${w}:-2`
-  if (h > 0) return `scale=-2:${h}`
-  return ''
-}
-
-function hasActiveWatermark(wm: LiveConfig['watermark']): boolean {
-  if (!wm.enabled) return false
-  if (wm.type === 'image') return wm.imageUrl.trim() !== ''
-  if (wm.type === 'text') return wm.text.trim() !== ''
-  return false
-}
-
-function renderTextWatermarkDataUrl(wm: LiveConfig['watermark']): string {
-  const text = wm.text.trim()
-  if (!text) return ''
-  const fontSize = Math.max(12, Math.min(200, Number(wm.fontSize) || 24))
-  const padX = Math.ceil(fontSize * 0.45)
-  const padY = Math.ceil(fontSize * 0.35)
-  const font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`
-  const canvas = document.createElement('canvas')
-  const ctx2d = canvas.getContext('2d')
-  if (!ctx2d) return ''
-  ctx2d.font = font
-  const metrics = ctx2d.measureText(text)
-  const textW = Math.ceil(metrics.width)
-  const textH = Math.ceil(fontSize * 1.25)
-  canvas.width = Math.max(2, (textW + padX * 2 + 1) & ~1)
-  canvas.height = Math.max(2, (textH + padY * 2 + 1) & ~1)
-  ctx2d.font = font
-  ctx2d.textBaseline = 'middle'
-  ctx2d.fillStyle = wm.fontColor || '#FFFFFF'
-  ctx2d.shadowColor = 'rgba(0, 0, 0, 0.65)'
-  ctx2d.shadowBlur = Math.max(3, Math.round(fontSize * 0.16))
-  ctx2d.shadowOffsetX = 1
-  ctx2d.shadowOffsetY = 1
-  ctx2d.fillText(text, padX, canvas.height / 2)
-  return canvas.toDataURL('image/png')
-}
-
-function resolveWatermarkImage(wm: LiveConfig['watermark']): string {
-  if (!hasActiveWatermark(wm)) return ''
-  if (wm.type === 'image') return wm.imageUrl.trim()
-  return renderTextWatermarkDataUrl(wm)
-}
-
-function buildFilterComplex(cfg: LiveConfig, outputWidth: number, outputHeight: number, outputFps = 0): string {
-  const scaleExpr = buildScaleFilter(outputWidth, outputHeight)
-  const fpsExpr = outputFps > 0 ? `fps=${Math.round(outputFps)}` : ''
-  const preChain = [scaleExpr, fpsExpr].filter(Boolean).join(',')
-  const wm = cfg.watermark
-  if (hasActiveWatermark(wm)) {
-    const pos = WATERMARK_POSITIONS.find((p) => p.value === wm.position) ?? WATERMARK_POSITIONS[2]!
-    const m = String(Math.max(0, Number(wm.margin ?? 10) || 0))
-    const x = pos.x.replaceAll('10', m)
-    const y = pos.y.replaceAll('10', m)
-    const head = `[1:v]format=rgba,colorchannelmixer=aa=${wm.opacity}[wm]`
-    if (preChain) {
-      return `${head};[0:v]${preChain}[base];[base][wm]overlay=${x}:${y},format=yuv420p`
-    }
-    return `${head};[0:v][wm]overlay=${x}:${y},format=yuv420p`
-  }
-  return preChain ? `[0:v]${preChain},format=yuv420p` : ''
-}
-
-
 
 const plugin: UiPanelDef = {
   id: 'live',
@@ -375,16 +71,6 @@ const plugin: UiPanelDef = {
     let autoRepublishBusy = false
     let consecutiveAutoRepublishFailures = 0
     let engineStale = false
-    let charts: Record<string, MiniChart> = {}
-    let monLast: { in: number; out: number } | null = null
-    let monTs = 0
-    let monPath = ''
-    let monBusy = false
-    let fpsFrames = 0
-    let lastDropFrames: number | null = null
-    let visibleDroppedFrames = 0
-    let lastJbDelay = 0
-    let lastJbCount = 0
 
     let studioEvents: StudioEvent[] = []
     let systemEvents: StudioEvent[] = []
@@ -393,331 +79,15 @@ const plugin: UiPanelDef = {
     let tlWindowMin: 10 | 30 = 10
     let lastPoolRows: PublishStatus[] = []
     let lastMtxPaths = new Set<string>()
-    let restreamChannels: RestreamChannel[] = loadRestreamChannels()
-    const restreamJobs = new Map<string, string>()
-    const restreamErrors = new Map<string, string>()
-    const revealedChannels = new Set<string>()
-    let channelsFormPlatform: RestreamPlatformId = 'bilibili'
 
     const $ = <T extends HTMLElement = HTMLElement>(id: string): T => el.querySelector('#' + id)!
-
-    const escHtml = (v: string): string => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-
-    const updateRightCount = (): void => {
-      const cnt = el.querySelector('#studio-right-count')
-      if (!cnt) return
-      if (rightTab === 'channels') cnt.textContent = `${restreamJobs.size}/${restreamChannels.length}`
-      else if (rightTab === 'pool') cnt.textContent = String(lastPoolRows.length)
-      else if (rightTab === 'events') cnt.textContent = String(systemEvents.length)
-      else cnt.textContent = cfg.overlay.enabled ? (cfg.overlay.visible ? 'ON' : 'HIDE') : 'OFF'
-    }
-
-    const renderTimeline = (): void => {
-      const axis = el.querySelector('#studio-tl-axis')
-      if (!axis) return
-      const cutoff = Date.now() - tlWindowMin * 60_000
-      const visible = studioEvents.filter((ev) => ev.ts >= cutoff).slice(0, 30)
-      if (visible.length === 0) {
-        axis.innerHTML = '<div class="hint" style="font-size:11.5px;padding:6px 4px">暂无时间线事件 —— 开播、加分、热更新或点击下方快捷标签即可打点</div>'
-        return
-      }
-      axis.innerHTML = visible.map((ev) => `
-        <div class="xm-tl-node ${ev.kind}" data-tl-id="${ev.id}">
-          <div class="xm-tl-node-head">
-            <span>${escHtml(ev.title)}</span>
-            <span class="xm-tl-node-time">${fmtClock(ev.ts)}</span>
-          </div>
-          ${ev.detail ? `<div class="xm-tl-node-sub">${escHtml(ev.detail)}</div>` : ''}
-        </div>
-      `).join('')
-    }
-
-    const renderEventsList = (): void => {
-      const list = el.querySelector('#studio-events-list')
-      if (!list) return
-      if (systemEvents.length === 0) {
-        list.innerHTML = '<div class="hint" style="padding:12px">暂无系统事件记录</div>'
-        return
-      }
-      list.innerHTML = systemEvents.slice(0, 60).map((ev) => `
-        <div class="xm-clip-card">
-          <div class="xm-clip-main">
-            <div class="xm-clip-badges">
-              <span class="xm-clip-tag kind-${ev.kind}">${escHtml(ev.tag)}</span>
-              <span class="xm-clip-meta">${fmtClock(ev.ts)}</span>
-            </div>
-            <div class="xm-clip-title">${escHtml(ev.title)}</div>
-            ${ev.detail ? `<div class="xm-clip-meta">${escHtml(ev.detail)}</div>` : ''}
-          </div>
-        </div>
-      `).join('')
-    }
-
-    const pushStudioEvent = (kind: StudioEventKind, tag: string, title: string, detail = ''): void => {
-      studioEvents.unshift({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        ts: Date.now(),
-        kind,
-        tag,
-        title,
-        detail,
-      })
-      if (studioEvents.length > 100) studioEvents = studioEvents.slice(0, 100)
-      renderTimeline()
-    }
-
-    const pushSystemEvent = (kind: StudioEventKind, tag: string, title: string, detail = ''): void => {
-      systemEvents.unshift({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        ts: Date.now(),
-        kind,
-        tag,
-        title,
-        detail,
-      })
-      if (systemEvents.length > 100) systemEvents = systemEvents.slice(0, 100)
-      renderEventsList()
-      updateRightCount()
-    }
-
-    const renderStreamPills = (): void => {
-      const host = el.querySelector('#studio-stream-pills')
-      if (!host) return
-      const byPath = new Map<string, { r: PublishStatus; p: string }>()
-      for (const r of lastPoolRows) {
-        let p = '—'
-        try { p = new URL(r.output ?? '').pathname.replace(/^\//, '') || '—' } catch { /* ignore */ }
-        if (p === '—' && r.viewers?.path) p = r.viewers.path
-        if (p === '—') continue
-        // Drop finished/stopped engine jobs whose path no longer exists in MediaMTX.
-        if (!r.running && !lastMtxPaths.has(p)) continue
-        const existing = byPath.get(p)
-        if (!existing || (r.running && !existing.r.running)) {
-          byPath.set(p, { r, p })
-        }
-      }
-      const pillRows = Array.from(byPath.values()).sort((a, b) => Number(b.r.running === true) - Number(a.r.running === true))
-      if (pillRows.length === 0) {
-        host.innerHTML = '<span class="xm-st-src-pill active"><span class="xm-st-dot"></span>主画面（未开播）</span>'
-        return
-      }
-      host.innerHTML = pillRows.map(({ r, p }) => {
-        const jid = String(r.jobId ?? '')
-        const jobKind = r.kind === 'compose' ? 'compose' : r.kind === 'external' ? 'external' : 'publish'
-        const active = (currentJobId ? jid === currentJobId : false) || viewers?.path === p
-        const dotCls = r.running ? 'live' : ''
-        const title = r.running ? '直播中' : (r.done && !r.ok ? '已失败' : '未就绪')
-        return `<button type="button" class="xm-st-src-pill ${active ? 'active' : ''}" data-stream-path="${escHtml(p)}" data-stream-job="${escHtml(jid)}" data-stream-kind="${jobKind}" data-stream-running="${r.running ? '1' : '0'}" title="${title}"><span class="xm-st-dot ${dotCls}"></span>${escHtml(p)}</button>`
-      }).join('')
-    }
-
-    const renderPresetDetail = (c: LiveConfig): string => {
-      const preset = BUILTIN_PRESETS.find((p) => p.id === c.selectedPreset) ?? BUILTIN_PRESETS[2]!
-      if (preset.id === 'passthrough') return '<span style="color:var(--xm-accent)">直通模式：不转码，原封不动转发。要求源已为标准编码（H.264 + AAC，关键帧间隔规律）。</span>'
-      if (preset.id === 'audio-only') return '<span style="color:var(--xm-accent)">纯音频模式：仅转码音频为 AAC，视频轨丢弃。适合电台/播客直播。</span>'
-      return `
-        <strong>${preset.name}</strong> · ${preset.desc}
-        <br>编码器: <code>${preset.videoCodec}</code> / <code>${preset.audioCodec}</code> · 码率: <code>${fmtBitrate(preset.videoBitrate)}</code> / <code>${fmtBitrate(preset.audioBitrate)}</code>
-        <br>分辨率: <code>${fmtResolution(preset.width, preset.height)}</code> · 帧率: <code>${preset.fps}fps</code> · GOP: <code>${preset.gop}</code> · Profile: <code>${preset.profile}</code>
-        <br>FFmpeg preset: <code>veryfast</code> · tune: <code>zerolatency</code>
-      `
-    }
-
-    const renderABRDetail = (c: LiveConfig): string => {
-      const ladder = ABR_LADDERS[c.abrLadder] ?? ABR_LADDERS['live-standard']!
-      const presets = ladder.presets.length ? ladder.presets : c.customPresets
-      if (presets.length === 0) return '<span style="color:var(--xm-danger)">未选择任何预设，请至少勾选一个</span>'
-      const rows = presets.map((pid) => {
-        const p = BUILTIN_PRESETS.find((x) => x.id === pid)
-        return p ? `<tr><td>${p.name}</td><td>${fmtBitrate(p.videoBitrate)}</td><td>${fmtResolution(p.width, p.height)}</td><td>${p.fps}fps</td><td>${p.gop}</td><td>${p.profile}</td></tr>` : ''
-      }).join('')
-      const totalKbps = presets.reduce((sum, pid) => sum + (BUILTIN_PRESETS.find((p) => p.id === pid)?.videoBitrate ?? 0), 0)
-      return `
-        <strong>${ladder.name}</strong> · 共 ${presets.length} 档 · ${ladder.desc}
-        <table class="jobs" style="margin-top:8px;font-size:11px">
-          <thead><tr><th>预设</th><th>视频码率</th><th>分辨率</th><th>帧率</th><th>GOP</th><th>Profile</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-        总估算出流带宽: <strong>${fmtBitrate(totalKbps)}</strong> (不含音频/开销)
-      `
-    }
-
-    const renderPresetMode = (c: LiveConfig): string => `
-      <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center">
-        <span class="label">选择预设</span>
-        <select id="preset-select" class="btn" style="min-width:200px;padding:6px 12px">
-          ${BUILTIN_PRESETS.map((p) => `<option value="${p.id}" ${p.id === c.selectedPreset ? 'selected' : ''}>${p.name} ${p.id !== 'passthrough' && p.id !== 'audio-only' ? `(${fmtBitrate(p.videoBitrate)} / ${fmtResolution(p.width, p.height)} @ ${p.fps}fps)` : ''}</option>`).join('')}
-        </select>
-      </div>
-      <div id="preset-detail" style="margin-top:8px;padding:10px;background:var(--xm-panel-soft);border-radius:8px;font-size:12px;font-family:var(--xm-mono)">
-        ${renderPresetDetail(c)}
-      </div>
-      <p class="hint">「直通」不转码直接转发；「纯音频」仅转码音频轨。其余预设均为重新编码，保证规律关键帧。如需调整参数，请切换到「完全自定义」模式。</p>
-    `
-
-    const renderABRMode = (c: LiveConfig): string => {
-      const ladder = ABR_LADDERS[c.abrLadder] ?? ABR_LADDERS['live-standard']!
-      const presets = ladder.presets.length ? ladder.presets : c.customPresets
-      return `
-        <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
-          <span class="label">阶梯预设</span>
-          <select id="abr-ladder" class="btn" style="min-width:200px;padding:6px 12px">
-            ${Object.entries(ABR_LADDERS).map(([k, v]) => `<option value="${k}" ${k === c.abrLadder ? 'selected' : ''}>${v.name}</option>`).join('')}
-          </select>
-        </div>
-        <div id="abr-custom-row" style="display:${c.abrLadder === 'custom' ? '' : 'none'};margin-bottom:8px">
-          <span class="label">自定义勾选预设：</span>
-          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-left:60px">
-            ${BUILTIN_PRESETS.filter((p) => !['passthrough', 'audio-only'].includes(p.id)).map((p) => `
-              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer">
-                <input type="checkbox" class="abr-preset-check" data-preset="${p.id}" ${presets.includes(p.id) ? 'checked' : ''}>
-                ${p.name} (${fmtBitrate(p.videoBitrate)}/${fmtResolution(p.width, p.height)})
-              </label>
-            `).join('')}
-          </div>
-        </div>
-        <div id="abr-detail" style="padding:10px;background:var(--xm-panel-soft);border-radius:8px;font-size:12px;font-family:var(--xm-mono)">
-          ${renderABRDetail(c)}
-        </div>
-        <p class="hint">ABR 模式下，「开播」会并发启动 ${presets.length} 个编码任务，分别推向 <code>${c.path || 'live-xxx'}_1080p</code> / <code>_720p</code> 等子路径。播放端通过 hls.js 支持自适应码率切换。</p>
-      `
-    }
-
-    const renderCustomMode = (c: LiveConfig): string => {
-      const cu = c.custom
-      return `
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px">
-          <div><label class="label">视频编码器</label><select id="vcodec" class="btn" style="width:100%"><option value="libx264" ${cu.videoCodec === 'libx264' ? 'selected' : ''}>libx264 (CPU)</option><option value="h264_videotoolbox" ${cu.videoCodec === 'h264_videotoolbox' ? 'selected' : ''}>h264_videotoolbox (macOS 硬编)</option><option value="h264_nvenc" ${cu.videoCodec === 'h264_nvenc' ? 'selected' : ''}>h264_nvenc (NVIDIA)</option><option value="h264_qsv" ${cu.videoCodec === 'h264_qsv' ? 'selected' : ''}>h264_qsv (Intel)</option><option value="h264_amf" ${cu.videoCodec === 'h264_amf' ? 'selected' : ''}>h264_amf (AMD)</option><option value="libx265" ${cu.videoCodec === 'libx265' ? 'selected' : ''}>libx265 (HEVC)</option><option value="copy" ${cu.videoCodec === 'copy' ? 'selected' : ''}>copy (直通)</option></select></div>
-          <div><label class="label">音频编码器</label><select id="acodec" class="btn" style="width:100%"><option value="aac" ${cu.audioCodec === 'aac' ? 'selected' : ''}>aac</option><option value="libmp3lame" ${cu.audioCodec === 'libmp3lame' ? 'selected' : ''}>mp3</option><option value="copy" ${cu.audioCodec === 'copy' ? 'selected' : ''}>copy</option><option value="none" ${cu.audioCodec === 'none' ? 'selected' : ''}>无音频</option></select></div>
-          <div><label class="label">视频码率</label><input id="vbitrate" type="number" class="grow" min="0" max="50000" step="100" value="${cu.videoBitrate}" placeholder="Kbps, 0=VBR"></div>
-          <div><label class="label">音频码率</label><input id="abitrate" type="number" class="grow" min="0" max="512" step="8" value="${cu.audioBitrate}" placeholder="Kbps"></div>
-          <div><label class="label">宽度</label><input id="width" type="number" class="grow" min="0" max="7680" step="2" value="${cu.width}"></div>
-          <div><label class="label">高度</label><input id="height" type="number" class="grow" min="0" max="4320" step="2" value="${cu.height}"></div>
-          <div><label class="label">帧率</label><input id="fps" type="number" class="grow" min="1" max="120" step="1" value="${cu.fps}"></div>
-          <div><label class="label">GOP 大小</label><input id="gop" type="number" class="grow" min="0" max="500" step="1" value="${cu.gop}" placeholder="0=自动(2*fps)"></div>
-          <div><label class="label">H.264 Profile</label><select id="profile" class="btn" style="width:100%"><option value="baseline" ${cu.profile === 'baseline' ? 'selected' : ''}>baseline（实时推流固定值）</option><option value="main" ${cu.profile === 'main' ? 'selected' : ''}>main（仅离线转码生效）</option><option value="high" ${cu.profile === 'high' ? 'selected' : ''}>high（仅离线转码生效）</option></select></div>
-          <div><label class="label">FFmpeg preset</label><select id="ffmpeg-preset" class="btn" style="width:100%"><option value="ultrafast" ${cu.preset === 'ultrafast' ? 'selected' : ''}>ultrafast</option><option value="superfast" ${cu.preset === 'superfast' ? 'selected' : ''}>superfast</option><option value="veryfast" ${cu.preset === 'veryfast' ? 'selected' : ''}>veryfast</option><option value="faster" ${cu.preset === 'faster' ? 'selected' : ''}>faster</option><option value="fast" ${cu.preset === 'fast' ? 'selected' : ''}>fast</option><option value="medium" ${cu.preset === 'medium' ? 'selected' : ''}>medium</option></select></div>
-          <div><label class="label">FFmpeg tune</label><select id="ffmpeg-tune" class="btn" style="width:100%"><option value="zerolatency" ${cu.tune === 'zerolatency' ? 'selected' : ''}>zerolatency</option><option value="fastdecode" ${cu.tune === 'fastdecode' ? 'selected' : ''}>fastdecode</option><option value="film" ${cu.tune === 'film' ? 'selected' : ''}>film</option><option value="animation" ${cu.tune === 'animation' ? 'selected' : ''}>animation</option><option value="" ${cu.tune === '' ? 'selected' : ''}>无</option></select></div>
-        </div>
-        <p class="hint">完全自定义模式：所有参数直接透传给 FFmpeg。建议保持 <code>zerolatency</code> tune 以获得最低延迟。</p>
-      `
-    }
-
-    const renderTranscodePanel = (c: LiveConfig): void => {
-      const panel = $('transcode-panel')
-      const mode = c.transcodeMode
-      panel.innerHTML = `
-        <div class="row" style="margin-bottom:12px;gap:16px;align-items:center;flex-wrap:wrap">
-          <span class="label">转码模式</span>
-          <select id="transcode-mode" class="btn" style="padding:6px 12px;min-width:160px">
-            <option value="preset" ${mode === 'preset' ? 'selected' : ''}>单预设</option>
-            <option value="abr" ${mode === 'abr' ? 'selected' : ''}>ABR 多码率阶梯</option>
-            <option value="custom" ${mode === 'custom' ? 'selected' : ''}>完全自定义</option>
-          </select>
-        </div>
-        <div id="mode-preset" style="display:${mode === 'preset' ? '' : 'none'}">${renderPresetMode(c)}</div>
-        <div id="mode-abr" style="display:${mode === 'abr' ? '' : 'none'}">${renderABRMode(c)}</div>
-        <div id="mode-custom" style="display:${mode === 'custom' ? '' : 'none'}">${renderCustomMode(c)}</div>
-      `
-    }
-
-    const renderWatermarkPanel = (c: LiveConfig): void => {
-      const wm = c.watermark
-      $('watermark-panel').innerHTML = `
-        <div class="row" style="gap:12px;align-items:center;margin-bottom:8px">
-          <span class="label">启用水印</span>
-          <input id="wm-enabled" type="checkbox" ${wm.enabled ? 'checked' : ''}>
-          <span class="label">类型</span>
-          <select id="wm-type" class="btn" style="min-width:140px"><option value="image" ${wm.type === 'image' ? 'selected' : ''}>图片水印</option><option value="text" ${wm.type === 'text' ? 'selected' : ''}>文字水印（支持中文）</option></select>
-        </div>
-        <div id="wm-panel" style="display:${wm.enabled ? '' : 'none'}">
-          <div id="wm-image-row" style="display:${wm.type === 'image' ? '' : 'none'}">
-            <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">图片 URL</span><input id="wm-image" class="grow" placeholder="https://example.com/logo.png" value="${wm.imageUrl}"></div>
-          </div>
-          <div id="wm-text-row" style="display:${wm.type === 'text' ? '' : 'none'}">
-            <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">文字内容</span><input id="wm-text" class="grow" value="${wm.text}"></div>
-            <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">字号</span><input id="wm-fontsize" type="number" min="8" max="200" value="${wm.fontSize}" style="width:80px"><span class="label">颜色</span><input id="wm-color" type="color" value="${wm.fontColor}" style="width:40px;height:32px;border-radius:6px"></div>
-          </div>
-          <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">透明度</span><input id="wm-opacity" type="range" min="0" max="1" step="0.05" value="${wm.opacity}" style="flex:1 1 200px"><span id="wm-opacity-val" class="label">${(wm.opacity * 100).toFixed(0)}%</span></div>
-          <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">位置</span><select id="wm-position" class="btn" style="min-width:140px">${WATERMARK_POSITIONS.map((p) => `<option value="${p.value}" ${p.value === wm.position ? 'selected' : ''}>${p.label}</option>`).join('')}</select><span class="label">边距</span><input id="wm-margin" type="number" min="0" max="100" value="${wm.margin}" style="width:80px">px</div>
-        </div>
-        <p class="hint">图片水印推荐透明 PNG/WebP；文字水印自动渲染为透明抗锯齿 PNG 后通过 <code>overlay</code> 叠加（支持中文与透明度）。</p>
-      `
-      const opacityEl = el.querySelector<HTMLInputElement>('#wm-opacity')
-      const opacityVal = el.querySelector('#wm-opacity-val')
-      if (opacityEl && opacityVal) opacityEl.addEventListener('input', () => { opacityVal.textContent = (parseFloat(opacityEl.value) * 100).toFixed(0) + '%' })
-    }
-
-    const renderAuthPanel = (c: LiveConfig): void => {
-      const auth = c.auth
-      $('auth-panel').innerHTML = `
-        <div class="row" style="gap:12px;align-items:center;margin-bottom:8px">
-          <span class="label">启用鉴权</span>
-          <input id="auth-enabled" type="checkbox" ${auth.enabled ? 'checked' : ''}>
-        </div>
-        <div id="auth-panel-inner" style="display:${auth.enabled ? '' : 'none'}">
-          <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">Token</span><input id="auth-token" class="grow" placeholder="留空则不校验 Token" value="${auth.token}"><span class="label">过期(秒)</span><input id="auth-expire" type="number" min="60" max="86400" value="${auth.tokenExpire}" style="width:100px"></div>
-          <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">Referer 白名单</span><input id="auth-referer" class="grow" placeholder="每行一个域名" value="${auth.refererWhitelist}"></div>
-          <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">IP 白名单</span><input id="auth-ip-white" class="grow" placeholder="每行一个 CIDR" value="${auth.ipWhitelist}"></div>
-          <div class="row" style="gap:8px;margin-bottom:8px"><span class="label">IP 黑名单</span><input id="auth-ip-black" class="grow" placeholder="每行一个 CIDR" value="${auth.ipBlacklist}"></div>
-        </div>
-      `
-    }
-
-    const renderRecordPanel = (c: LiveConfig): void => {
-      const rec = c.record
-      $('record-panel').innerHTML = `
-        <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center">
-          <span class="label">启用录制</span>
-          <input id="rec-enabled" type="checkbox" ${rec.enabled ? 'checked' : ''}>
-          <span class="label">格式</span>
-          <select id="rec-format" class="btn" style="min-width:120px"><option value="fmp4" ${rec.format === 'fmp4' ? 'selected' : ''}>fMP4 (推荐，可Seek)</option><option value="mp4" ${rec.format === 'mp4' ? 'selected' : ''}>MP4</option><option value="flv" ${rec.format === 'flv' ? 'selected' : ''}>FLV</option><option value="hls" ${rec.format === 'hls' ? 'selected' : ''}>HLS</option></select>
-          <span class="label">分段时长</span><input id="rec-seg" type="number" min="2" max="600" value="${rec.segmentDuration}" style="width:80px">秒
-          <span class="label">最大时长</span><input id="rec-max" type="number" min="0" max="86400" value="${rec.maxDuration}" style="width:80px">秒 (0=不限)
-        </div>
-        <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--xm-border,#222632)">
-          <label class="row" for="rec-backup-enabled" style="gap:6px;align-items:center;cursor:pointer">
-            <input id="rec-backup-enabled" type="checkbox" aria-label="一源多目标冗余备份" ${rec.backupEnabled ? 'checked' : ''}>
-            <span class="label">一源多目标冗余备份</span>
-          </label>
-          <input id="rec-backup-out" class="grow" aria-label="冗余备份输出地址" value="${escHtml(rec.backupOut ?? '')}" placeholder="本地 MP4 路径（如 /tmp/pgm-backup.mp4）或备用 RTMP URL" style="min-width:260px;font-family:var(--xm-mono)">
-          <span class="hint" style="margin:0">合成模式零额外编码开销；备份失败不中断主路</span>
-        </div>
-      `
-    }
-
-    const renderRetryPanel = (c: LiveConfig): void => {
-      const retry = c.retry
-      $('retry-panel').innerHTML = `
-        <div class="row" style="gap:12px;align-items:center;margin-bottom:10px">
-          <label class="row" style="gap:6px;align-items:center;cursor:pointer">
-            <span class="label">启用自动重试</span>
-            <input id="retry-enabled" type="checkbox" ${retry.enabled ? 'checked' : ''}>
-          </label>
-        </div>
-        <div style="display:grid;grid-template-columns:minmax(140px,1fr) minmax(140px,1fr) minmax(240px,2fr);gap:12px;align-items:end">
-          <div style="display:flex;flex-direction:column;gap:4px">
-            <label class="label" for="retry-max">最大重试次数</label>
-            <input id="retry-max" type="number" min="0" max="10" value="${retry.maxRetries}" style="width:100%">
-          </div>
-          <div style="display:flex;flex-direction:column;gap:4px">
-            <label class="label" for="retry-interval">重试间隔（秒）</label>
-            <input id="retry-interval" type="number" min="1" max="300" value="${retry.retryInterval}" style="width:100%">
-          </div>
-          <div style="display:flex;flex-direction:column;gap:4px">
-            <label class="label" for="retry-webhook">告警 Webhook</label>
-            <input id="retry-webhook" placeholder="https://..." value="${retry.alertWebhook}" style="width:100%">
-          </div>
-        </div>
-      `
-    }
 
     const renderHTML = (c: LiveConfig): string => `
       <div class="xm-studio">
         <div class="xm-st-topbar">
           <div class="xm-st-toprow">
             <div class="xm-st-input-group">
-              <input id="input" list="live-presets" placeholder="本地文件、https://… 或 FFmpeg 设备 URI (avfoundation/x11grab/gdigrab)" value="${c.input}">
+              <input id="input" list="live-presets" placeholder="本地文件、https://… 或 FFmpeg 设备 URI (avfoundation/x11grab/gdigrab)" value="${escHtml(c.input)}">
               <button id="pick-file" class="btn" title="选择本地文件" style="white-space:nowrap">📁 选文件</button>
               <datalist id="live-presets">
                 <option value="/path/to/video.mp4">
@@ -895,7 +265,7 @@ const plugin: UiPanelDef = {
               <div class="panel">
                 <div class="row" style="gap:8px;align-items:center;margin-bottom:10px">
                   <label class="label" for="path">自定义流路径</label>
-                  <input id="path" style="min-width:220px;flex:1" size="24" placeholder="留空自动生成（多路必填不同）" value="${c.path}">
+                  <input id="path" style="min-width:220px;flex:1" size="24" placeholder="留空自动生成（多路必填不同）" value="${escHtml(c.path)}">
                 </div>
                 <div id="transcode-panel"></div>
               </div>
@@ -921,465 +291,73 @@ const plugin: UiPanelDef = {
       </div>
     `
 
-    const pushOverlayCommand = async (command: 'data' | 'action' | 'visible' | 'url', payload: Record<string, unknown>): Promise<void> => {
-      try {
-        const jobArg = currentJobKind === 'compose' && currentJobId ? { jobId: currentJobId } : {}
-        await call('xmedia.compose.overlay', { ...jobArg, command, payload })
-        const label = command === 'data'
-          ? '更新赛事包装数据'
-          : command === 'visible'
-            ? (payload.visible ? '显示包装图层' : '隐藏包装图层')
-            : command === 'url'
-              ? '热切包装 URL'
-              : `执行动作 ${String(payload.action ?? '')}`
-        pushStudioEvent('overlay', 'OVERLAY', label, `${cfg.overlay.blueTeam} ${cfg.overlay.blueScore}:${cfg.overlay.redScore} ${cfg.overlay.redTeam}`)
-      } catch (e) {
-        note(`包装热更新失败: ${e instanceof Error ? e.message : String(e)}`, true)
-      }
-    }
-
-    const renderOverlayPanel = (c: LiveConfig): void => {
-      const o = c.overlay
-      const host = $('overlay-panel')
-      const esc = (v: string): string => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
-      const previewSrc = resolveOverlayUrl(o, window.location.origin)
-      host.innerHTML = `
-        <div class="row" style="gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
-          <label class="row" style="gap:6px;align-items:center;font-weight:600">
-            <input id="ov-enabled" type="checkbox" ${o.enabled ? 'checked' : ''}> 启用实时透明包装图层（CEF 实时合成）
-          </label>
-          <select id="ov-mode" style="min-width:210px">
-            <option value="builtin-ograf" ${o.mode === 'builtin-ograf' ? 'selected' : ''}>内置电竞赛事模板（EBU OGraf v1）</option>
-            <option value="external-url" ${o.mode === 'external-url' ? 'selected' : ''}>外部透明包装 URL（SPX-GC / NodeCG）</option>
-          </select>
-          <select id="ov-theme" style="min-width:130px;display:${o.mode === 'builtin-ograf' ? '' : 'none'}">
-            <option value="esports-neon" ${o.theme === 'esports-neon' ? 'selected' : ''}>霓虹电竞主题</option>
-            <option value="minimal-dark" ${o.theme === 'minimal-dark' ? 'selected' : ''}>极简暗色主题</option>
-          </select>
-        </div>
-        <div id="ov-external-box" style="display:${o.mode === 'external-url' ? '' : 'none'};margin-bottom:10px">
-          <div class="row" style="gap:8px;align-items:center">
-            <label class="label" style="white-space:nowrap">包装页面 URL</label>
-            <input id="ov-ext-url" class="grow" placeholder="例如 SPX-GC 或 NodeCG 透明渲染地址" value="${esc(o.externalUrl)}">
-            <button type="button" class="btn" id="ov-apply-url">热切地址</button>
-          </div>
-          <p class="hint" style="margin-top:4px">支持任意透明背景 HTML 页面（SPX-GC Renderer、NodeCG Graphic、自建 OGraf 模板），推流中可直接热切地址不断流。</p>
-        </div>
-        <div id="ov-director-box" style="display:${o.mode === 'builtin-ograf' ? '' : 'none'}">
-          <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
-            <input id="ov-match-title" style="flex:1 1 180px" placeholder="赛事名称" value="${esc(o.matchTitle)}">
-            <input id="ov-stage" style="flex:0 1 150px" placeholder="赛段（如 GRAND FINALS）" value="${esc(o.stageLabel)}">
-            <input id="ov-bo" style="width:78px" placeholder="BO5" value="${esc(o.bestOf)}">
-          </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:10px">
-            <div style="padding:10px;border-radius:8px;border:1px solid rgba(59,130,246,0.35);background:rgba(37,99,235,0.08)">
-              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-                <strong style="color:#60a5fa">蓝方（左侧）</strong>
-                <div class="row" style="gap:6px;align-items:center">
-                  <button type="button" class="btn" id="ov-blue-minus">-1</button>
-                  <strong id="ov-blue-score" style="min-width:24px;text-align:center;font-size:18px">${o.blueScore}</strong>
-                  <button type="button" class="btn primary" id="ov-blue-plus">+1</button>
-                </div>
-              </div>
-              <div class="row" style="gap:6px">
-                <input id="ov-blue-tag" style="width:68px" placeholder="队标" value="${esc(o.blueTag)}">
-                <input id="ov-blue-team" class="grow" placeholder="蓝方队名" value="${esc(o.blueTeam)}">
-              </div>
-              <input id="ov-blue-player" style="width:100%;margin-top:6px" placeholder="蓝方选手名" value="${esc(o.bluePlayer)}">
-            </div>
-            <div style="padding:10px;border-radius:8px;border:1px solid rgba(239,68,68,0.35);background:rgba(220,38,38,0.08)">
-              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-                <strong style="color:#f87171">红方（右侧）</strong>
-                <div class="row" style="gap:6px;align-items:center">
-                  <button type="button" class="btn" id="ov-red-minus">-1</button>
-                  <strong id="ov-red-score" style="min-width:24px;text-align:center;font-size:18px">${o.redScore}</strong>
-                  <button type="button" class="btn primary" id="ov-red-plus">+1</button>
-                </div>
-              </div>
-              <div class="row" style="gap:6px">
-                <input id="ov-red-tag" style="width:68px" placeholder="队标" value="${esc(o.redTag)}">
-                <input id="ov-red-team" class="grow" placeholder="红方队名" value="${esc(o.redTeam)}">
-              </div>
-              <input id="ov-red-player" style="width:100%;margin-top:6px" placeholder="红方选手名" value="${esc(o.redPlayer)}">
-            </div>
-          </div>
-          <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
-            <button type="button" class="btn primary" id="ov-push-data">⚡ 应用热更新</button>
-            <button type="button" class="btn" id="ov-swap">⇄ 交换红蓝</button>
-            <button type="button" class="btn" id="ov-reset-score">↺ 比分归零</button>
-            <button type="button" class="btn" id="ov-toggle-vis">${o.visible ? '👁 隐藏图层' : '👁 显示图层'}</button>
-            <button type="button" class="btn" id="ov-play-anim">▶ 进场动效</button>
-            <button type="button" class="btn" id="ov-stop-anim">⏹ 退场动效</button>
-          </div>
-        </div>
-        <div style="border:1px solid var(--xm-border,rgba(255,255,255,0.12));border-radius:8px;overflow:hidden;background:repeating-conic-gradient(#1e293b 0% 25%,#0f172a 0% 50%) 50%/16px 16px">
-          <div style="font-size:11px;padding:4px 8px;background:rgba(15,23,42,0.85);color:#94a3b8">透明图层实时预览（棋盘格区域为镂空透明，开播时将直接透出底层游戏画面）</div>
-          <iframe id="ov-preview" src="${esc(previewSrc || 'about:blank')}" style="width:100%;height:210px;border:0;background:transparent;display:block"></iframe>
-        </div>
-      `
-
-      const readFields = (): void => {
-        const v = (id: string, fb: string): string => host.querySelector<HTMLInputElement>(`#${id}`)?.value ?? fb
-        cfg.overlay = {
-          ...cfg.overlay,
-          matchTitle: v('ov-match-title', cfg.overlay.matchTitle),
-          stageLabel: v('ov-stage', cfg.overlay.stageLabel),
-          bestOf: v('ov-bo', cfg.overlay.bestOf),
-          blueTag: v('ov-blue-tag', cfg.overlay.blueTag),
-          blueTeam: v('ov-blue-team', cfg.overlay.blueTeam),
-          bluePlayer: v('ov-blue-player', cfg.overlay.bluePlayer),
-          redTag: v('ov-red-tag', cfg.overlay.redTag),
-          redTeam: v('ov-red-team', cfg.overlay.redTeam),
-          redPlayer: v('ov-red-player', cfg.overlay.redPlayer),
-          externalUrl: v('ov-ext-url', cfg.overlay.externalUrl),
-        }
-        saveConfig(cfg)
-      }
-
-      const syncAndPush = (): void => {
-        readFields()
-        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
-      }
-
-      host.querySelector<HTMLInputElement>('#ov-enabled')?.addEventListener('change', (e) => {
-        cfg.overlay.enabled = (e.target as HTMLInputElement).checked
-        saveConfig(cfg)
-      })
-      host.querySelector<HTMLSelectElement>('#ov-mode')?.addEventListener('change', (e) => {
-        cfg.overlay.mode = (e.target as HTMLSelectElement).value === 'external-url' ? 'external-url' : 'builtin-ograf'
-        saveConfig(cfg)
-        renderOverlayPanel(cfg)
-      })
-      host.querySelector<HTMLSelectElement>('#ov-theme')?.addEventListener('change', (e) => {
-        cfg.overlay.theme = (e.target as HTMLSelectElement).value === 'minimal-dark' ? 'minimal-dark' : 'esports-neon'
-        saveConfig(cfg)
-        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
-      })
-      host.querySelector<HTMLButtonElement>('#ov-apply-url')?.addEventListener('click', () => {
-        readFields()
-        const nextUrl = resolveOverlayUrl(cfg.overlay, window.location.origin)
-        if (!nextUrl) { note('请输入有效的透明包装 URL', true); return }
-        const iframe = host.querySelector<HTMLIFrameElement>('#ov-preview')
-        if (iframe) iframe.src = nextUrl
-        void pushOverlayCommand('url', { url: nextUrl })
-      })
-      host.querySelector<HTMLButtonElement>('#ov-push-data')?.addEventListener('click', syncAndPush)
-      host.querySelector<HTMLButtonElement>('#ov-blue-plus')?.addEventListener('click', () => {
-        readFields()
-        cfg.overlay = adjustOverlayScore(cfg.overlay, 'blue', 1)
-        saveConfig(cfg)
-        const elScore = host.querySelector('#ov-blue-score')
-        if (elScore) elScore.textContent = String(cfg.overlay.blueScore)
-        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
-      })
-      host.querySelector<HTMLButtonElement>('#ov-blue-minus')?.addEventListener('click', () => {
-        readFields()
-        cfg.overlay = adjustOverlayScore(cfg.overlay, 'blue', -1)
-        saveConfig(cfg)
-        const elScore = host.querySelector('#ov-blue-score')
-        if (elScore) elScore.textContent = String(cfg.overlay.blueScore)
-        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
-      })
-      host.querySelector<HTMLButtonElement>('#ov-red-plus')?.addEventListener('click', () => {
-        readFields()
-        cfg.overlay = adjustOverlayScore(cfg.overlay, 'red', 1)
-        saveConfig(cfg)
-        const elScore = host.querySelector('#ov-red-score')
-        if (elScore) elScore.textContent = String(cfg.overlay.redScore)
-        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
-      })
-      host.querySelector<HTMLButtonElement>('#ov-red-minus')?.addEventListener('click', () => {
-        readFields()
-        cfg.overlay = adjustOverlayScore(cfg.overlay, 'red', -1)
-        saveConfig(cfg)
-        const elScore = host.querySelector('#ov-red-score')
-        if (elScore) elScore.textContent = String(cfg.overlay.redScore)
-        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
-      })
-      host.querySelector<HTMLButtonElement>('#ov-swap')?.addEventListener('click', () => {
-        readFields()
-        cfg.overlay = swapOverlaySides(cfg.overlay)
-        saveConfig(cfg)
-        renderOverlayPanel(cfg)
-        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
-      })
-      host.querySelector<HTMLButtonElement>('#ov-reset-score')?.addEventListener('click', () => {
-        readFields()
-        cfg.overlay = resetOverlayScores(cfg.overlay)
-        saveConfig(cfg)
-        renderOverlayPanel(cfg)
-        void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
-      })
-      host.querySelector<HTMLButtonElement>('#ov-toggle-vis')?.addEventListener('click', () => {
-        cfg.overlay.visible = !cfg.overlay.visible
-        saveConfig(cfg)
-        const btn = host.querySelector('#ov-toggle-vis')
-        if (btn) btn.textContent = cfg.overlay.visible ? '👁 隐藏图层' : '👁 显示图层'
-        void pushOverlayCommand('visible', { visible: cfg.overlay.visible })
-      })
-      host.querySelector<HTMLButtonElement>('#ov-play-anim')?.addEventListener('click', () => {
-        cfg.overlay.visible = true
-        saveConfig(cfg)
-        void pushOverlayCommand('action', { action: 'play' })
-      })
-      host.querySelector<HTMLButtonElement>('#ov-stop-anim')?.addEventListener('click', () => {
-        cfg.overlay.visible = false
-        saveConfig(cfg)
-        void pushOverlayCommand('action', { action: 'stop' })
-      })
-    }
-
-    const startRestreamChannel = async (ch: RestreamChannel): Promise<void> => {
-      const outUrl = buildRestreamOutputUrl(ch.serverUrl, ch.streamKey)
-      if (!outUrl) {
-        restreamErrors.set(ch.id, '推流地址或密钥为空')
-        renderChannelsPanel()
+    const renderTimeline = (): void => {
+      const axis = el.querySelector('#studio-tl-axis')
+      if (!axis) return
+      const cutoff = Date.now() - tlWindowMin * 60_000
+      const visible = studioEvents.filter((ev) => ev.ts >= cutoff).slice(0, 30)
+      if (visible.length === 0) {
+        axis.innerHTML = '<div class="hint" style="font-size:11.5px;padding:6px 4px">暂无时间线事件 —— 开播、加分、热更新或点击下方快捷标签即可打点</div>'
         return
       }
-      if (!viewers?.publish) {
-        await refreshViewers()
-      }
-      const ingestUrl = viewers?.publish
-      if (!ingestUrl) {
-        restreamErrors.set(ch.id, '主画面尚未就绪，请先点「开播」')
-        renderChannelsPanel()
+      axis.innerHTML = visible.map((ev) => `
+        <div class="xm-tl-node ${ev.kind}" data-tl-id="${ev.id}">
+          <div class="xm-tl-node-head">
+            <span>${escHtml(ev.title)}</span>
+            <span class="xm-tl-node-time">${fmtClock(ev.ts)}</span>
+          </div>
+          ${ev.detail ? `<div class="xm-tl-node-sub">${escHtml(ev.detail)}</div>` : ''}
+        </div>
+      `).join('')
+    }
+
+    const renderEventsList = (): void => {
+      const list = el.querySelector('#studio-events-list')
+      if (!list) return
+      if (systemEvents.length === 0) {
+        list.innerHTML = '<div class="hint" style="padding:12px">暂无系统事件记录</div>'
         return
       }
-      restreamErrors.delete(ch.id)
-      const jobId = `restream-${ch.id}-${Date.now().toString(36)}`
-      try {
-        const res = await call<PublishStatus>('xmedia.publish.start', {
-          input: ingestUrl,
-          output: outUrl,
-          jobId,
-          format: 'flv',
-          realtime: false,
-          videoCodec: ch.copyCodec ? 'copy' : undefined,
-          audioCodec: ch.copyCodec ? 'copy' : undefined,
-        })
-        if (res && !res.error) {
-          restreamJobs.set(ch.id, res.jobId ?? jobId)
-          pushSystemEvent('live', 'RESTREAM', `开始转推 · ${ch.name}`, ch.platform)
-          void refreshPool()
-        } else {
-          const err = typeof res?.error === 'string' ? res.error : JSON.stringify(res?.error ?? '启动失败')
-          restreamErrors.set(ch.id, err)
-          pushSystemEvent('error', 'RESTREAM', `转推失败 · ${ch.name}`, err)
-        }
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
-        restreamErrors.set(ch.id, msg)
-        pushSystemEvent('error', 'RESTREAM', `转推异常 · ${ch.name}`, msg)
-      }
-      renderChannelsPanel()
-      updateRightCount()
-    }
-
-    const stopRestreamChannel = async (chId: string): Promise<void> => {
-      const jobId = restreamJobs.get(chId)
-      if (jobId) {
-        try { await call('xmedia.publish.stop', { jobId }) } catch { /* ignore */ }
-        restreamJobs.delete(chId)
-        const ch = restreamChannels.find((c) => c.id === chId)
-        pushSystemEvent('live', 'RESTREAM', `停止转推 · ${ch?.name ?? chId}`)
-      }
-      renderChannelsPanel()
-      updateRightCount()
-      void refreshPool()
-    }
-
-    const startEnabledRestreams = async (): Promise<void> => {
-      const targets = restreamChannels.filter((c) => c.enabled && !restreamJobs.has(c.id))
-      if (targets.length === 0) return
-      await Promise.all(targets.map((c) => startRestreamChannel(c)))
-    }
-
-    const stopAllRestreams = async (): Promise<void> => {
-      const entries = Array.from(restreamJobs.entries())
-      if (entries.length === 0) return
-      await Promise.all(entries.map(([, jobId]) => call('xmedia.publish.stop', { jobId }).catch(() => null)))
-      restreamJobs.clear()
-      renderChannelsPanel()
-      updateRightCount()
-    }
-
-    const renderChannelsPanel = (): void => {
-      const host = el.querySelector<HTMLElement>('#channels-panel')
-      if (!host) return
-      const activePreset = RESTREAM_PLATFORMS.find((p) => p.id === channelsFormPlatform) ?? RESTREAM_PLATFORMS[0]!
-      const activeCount = restreamJobs.size
-      host.innerHTML = `
-        <div style="padding:10px;border-radius:10px;background:var(--st-glass-soft);border:1px solid var(--st-border);margin-bottom:10px">
-          <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px;flex-wrap:wrap">
-            <strong style="font-size:12.5px">➕ 添加推流渠道（商业免费 · 本地零转码转发）</strong>
-            <span class="badge ${activeCount > 0 ? 'run' : 'pause'}">${activeCount > 0 ? `正在转推 ${activeCount} 路` : '待机'}</span>
-          </div>
-          <div class="row" style="gap:6px;margin-bottom:6px;flex-wrap:wrap">
-            <select id="rs-platform" style="flex:1 1 140px">
-              ${RESTREAM_PLATFORMS.map((p) => `<option value="${p.id}" ${p.id === channelsFormPlatform ? 'selected' : ''}>${escHtml(p.label)}</option>`).join('')}
-            </select>
-            <input id="rs-name" style="flex:1 1 120px" placeholder="渠道别名（如 主号）">
-          </div>
-          <input id="rs-server" style="width:100%;margin-bottom:6px" placeholder="RTMP 服务器地址（如 rtmp://...）">
-          <div class="row" style="gap:6px;margin-bottom:6px">
-            <input id="rs-key" type="password" class="grow" placeholder="串流密钥 / 推流码（支持 ? 参数）">
-            <button type="button" class="btn" id="rs-key-eye" title="显示/隐藏密钥">👁</button>
-          </div>
-          <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-            <label class="row" style="gap:5px;align-items:center;font-size:11.5px;cursor:pointer">
-              <input id="rs-copy-codec" type="checkbox" checked> 零转码直推（copy，推荐）
-            </label>
-            <button type="button" class="btn primary" id="rs-add">＋ 添加渠道</button>
-          </div>
-          <div class="hint" style="margin-top:6px;font-size:11px">${escHtml(activePreset.hint)}</div>
-        </div>
-        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px;flex-wrap:wrap">
-          <span class="label" style="font-size:12px">已配置渠道 (${restreamChannels.length})</span>
-          <div class="row" style="gap:6px">
-            <button type="button" class="btn" id="rs-start-all" ${restreamChannels.length === 0 ? 'disabled' : ''}>▶ 全部开推</button>
-            <button type="button" class="btn danger" id="rs-stop-all" ${activeCount === 0 ? 'disabled' : ''}>■ 全部停止</button>
+      list.innerHTML = systemEvents.slice(0, 60).map((ev) => `
+        <div class="xm-clip-card">
+          <div class="xm-clip-main">
+            <div class="xm-clip-badges">
+              <span class="xm-clip-tag kind-${ev.kind}">${escHtml(ev.tag)}</span>
+              <span class="xm-clip-meta">${fmtClock(ev.ts)}</span>
+            </div>
+            <div class="xm-clip-title">${escHtml(ev.title)}</div>
+            ${ev.detail ? `<div class="xm-clip-meta">${escHtml(ev.detail)}</div>` : ''}
           </div>
         </div>
-        <div id="rs-list">
-          ${restreamChannels.length === 0
-            ? '<div class="hint" style="padding:10px;text-align:center">暂无推流渠道 —— 支持哔哩哔哩、抖音、快手、微信视频号及任意开源 RTMP 服务器，开播后自动同步转推</div>'
-            : restreamChannels.map((ch) => {
-                const pLabel = RESTREAM_PLATFORMS.find((p) => p.id === ch.platform)?.label ?? ch.platform
-                const isLive = restreamJobs.has(ch.id)
-                const err = restreamErrors.get(ch.id) ?? ''
-                const revealed = revealedChannels.has(ch.id)
-                const keyDisplay = revealed ? ch.streamKey : maskStreamKey(ch.streamKey)
-                return `
-                  <div class="xm-clip-card" style="flex-direction:column;align-items:stretch;gap:6px">
-                    <div class="row" style="justify-content:space-between;align-items:center;gap:6px">
-                      <div class="xm-clip-badges" style="margin:0">
-                        <span class="xm-clip-tag ${isLive ? 'kind-live' : err ? 'kind-error' : ''}">${escHtml(pLabel)}</span>
-                        <strong class="xm-clip-title">${escHtml(ch.name)}</strong>
-                        ${ch.copyCodec ? '<span class="badge pause" style="font-size:10px">copy</span>' : ''}
-                      </div>
-                      <label class="row" style="gap:4px;font-size:11px;cursor:pointer" title="主画面开播时自动同步推流">
-                        <input type="checkbox" data-rs-enable="${escHtml(ch.id)}" ${ch.enabled ? 'checked' : ''}> 自动随播
-                      </label>
-                    </div>
-                    <div class="xm-clip-meta" style="word-break:break-all">${escHtml(ch.serverUrl || '（直填完整地址）')} · ${escHtml(keyDisplay)}</div>
-                    ${err ? `<div style="font-size:11px;color:var(--st-red)">⚠ ${escHtml(err)}</div>` : ''}
-                    <div class="row" style="gap:6px;flex-wrap:wrap">
-                      ${isLive
-                        ? `<button type="button" class="btn danger" data-rs-stop="${escHtml(ch.id)}">■ 停止</button>`
-                        : `<button type="button" class="btn primary" data-rs-start="${escHtml(ch.id)}">▶ 推流</button>`}
-                      <button type="button" class="btn" data-rs-reveal="${escHtml(ch.id)}">${revealed ? '🙈 隐藏' : '👁 密钥'}</button>
-                      <button type="button" class="btn" data-rs-copy="${escHtml(ch.id)}">📋 复制</button>
-                      <button type="button" class="btn" data-rs-del="${escHtml(ch.id)}" style="margin-left:auto">🗑 删除</button>
-                    </div>
-                  </div>
-                `
-              }).join('')}
-        </div>
-      `
-
-      host.querySelector<HTMLSelectElement>('#rs-platform')?.addEventListener('change', (e) => {
-        channelsFormPlatform = (e.target as HTMLSelectElement).value as RestreamPlatformId
-        renderChannelsPanel()
-      })
-      host.querySelector<HTMLButtonElement>('#rs-key-eye')?.addEventListener('click', () => {
-        const keyInput = host.querySelector<HTMLInputElement>('#rs-key')
-        if (keyInput) keyInput.type = keyInput.type === 'password' ? 'text' : 'password'
-      })
-      host.querySelector<HTMLButtonElement>('#rs-add')?.addEventListener('click', () => {
-        const platform = channelsFormPlatform
-        const presetLabel = RESTREAM_PLATFORMS.find((p) => p.id === platform)?.label ?? platform
-        const name = host.querySelector<HTMLInputElement>('#rs-name')?.value.trim() || presetLabel
-        const serverUrl = host.querySelector<HTMLInputElement>('#rs-server')?.value.trim() || ''
-        const streamKey = host.querySelector<HTMLInputElement>('#rs-key')?.value.trim() || ''
-        const copyCodec = host.querySelector<HTMLInputElement>('#rs-copy-codec')?.checked ?? true
-        if (!serverUrl && !streamKey) {
-          note('请至少填写推流服务器地址或串流密钥', true)
-          return
-        }
-        restreamChannels.push({
-          id: `ch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-          platform,
-          name,
-          serverUrl,
-          streamKey,
-          enabled: true,
-          copyCodec,
-        })
-        saveRestreamChannels(restreamChannels)
-        renderChannelsPanel()
-        updateRightCount()
-      })
-      host.querySelector<HTMLButtonElement>('#rs-start-all')?.addEventListener('click', () => {
-        void Promise.all(restreamChannels.filter((c) => !restreamJobs.has(c.id)).map((c) => startRestreamChannel(c)))
-      })
-      host.querySelector<HTMLButtonElement>('#rs-stop-all')?.addEventListener('click', () => {
-        void stopAllRestreams()
-      })
-      host.querySelectorAll<HTMLInputElement>('input[data-rs-enable]').forEach((chk) => {
-        chk.addEventListener('change', () => {
-          const id = chk.dataset.rsEnable ?? ''
-          const ch = restreamChannels.find((c) => c.id === id)
-          if (ch) {
-            ch.enabled = chk.checked
-            saveRestreamChannels(restreamChannels)
-          }
-        })
-      })
-      host.querySelectorAll<HTMLButtonElement>('button[data-rs-start]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const ch = restreamChannels.find((c) => c.id === btn.dataset.rsStart)
-          if (ch) void startRestreamChannel(ch)
-        })
-      })
-      host.querySelectorAll<HTMLButtonElement>('button[data-rs-stop]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const id = btn.dataset.rsStop ?? ''
-          if (id) void stopRestreamChannel(id)
-        })
-      })
-      host.querySelectorAll<HTMLButtonElement>('button[data-rs-reveal]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const id = btn.dataset.rsReveal ?? ''
-          if (revealedChannels.has(id)) revealedChannels.delete(id)
-          else revealedChannels.add(id)
-          renderChannelsPanel()
-        })
-      })
-      host.querySelectorAll<HTMLButtonElement>('button[data-rs-copy]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const ch = restreamChannels.find((c) => c.id === btn.dataset.rsCopy)
-          if (!ch) return
-          const full = buildRestreamOutputUrl(ch.serverUrl, ch.streamKey)
-          try {
-            await navigator.clipboard.writeText(full)
-            btn.textContent = '✓ 已复制'
-            setTimeout(() => { btn.textContent = '📋 复制' }, 1500)
-          } catch { note('复制失败，请检查浏览器剪贴板权限', true) }
-        })
-      })
-      host.querySelectorAll<HTMLButtonElement>('button[data-rs-del]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const id = btn.dataset.rsDel ?? ''
-          if (restreamJobs.has(id)) await stopRestreamChannel(id)
-          restreamChannels = restreamChannels.filter((c) => c.id !== id)
-          restreamErrors.delete(id)
-          revealedChannels.delete(id)
-          saveRestreamChannels(restreamChannels)
-          renderChannelsPanel()
-          updateRightCount()
-        })
-      })
+      `).join('')
     }
 
-    el.innerHTML = renderHTML(cfg)
-    renderTranscodePanel(cfg)
-    renderOverlayPanel(cfg)
-    renderChannelsPanel()
-    renderWatermarkPanel(cfg)
-    renderAuthPanel(cfg)
-    renderRecordPanel(cfg)
-    renderRetryPanel(cfg)
+    const pushStudioEvent = (kind: StudioEventKind, tag: string, title: string, detail = ''): void => {
+      studioEvents.unshift({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ts: Date.now(),
+        kind,
+        tag,
+        title,
+        detail,
+      })
+      if (studioEvents.length > 100) studioEvents = studioEvents.slice(0, 100)
+      renderTimeline()
+    }
 
+    const pushSystemEvent = (kind: StudioEventKind, tag: string, title: string, detail = ''): void => {
+      systemEvents.unshift({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ts: Date.now(),
+        kind,
+        tag,
+        title,
+        detail,
+      })
+      if (systemEvents.length > 100) systemEvents = systemEvents.slice(0, 100)
+      renderEventsList()
+      updateRightCount()
+    }
 
     const renderFixBar = (text: string, isError: boolean): void => {
       const bar = el.querySelector<HTMLElement>('#live-fix-bar')
@@ -1409,6 +387,226 @@ const plugin: UiPanelDef = {
       renderFixBar(text, isError)
       if (isError && text) pushSystemEvent('error', 'ERROR', text, viewers?.path || '')
     }
+
+    const renderUrls = (): void => {
+      if (!viewers) { $('urls').textContent = '观看地址读取中…'; return }
+      const lines = [
+        `RTMP 推流  ${viewers.publish ?? ''}`,
+        `WHEP 观看  ${viewers.whep ?? ''}`,
+        `HLS  观看  ${viewers.hls ?? ''}`,
+      ]
+      if (viewers.srtPublish) lines.push(`SRT  推流  ${viewers.srtPublish}`)
+      if (viewers.srtRead) lines.push(`SRT  拉流  ${viewers.srtRead}`)
+      $('urls').textContent = lines.join('\n')
+    }
+
+    const refreshViewers = async (): Promise<unknown> => {
+      const value = await call<ViewersInfo>('xmedia.publish.viewers', viewers?.path ? { path: viewers.path } : {})
+      if (value && !value.error) { viewers = value; renderUrls() }
+      return value
+    }
+
+    const overlayCtrl = createOverlayController({
+      el,
+      call,
+      getConfig: () => cfg,
+      setConfig: (next) => { cfg = next },
+      saveConfig,
+      getJobInfo: () => ({ jobId: currentJobId, kind: currentJobKind }),
+      pushStudioEvent,
+      note,
+    })
+
+    const monitor = createLiveMonitor({
+      el,
+      call,
+      getConfig: () => cfg,
+      getWhep: () => whep,
+      getHlsHandle: () => hlsHandle,
+      activeView: ctx.activeView,
+    })
+
+    let restreamCtrl!: ReturnType<typeof createRestreamController>
+
+    const updateRightCount = (): void => {
+      const cnt = el.querySelector('#studio-right-count')
+      if (!cnt) return
+      if (rightTab === 'channels') cnt.textContent = `${restreamCtrl.getActiveCount()}/${restreamCtrl.getTotalCount()}`
+      else if (rightTab === 'pool') cnt.textContent = String(lastPoolRows.length)
+      else if (rightTab === 'events') cnt.textContent = String(systemEvents.length)
+      else cnt.textContent = cfg.overlay.enabled ? (cfg.overlay.visible ? 'ON' : 'HIDE') : 'OFF'
+    }
+
+    const renderStreamPills = (): void => {
+      const host = el.querySelector('#studio-stream-pills')
+      if (!host) return
+      const byPath = new Map<string, { r: PublishStatus; p: string }>()
+      for (const r of lastPoolRows) {
+        const p = poolPathOf(r)
+        if (p === '—') continue
+        if (!r.running && !lastMtxPaths.has(p)) continue
+        const existing = byPath.get(p)
+        if (!existing || (r.running && !existing.r.running)) {
+          byPath.set(p, { r, p })
+        }
+      }
+      const pillRows = Array.from(byPath.values()).sort((a, b) => Number(b.r.running === true) - Number(a.r.running === true))
+      if (pillRows.length === 0) {
+        host.innerHTML = '<span class="xm-st-src-pill active"><span class="xm-st-dot"></span>主画面（未开播）</span>'
+        return
+      }
+      host.innerHTML = pillRows.map(({ r, p }) => {
+        const jid = String(r.jobId ?? '')
+        const jobKind = r.kind === 'compose' ? 'compose' : r.kind === 'external' ? 'external' : 'publish'
+        const active = (currentJobId ? jid === currentJobId : false) || viewers?.path === p
+        const dotCls = r.running ? 'live' : ''
+        const title = r.running ? '直播中' : (r.done && !r.ok ? '已失败' : '未就绪')
+        return `<button type="button" class="xm-st-src-pill ${active ? 'active' : ''}" data-stream-path="${escHtml(p)}" data-stream-job="${escHtml(jid)}" data-stream-kind="${jobKind}" data-stream-running="${r.running ? '1' : '0'}" title="${title}"><span class="xm-st-dot ${dotCls}"></span>${escHtml(p)}</button>`
+      }).join('')
+    }
+
+    const renderPool = (rows: PublishStatus[] | { error?: unknown }): void => {
+      const body = $('pool-body')
+      if (!Array.isArray(rows)) {
+        lastPoolRows = []
+        renderStreamPills()
+        body.innerHTML = `<div class="hint" style="padding:12px;color:var(--st-red)">任务池读取失败：${escHtml(JSON.stringify(rows?.error ?? rows))}</div>`
+        return
+      }
+      lastPoolRows = rows
+      restreamCtrl.syncPoolRows(rows)
+      renderStreamPills()
+      updateRightCount()
+      if (rows.length === 0) { body.innerHTML = '<div class="hint" style="padding:12px;text-align:center">暂无任务 —— 点「开播」推一路</div>'; return }
+      body.innerHTML = rows.map((r) => {
+        const path = poolPathOf(r)
+        const jobKind = r.kind === 'compose' ? 'compose' : r.kind === 'external' ? 'external' : 'publish'
+        const state = r.running ? (r.paused ? '已暂停' : '直播中') : jobKind === 'external' ? '未就绪' : r.done ? (r.ok ? '已完成' : '失败') : '空闲'
+        const kind = r.running ? (r.paused ? 'pause' : 'done') : r.done ? (r.ok ? 'done' : 'fail') : 'cancel'
+        const job = String(r.jobId ?? '')
+        const short = job.length > 12 ? job.slice(0, 12) + '…' : job
+        const inputName = (r.input ?? '').split('/').pop() ?? ''
+        let modeLabel = jobKind === 'compose' ? '包装合成' : jobKind === 'external' ? (r.running ? '在线接管' : '流配置') : '单路'
+        if (r._abrIndex !== undefined) modeLabel = `ABR-${r._abrIndex + 1}`
+        else if (r._isAbrChild) modeLabel = 'ABR子任务'
+        const progressText = r.running
+          ? (jobKind === 'compose' && typeof r.framesEncoded === 'number' ? `${r.framesEncoded} 帧` : jobKind === 'external' ? `观看 ${r._mtxReaders ?? 0}` : `${r.progress ?? 0}%`)
+          : (r.done ? (r.ok ? '已完成' : '失败') : '')
+        const specParts = [
+          r.videoBitrate ? fmtBitrate(r.videoBitrate) : '',
+          r.width && r.height ? `${r.width}×${r.height}` : '',
+          r.fps ? `${r.fps}fps` : '',
+        ].filter(Boolean)
+        const specText = specParts.length ? specParts.join(' · ') : (jobKind === 'external' ? 'MediaMTX 在线流' : '默认参数')
+        const isCurrent = currentJobId === job || (jobKind === 'external' && viewers?.path === path)
+        return `
+          <div class="xm-clip-card" style="flex-direction:column;align-items:stretch;gap:6px">
+            <div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:nowrap">
+              <div class="xm-clip-badges" style="margin:0;flex-wrap:nowrap">
+                <span class="badge ${kind}" style="white-space:nowrap">${state}</span>
+                <span class="badge pause" style="white-space:nowrap">${modeLabel}</span>
+                ${isCurrent ? '<span class="xm-clip-tag" style="white-space:nowrap">当前</span>' : ''}
+              </div>
+              ${progressText ? `<span class="xm-clip-meta" style="margin:0;white-space:nowrap">${escHtml(progressText)}</span>` : ''}
+            </div>
+            <div class="xm-clip-title" style="font-family:var(--xm-mono);font-size:12px;word-break:break-all">${escHtml(path)}</div>
+            <div class="xm-clip-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml((inputName ? inputName + ' · ' : '') + job)}">${escHtml(inputName || short)} · ${escHtml(specText)}</div>
+            ${r.error ? `<div style="font-size:11px;color:var(--st-red);word-break:break-word">⚠ ${escHtml(String(r.error))}</div>` : ''}
+            <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+              <button type="button" class="btn ${isCurrent ? 'primary' : ''}" style="white-space:nowrap" data-pool-watch="${escHtml(path)}" data-pool-job="${escHtml(job)}" data-pool-kind="${jobKind}" title="把这一路接到上方画面">▶ 观看</button>
+              ${r.running ? `<button type="button" class="btn danger" style="white-space:nowrap" data-pool-stop="${escHtml(job)}" data-pool-kind="${jobKind}" data-pool-path="${escHtml(path)}">■ 停播</button>` : ''}
+              ${(!r.running && ((r.done && !r.ok) || r.error)) ? `<button type="button" class="btn cp-diag-btn" style="white-space:nowrap" data-pool-diag="${escHtml(job)}" data-pool-path="${escHtml(path)}" data-pool-err="${escHtml(String(r.error ?? '任务失败'))}">✨ 诊断</button>` : ''}
+              <span class="xm-clip-meta" style="margin:0 0 0 auto;font-size:10.5px;white-space:nowrap" title="${escHtml(job)}">${escHtml(short)}</span>
+            </div>
+          </div>
+        `
+      }).join('')
+    }
+
+    const refreshPool = async (): Promise<void> => {
+      try {
+        const [pubRes, compRes, evRes, mtxRes] = await Promise.allSettled([
+          call<PublishStatus[]>('xmedia.publish.jobs'),
+          call<PublishStatus[]>('xmedia.compose.jobs'),
+          call<Array<{ type?: string; jobId?: string; ok?: boolean; error?: string }>>('xmedia.events'),
+          lastMtxOnline === true
+            ? call<{ paths?: Array<{ name: string; ready?: boolean; source?: string | null; readers?: number; record?: boolean }> }>('mediamtx.paths.list')
+            : Promise.resolve({ paths: [] }),
+        ])
+        if (evRes.status === 'fulfilled' && Array.isArray(evRes.value)) {
+          for (const ev of evRes.value) {
+            if (ev.type === 'PublishDone' || ev.type === 'ComposeDone') {
+              const ok = ev.ok === true
+              const label = ev.type === 'ComposeDone' ? '合成任务结束' : '推流任务结束'
+              pushSystemEvent(ok ? 'live' : 'error', ev.type === 'ComposeDone' ? 'COMPOSE' : 'PUBLISH', label, ev.error || (ev.jobId ?? ''))
+            } else if (ev.type === 'PublishPaused') {
+              pushSystemEvent('live', 'PUBLISH', '推流任务已暂停', ev.jobId ?? '')
+            } else if (ev.type === 'PublishResumed') {
+              pushSystemEvent('live', 'PUBLISH', '推流任务已恢复', ev.jobId ?? '')
+            }
+          }
+        }
+        if (pubRes.status === 'rejected' && compRes.status === 'rejected' && mtxRes.status === 'rejected') {
+          const msg = pubRes.reason instanceof Error ? pubRes.reason.message : String(pubRes.reason)
+          renderPool({ error: msg })
+          return
+        }
+        const pubRows = pubRes.status === 'fulfilled' && Array.isArray(pubRes.value)
+          ? pubRes.value
+              .filter((r) => isLiveOutput(r.output))
+              .map((r) => ({ ...r, kind: 'publish' as const }))
+          : []
+        const compRows = compRes.status === 'fulfilled' && Array.isArray(compRes.value)
+          ? compRes.value.map((r) => ({ ...r, kind: 'compose' as const }))
+          : []
+        const engineKnownPaths = new Set(
+          [...pubRows, ...compRows]
+            .map((r) => poolPathOf(r))
+            .filter((p) => p !== '—'),
+        )
+        const mtxPaths = mtxRes.status === 'fulfilled' && Array.isArray(mtxRes.value?.paths) ? mtxRes.value.paths : []
+        lastMtxPaths = new Set(mtxPaths.map((p) => p.name).filter((n): n is string => Boolean(n)))
+        const extRows: PublishStatus[] = mtxPaths
+          .filter((p) => p.name && !engineKnownPaths.has(p.name))
+          .map((p) => ({
+            kind: 'external' as const,
+            jobId: `mtx:${p.name}`,
+            running: p.ready === true,
+            done: false,
+            ok: p.ready === true,
+            input: p.source || (p.ready === true ? 'MediaMTX 在线流' : '未就绪路径'),
+            output: `rtmp://127.0.0.1:1935/${p.name}`,
+            viewers: { path: p.name },
+            _mtxReaders: p.readers ?? 0,
+            _mtxRecord: p.record === true,
+          }))
+        renderPool([...pubRows, ...compRows, ...extRows])
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        renderPool({ error: msg })
+      }
+    }
+
+    restreamCtrl = createRestreamController({
+      el,
+      call,
+      getViewers: () => viewers,
+      refreshViewers,
+      pushSystemEvent,
+      refreshPool,
+      updateRightCount,
+      note,
+    })
+
+    el.innerHTML = renderHTML(cfg)
+    renderTranscodePanel(el, cfg)
+    overlayCtrl.renderOverlayPanel(cfg)
+    restreamCtrl.renderChannelsPanel()
+    renderWatermarkPanel(el, cfg)
+    renderAuthPanel(el, cfg)
+    renderRecordPanel(el, cfg)
+    renderRetryPanel(el, cfg)
+
     const askVisionDiagnose = (): void => {
       const curPath = el.querySelector<HTMLInputElement>('#path')?.value?.trim() || viewers?.path || '未指定'
       const curInput = el.querySelector<HTMLInputElement>('#input')?.value?.trim() || '未指定'
@@ -1417,6 +615,7 @@ const plugin: UiPanelDef = {
 - 流路径：${curPath}
 - 输入源：${curInput}`, true)
     }
+
     el.querySelector<HTMLButtonElement>('#live-ai-diag')?.addEventListener('click', () => {
       if (!playbackError) return
       const curPath = el.querySelector<HTMLInputElement>('#path')?.value?.trim() || viewers?.path || '未指定'
@@ -1468,12 +667,7 @@ const plugin: UiPanelDef = {
     const stopViewer = (): void => {
       if (whep) { void whep.close(); whep = null }
       if (hlsHandle) { hlsHandle.dispose(); hlsHandle = null }
-      lastJbDelay = 0
-      lastJbCount = 0
-      lastDropFrames = null
-      visibleDroppedFrames = 0
-      monLast = null
-      monTs = 0
+      monitor.resetStats()
       const v = el.querySelector<HTMLVideoElement>('#video')
       if (v) { v.srcObject = null; v.removeAttribute('src'); v.load() }
       note('已停止观看', false)
@@ -1493,18 +687,6 @@ const plugin: UiPanelDef = {
         await wait(250)
       }
       return hasDecodableVideo(video)
-    }
-
-    const renderUrls = (): void => {
-      if (!viewers) { $('urls').textContent = '观看地址读取中…'; return }
-      const lines = [
-        `RTMP 推流  ${viewers.publish ?? ''}`,
-        `WHEP 观看  ${viewers.whep ?? ''}`,
-        `HLS  观看  ${viewers.hls ?? ''}`,
-      ]
-      if (viewers.srtPublish) lines.push(`SRT  推流  ${viewers.srtPublish}`)
-      if (viewers.srtRead) lines.push(`SRT  拉流  ${viewers.srtRead}`)
-      $('urls').textContent = lines.join('\n')
     }
 
     const jobParam = (): Record<string, unknown> => (currentJobId ? { jobId: currentJobId } : {})
@@ -1552,264 +734,6 @@ const plugin: UiPanelDef = {
       }
     }
 
-    const refreshViewers = async (): Promise<unknown> => {
-      const value = await call<ViewersInfo>('xmedia.publish.viewers', viewers?.path ? { path: viewers.path } : {})
-      if (value && !value.error) { viewers = value; renderUrls() }
-      return value
-    }
-
-    const initCharts = (): void => {
-      const wrap = $('charts')
-      wrap.innerHTML = `
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">推流码率</div><canvas id="chart-vbitrate" style="width:100%;height:80px"></canvas><div class="label" id="chart-vbitrate-val" style="margin-top:4px">—</div></div>
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">出向码率</div><canvas id="chart-abitrate" style="width:100%;height:80px"></canvas><div class="label" id="chart-abitrate-val" style="margin-top:4px">—</div></div>
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">播放帧率（实测）</div><canvas id="chart-fps" style="width:100%;height:80px"></canvas><div class="label" id="chart-fps-val" style="margin-top:4px">—</div></div>
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">解码丢帧</div><canvas id="chart-drop" style="width:100%;height:80px"></canvas><div class="label" id="chart-drop-val" style="margin-top:4px">—</div></div>
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">传输/播放延迟（实测）</div><canvas id="chart-latency" style="width:100%;height:80px"></canvas><div class="label" id="chart-latency-val" style="margin-top:4px">—</div></div>
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">观看者数</div><canvas id="chart-viewers" style="width:100%;height:80px"></canvas><div class="label" id="chart-viewers-val" style="margin-top:4px">—</div></div>
-      `
-      charts = {
-        vbitrate: new MiniChart($<HTMLCanvasElement>('chart-vbitrate'), { color: 'var(--xm-accent)', formatValue: fmtBitrate }),
-        abitrate: new MiniChart($<HTMLCanvasElement>('chart-abitrate'), { color: '#06b6d4', formatValue: fmtBitrate }),
-        fps: new MiniChart($<HTMLCanvasElement>('chart-fps'), { color: 'var(--xm-ok)' }),
-        drop: new MiniChart($<HTMLCanvasElement>('chart-drop'), { color: 'var(--xm-danger)' }),
-        latency: new MiniChart($<HTMLCanvasElement>('chart-latency'), { color: 'var(--xm-warn)' }),
-        viewers: new MiniChart($<HTMLCanvasElement>('chart-viewers'), { color: '#a855f7' }),
-      }
-    }
-
-    const ensureFpsMeter = (video: HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }): void => {
-      if (video.dataset.fpsMeter === '1' || !video.requestVideoFrameCallback) return
-      video.dataset.fpsMeter = '1'
-      const tick = (): void => {
-        fpsFrames++
-        video.requestVideoFrameCallback?.(tick)
-      }
-      video.requestVideoFrameCallback(tick)
-    }
-
-    const isVideoInViewport = (video: HTMLVideoElement): boolean => {
-      if (document.visibilityState !== 'visible') return false
-      if (ctx.activeView && ctx.activeView() !== 'live') return false
-      const rect = video.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) return false
-      return rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth
-    }
-
-    const updateCharts = (status: PublishStatus | null): void => {
-      if (!cfg.monitor.enabled || !status || monBusy) return
-      const path = status.viewers?.path
-      if (!path) return
-      if (monPath !== path) {
-        monPath = path
-        monLast = null
-        monTs = 0
-        lastDropFrames = null
-        visibleDroppedFrames = 0
-        fpsFrames = 0
-      }
-      monBusy = true
-      void (async () => {
-        try {
-          const stats = await call<{ online?: boolean; inboundBytes?: number; outboundBytes?: number; readerCount?: number; inboundFramesInError?: number }>('xmedia.media.stats', { path })
-          const val = (id: string, text: string): void => { const n = el.querySelector('#' + id); if (n) n.textContent = text }
-          const now = Date.now()
-          const dt = monTs > 0 ? (now - monTs) / 1000 : 0
-          monTs = now
-          if (!stats || !stats.online) {
-            monLast = null
-            val('chart-vbitrate-val', '流未在线')
-            val('chart-abitrate-val', '—')
-            return
-          }
-          const inBytes = stats.inboundBytes ?? 0
-          const outBytes = stats.outboundBytes ?? 0
-          const inboundErr = stats.inboundFramesInError ?? 0
-          if (monLast && dt >= 0.5 && inBytes >= monLast.in && outBytes >= monLast.out) {
-            const kbpsIn = Math.max(0, Math.round((inBytes - monLast.in) * 8 / dt / 1000))
-            const kbpsOut = Math.max(0, Math.round((outBytes - monLast.out) * 8 / dt / 1000))
-            charts.vbitrate?.push(kbpsIn)
-            val('chart-vbitrate-val', fmtBitrate(kbpsIn) + '（视频+音频）')
-            charts.abitrate?.push(kbpsOut)
-            val('chart-abitrate-val', fmtBitrate(kbpsOut))
-            charts.viewers?.push(stats.readerCount ?? 0)
-            val('chart-viewers-val', String(stats.readerCount ?? 0))
-          }
-          monLast = { in: inBytes, out: outBytes }
-          const video = el.querySelector<HTMLVideoElement>('#video')
-          if (video) {
-            ensureFpsMeter(video)
-            const videoVisible = isVideoInViewport(video)
-            if (dt >= 0.5 && videoVisible && !video.paused && !video.ended && video.readyState >= 2) {
-              const fps = fpsFrames / dt
-              fpsFrames = 0
-              charts.fps?.push(fps)
-              val('chart-fps-val', fps.toFixed(1) + ' fps')
-            } else {
-              fpsFrames = 0
-            }
-            if (typeof video.getVideoPlaybackQuality === 'function') {
-              const q = video.getVideoPlaybackQuality()
-              const rawDropped = q.droppedVideoFrames
-              const rawDelta = lastDropFrames !== null && rawDropped >= lastDropFrames ? rawDropped - lastDropFrames : 0
-              lastDropFrames = rawDropped
-              const visibleDelta = videoVisible ? rawDelta : 0
-              visibleDroppedFrames += visibleDelta
-              charts.drop?.push(visibleDelta)
-              val(
-                'chart-drop-val',
-                videoVisible
-                  ? `本周期 ${visibleDelta} 帧 · 可见累计 ${visibleDroppedFrames} · 入流错帧 ${inboundErr}`
-                  : `画面隐藏中（暂停计丢帧）· 入流错帧 ${inboundErr}`,
-              )
-            }
-          } else {
-            val('chart-fps-val', '未观看')
-            val('chart-drop-val', `未观看 · 入流错帧 ${inboundErr}`)
-          }
-          if (whep?.pc && typeof whep.pc.getStats === 'function') {
-            try {
-              const report = await whep.pc.getStats()
-              let rttMs: number | null = null
-              let jbMs: number | null = null
-              let jitterMs: number | null = null
-              report.forEach((stat: Record<string, unknown>) => {
-                if (stat.type === 'candidate-pair' && (stat.state === 'succeeded' || stat.nominated === true)) {
-                  const rtt = Number(stat.currentRoundTripTime)
-                  if (Number.isFinite(rtt) && rtt >= 0) rttMs = Math.round(rtt * 1000)
-                }
-                if (stat.type === 'inbound-rtp' && stat.kind === 'video') {
-                  const jbd = Number(stat.jitterBufferDelay)
-                  const jbc = Number(stat.jitterBufferEmittedCount)
-                  if (Number.isFinite(jbd) && Number.isFinite(jbc) && jbc > 0) {
-                    const dDelay = jbd - lastJbDelay
-                    const dCount = jbc - lastJbCount
-                    if (dCount > 0 && dDelay >= 0) jbMs = (dDelay / dCount) * 1000
-                    else jbMs = (jbd / jbc) * 1000
-                    lastJbDelay = jbd
-                    lastJbCount = jbc
-                  }
-                  const jit = Number(stat.jitter)
-                  if (Number.isFinite(jit) && jit >= 0) jitterMs = Math.round(jit * 1000)
-                }
-              })
-              if (rttMs !== null || jbMs !== null) {
-                const oneWay = rttMs !== null ? rttMs / 2 : 0
-                const totalMs = Math.max(0, Math.round(oneWay + (jbMs ?? 0)))
-                charts.latency?.push(totalMs)
-                const parts = [
-                  ...(rttMs !== null ? [`RTT ${rttMs}ms`] : []),
-                  ...(jbMs !== null ? [`缓冲 ${Math.round(jbMs)}ms`] : []),
-                  ...(jitterMs !== null && jbMs === null ? [`抖动 ${jitterMs}ms`] : []),
-                ]
-                val('chart-latency-val', `${totalMs} ms（WHEP · ${parts.join(' / ')}）`)
-              } else {
-                val('chart-latency-val', 'WHEP 建连采样中…')
-              }
-            } catch {
-              val('chart-latency-val', 'WHEP 统计暂不可用')
-            }
-          } else if (hlsHandle?.getLatencyMs) {
-            const ms = hlsHandle.getLatencyMs()
-            if (ms !== null) {
-              charts.latency?.push(ms)
-              val('chart-latency-val', `${ms >= 1000 ? (ms / 1000).toFixed(2) + ' s' : ms + ' ms'}（HLS 直播缓冲）`)
-            } else {
-              val('chart-latency-val', 'HLS 缓冲采样中…')
-            }
-          } else {
-            val('chart-latency-val', '未观看')
-          }
-        } catch { /* ignore */ } finally {
-          monBusy = false
-        }
-      })()
-    }
-
-    const buildPublishParams = (baseParams: { input: string; jobId: string; path: string }): Record<string, unknown> => {
-      const params: Record<string, unknown> = { ...baseParams }
-      if (cfg.transcodeMode === 'preset') {
-        const preset = BUILTIN_PRESETS.find((p) => p.id === cfg.selectedPreset)
-        if (preset && preset.id !== 'passthrough' && preset.id !== 'audio-only') {
-          params.videoCodec = preset.videoCodec
-          params.audioCodec = preset.audioCodec
-          params.format = 'flv'
-          params.width = alignWidth(preset.width) || undefined
-          params.height = alignHeight(preset.height) || undefined
-          params.fps = preset.fps || undefined
-          params.gop = preset.gop || undefined
-          params.videoBitrate = preset.videoBitrate || undefined
-          params.ffmpegPreset = 'veryfast'
-          params.ffmpegTune = 'zerolatency'
-          params.filterComplex = buildFilterComplex(cfg, preset.width, preset.height, preset.fps)
-        } else if (preset?.id === 'passthrough') {
-          params.videoCodec = 'copy'
-          params.audioCodec = 'copy'
-          params.format = 'flv'
-        } else if (preset?.id === 'audio-only') {
-          params.videoCodec = 'none'
-          params.audioCodec = preset.audioCodec
-          params.format = 'flv'
-        }
-      } else if (cfg.transcodeMode === 'abr') {
-        const ladder = ABR_LADDERS[cfg.abrLadder] ?? ABR_LADDERS['live-standard']!
-        const presets = ladder.presets.length ? ladder.presets : cPresets()
-        const abrPresets = presets.map((pid) => BUILTIN_PRESETS.find((p) => p.id === pid)).filter((x): x is TranscodePreset => !!x)
-        const first = abrPresets[0]
-        if (first) {
-          params.videoCodec = first.videoCodec
-          params.audioCodec = first.audioCodec
-          params.videoBitrate = first.videoBitrate || undefined
-          params.format = 'flv'
-          params.filterComplex = buildFilterComplex(cfg, first.width, first.height, first.fps)
-        }
-      } else if (cfg.transcodeMode === 'custom') {
-        const cu = cfg.custom
-        params.videoCodec = cu.videoCodec
-        params.audioCodec = cu.audioCodec
-        params.videoBitrate = cu.videoBitrate > 0 ? cu.videoBitrate : undefined
-        params.format = 'flv'
-        params.width = alignWidth(cu.width) || undefined
-        params.height = alignHeight(cu.height) || undefined
-        params.fps = cu.fps || undefined
-        params.gop = cu.gop || undefined
-        params.profile = cu.profile || undefined
-        params.ffmpegPreset = cu.preset || undefined
-        params.ffmpegTune = cu.tune || undefined
-        params.filterComplex = (cu.videoCodec !== 'copy' && cu.videoCodec !== 'none')
-          ? buildFilterComplex(cfg, cu.width, cu.height, cu.fps)
-          : ''
-      }
-      if (params.filterComplex && hasActiveWatermark(cfg.watermark)) {
-        const wmImg = resolveWatermarkImage(cfg.watermark)
-        if (wmImg) params.watermarkImage = wmImg
-      }
-      if (cfg.auth.enabled) {
-        params.authToken = cfg.auth.token || undefined
-        params.authExpire = cfg.auth.tokenExpire
-        params.refererWhitelist = cfg.auth.refererWhitelist || undefined
-        params.ipWhitelist = cfg.auth.ipWhitelist || undefined
-        params.ipBlacklist = cfg.auth.ipBlacklist || undefined
-      }
-      if (cfg.record.enabled) {
-        params.record = true
-        params.recordFormat = cfg.record.format
-        params.recordSegmentDuration = cfg.record.segmentDuration
-        params.recordMaxDuration = cfg.record.maxDuration || undefined
-      }
-      if (cfg.record.backupEnabled && cfg.record.backupOut?.trim()) {
-        params.backupOut = cfg.record.backupOut.trim()
-      }
-      if (cfg.retry.enabled) {
-        params.maxRetries = cfg.retry.maxRetries
-        params.retryInterval = cfg.retry.retryInterval
-        params.alertWebhook = cfg.retry.alertWebhook || undefined
-      }
-      return params
-    }
-
-    const cPresets = (): string[] => cfg.customPresets
-
     async function startPublish(isAbrChild = false, abrPreset: TranscodePreset | null = null): Promise<PublishStatus & { error?: unknown }> {
       await checkEngineStale()
       if (engineStale) {
@@ -1824,8 +748,7 @@ const plugin: UiPanelDef = {
       const jobId = genJobId()
       const basePath = $<HTMLInputElement>('path').value.trim() || genPath()
       const path = isAbrChild && abrPreset ? `${basePath}_${abrPreset.id}` : basePath
-
-      const params = buildPublishParams({ input, jobId, path })
+      const params = buildPublishParams(cfg, { input, jobId, path })
 
       if (isAbrChild && abrPreset) {
         params.videoCodec = abrPreset.videoCodec
@@ -2029,7 +952,7 @@ const plugin: UiPanelDef = {
           : `${((value.elapsedMs ?? 0) / 1000).toFixed(1)}s · ${errMsg}`
         $('stop').style.display = value.running ? '' : 'none'
         $('live-codec').style.display = 'none'
-        updateCharts(null)
+        monitor.updateCharts(null)
         return
       }
       const phase = value.running ? '直播中' : value.done ? (value.ok ? '已完成' : '失败') : '未开播'
@@ -2046,7 +969,7 @@ const plugin: UiPanelDef = {
         codecBadge.textContent = `${value.videoCodec} ${value.width ? `· ${value.width}×${value.height ?? ''}` : ''} ${value.fps ? `· ${value.fps}fps` : ''}`
         codecBadge.className = 'badge ' + (value.running ? 'run' : 'done')
       }
-      updateCharts(value)
+      monitor.updateCharts(value)
     }
 
     const refreshPublish = async (): Promise<PublishStatus | null> => {
@@ -2072,7 +995,7 @@ const plugin: UiPanelDef = {
             ok: true,
             viewers: viewers ?? { path: activePath },
           }
-          updateCharts(synthetic)
+          monitor.updateCharts(synthetic)
           return synthetic
         }
         setBadge('已下线', 'cancel')
@@ -2080,7 +1003,7 @@ const plugin: UiPanelDef = {
         $('live-metric').textContent = `${activePath} · 已下线`
         $('stop').style.display = 'none'
         if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
-        updateCharts(null)
+        monitor.updateCharts(null)
         return { kind: 'external', running: false, done: true, ok: true }
       }
       const statusVerb = currentJobKind === 'compose' ? 'xmedia.compose.status' : 'xmedia.publish.status'
@@ -2089,8 +1012,6 @@ const plugin: UiPanelDef = {
         renderPublishState(value)
         return value
       }
-      // Ignore offline local-file transcodes (e.g. started from monitor view)
-      // so they never hijack the live studio player or state.
       if (currentJobKind === 'publish' && value.output && !isLiveOutput(value.output)) {
         if (currentJobId && value.jobId === currentJobId) currentJobId = null
         return null
@@ -2201,14 +1122,14 @@ const plugin: UiPanelDef = {
         if (statusTimer === null) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
         await watch()
         void refreshPool()
-        void startEnabledRestreams()
+        void restreamCtrl.startEnabledRestreams()
       } else {
         const started = await startPublish()
         if (started && !started.error) {
           pushStudioEvent('live', 'LIVE', '开始推流', input)
           if (statusTimer === null) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
           await watch()
-          void startEnabledRestreams()
+          void restreamCtrl.startEnabledRestreams()
         }
       }
     }
@@ -2233,7 +1154,7 @@ const plugin: UiPanelDef = {
       $<HTMLInputElement>('loop').checked = false
       syncLoopIntent()
       stopViewer()
-      await stopAllRestreams()
+      await restreamCtrl.stopAllRestreams()
       if (currentJobKind === 'external') {
         if (viewers?.path) await kickMtxPublisher(viewers.path)
       } else {
@@ -2260,144 +1181,6 @@ const plugin: UiPanelDef = {
         setTimeout(() => { btn.textContent = label }, 1500)
       } catch {
         note('复制失败：浏览器未授权剪贴板，请展开地址手动复制', true)
-      }
-    }
-
-    const poolPathOf = (row: PublishStatus): string => {
-      try { return new URL(row.output ?? '').pathname.replace(/^\//, '') || '—' }
-      catch { return '—' }
-    }
-
-    const renderPool = (rows: PublishStatus[] | { error?: unknown }): void => {
-      const body = $('pool-body')
-      if (!Array.isArray(rows)) {
-        lastPoolRows = []
-        renderStreamPills()
-        body.innerHTML = `<div class="hint" style="padding:12px;color:var(--st-red)">任务池读取失败：${escHtml(JSON.stringify(rows?.error ?? rows))}</div>`
-        return
-      }
-      lastPoolRows = rows
-      let channelsChanged = false
-      for (const [chId, jid] of Array.from(restreamJobs.entries())) {
-        const match = rows.find((r) => r.jobId === jid)
-        if (match && !match.running) {
-          restreamJobs.delete(chId)
-          if (match.done && !match.ok && match.error) {
-            restreamErrors.set(chId, String(match.error))
-          }
-          channelsChanged = true
-        }
-      }
-      if (channelsChanged) renderChannelsPanel()
-      renderStreamPills()
-      updateRightCount()
-      if (rows.length === 0) { body.innerHTML = '<div class="hint" style="padding:12px;text-align:center">暂无任务 —— 点「开播」推一路</div>'; return }
-      body.innerHTML = rows.map((r) => {
-        const path = poolPathOf(r)
-        const jobKind = r.kind === 'compose' ? 'compose' : r.kind === 'external' ? 'external' : 'publish'
-        const state = r.running ? (r.paused ? '已暂停' : '直播中') : jobKind === 'external' ? '未就绪' : r.done ? (r.ok ? '已完成' : '失败') : '空闲'
-        const kind = r.running ? (r.paused ? 'pause' : 'done') : r.done ? (r.ok ? 'done' : 'fail') : 'cancel'
-        const job = String(r.jobId ?? '')
-        const short = job.length > 12 ? job.slice(0, 12) + '…' : job
-        const inputName = (r.input ?? '').split('/').pop() ?? ''
-        let modeLabel = jobKind === 'compose' ? '包装合成' : jobKind === 'external' ? (r.running ? '在线接管' : '流配置') : '单路'
-        if (r._abrIndex !== undefined) modeLabel = `ABR-${r._abrIndex + 1}`
-        else if (r._isAbrChild) modeLabel = 'ABR子任务'
-        const progressText = r.running
-          ? (jobKind === 'compose' && typeof r.framesEncoded === 'number' ? `${r.framesEncoded} 帧` : jobKind === 'external' ? `观看 ${r._mtxReaders ?? 0}` : `${r.progress ?? 0}%`)
-          : (r.done ? (r.ok ? '已完成' : '失败') : '')
-        const specParts = [
-          r.videoBitrate ? fmtBitrate(r.videoBitrate) : '',
-          r.width && r.height ? `${r.width}×${r.height}` : '',
-          r.fps ? `${r.fps}fps` : '',
-        ].filter(Boolean)
-        const specText = specParts.length ? specParts.join(' · ') : (jobKind === 'external' ? 'MediaMTX 在线流' : '默认参数')
-        const isCurrent = currentJobId === job || (jobKind === 'external' && viewers?.path === path)
-        return `
-          <div class="xm-clip-card" style="flex-direction:column;align-items:stretch;gap:6px">
-            <div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:nowrap">
-              <div class="xm-clip-badges" style="margin:0;flex-wrap:nowrap">
-                <span class="badge ${kind}" style="white-space:nowrap">${state}</span>
-                <span class="badge pause" style="white-space:nowrap">${modeLabel}</span>
-                ${isCurrent ? '<span class="xm-clip-tag" style="white-space:nowrap">当前</span>' : ''}
-              </div>
-              ${progressText ? `<span class="xm-clip-meta" style="margin:0;white-space:nowrap">${escHtml(progressText)}</span>` : ''}
-            </div>
-            <div class="xm-clip-title" style="font-family:var(--xm-mono);font-size:12px;word-break:break-all">${escHtml(path)}</div>
-            <div class="xm-clip-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml((inputName ? inputName + ' · ' : '') + job)}">${escHtml(inputName || short)} · ${escHtml(specText)}</div>
-            ${r.error ? `<div style="font-size:11px;color:var(--st-red);word-break:break-word">⚠ ${escHtml(String(r.error))}</div>` : ''}
-            <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
-              <button type="button" class="btn ${isCurrent ? 'primary' : ''}" style="white-space:nowrap" data-pool-watch="${escHtml(path)}" data-pool-job="${escHtml(job)}" data-pool-kind="${jobKind}" title="把这一路接到上方画面">▶ 观看</button>
-              ${r.running ? `<button type="button" class="btn danger" style="white-space:nowrap" data-pool-stop="${escHtml(job)}" data-pool-kind="${jobKind}" data-pool-path="${escHtml(path)}">■ 停播</button>` : ''}
-              ${(!r.running && ((r.done && !r.ok) || r.error)) ? `<button type="button" class="btn cp-diag-btn" style="white-space:nowrap" data-pool-diag="${escHtml(job)}" data-pool-path="${escHtml(path)}" data-pool-err="${escHtml(String(r.error ?? '任务失败'))}">✨ 诊断</button>` : ''}
-              <span class="xm-clip-meta" style="margin:0 0 0 auto;font-size:10.5px;white-space:nowrap" title="${escHtml(job)}">${escHtml(short)}</span>
-            </div>
-          </div>
-        `
-      }).join('')
-    }
-
-    const refreshPool = async (): Promise<void> => {
-      try {
-        const [pubRes, compRes, evRes, mtxRes] = await Promise.allSettled([
-          call<PublishStatus[]>('xmedia.publish.jobs'),
-          call<PublishStatus[]>('xmedia.compose.jobs'),
-          call<Array<{ type?: string; jobId?: string; ok?: boolean; error?: string }>>('xmedia.events'),
-          lastMtxOnline === true
-            ? call<{ paths?: Array<{ name: string; ready?: boolean; source?: string | null; readers?: number; record?: boolean }> }>('mediamtx.paths.list')
-            : Promise.resolve({ paths: [] }),
-        ])
-        if (evRes.status === 'fulfilled' && Array.isArray(evRes.value)) {
-          for (const ev of evRes.value) {
-            if (ev.type === 'PublishDone' || ev.type === 'ComposeDone') {
-              const ok = ev.ok === true
-              const label = ev.type === 'ComposeDone' ? '合成任务结束' : '推流任务结束'
-              pushSystemEvent(ok ? 'live' : 'error', ev.type === 'ComposeDone' ? 'COMPOSE' : 'PUBLISH', label, ev.error || (ev.jobId ?? ''))
-            } else if (ev.type === 'PublishPaused') {
-              pushSystemEvent('live', 'PUBLISH', '推流任务已暂停', ev.jobId ?? '')
-            } else if (ev.type === 'PublishResumed') {
-              pushSystemEvent('live', 'PUBLISH', '推流任务已恢复', ev.jobId ?? '')
-            }
-          }
-        }
-        if (pubRes.status === 'rejected' && compRes.status === 'rejected' && mtxRes.status === 'rejected') {
-          const msg = pubRes.reason instanceof Error ? pubRes.reason.message : String(pubRes.reason)
-          renderPool({ error: msg })
-          return
-        }
-        const pubRows = pubRes.status === 'fulfilled' && Array.isArray(pubRes.value)
-          ? pubRes.value
-              .filter((r) => isLiveOutput(r.output))
-              .map((r) => ({ ...r, kind: 'publish' as const }))
-          : []
-        const compRows = compRes.status === 'fulfilled' && Array.isArray(compRes.value)
-          ? compRes.value.map((r) => ({ ...r, kind: 'compose' as const }))
-          : []
-        const engineKnownPaths = new Set(
-          [...pubRows, ...compRows]
-            .map((r) => poolPathOf(r))
-            .filter((p) => p !== '—'),
-        )
-        const mtxPaths = mtxRes.status === 'fulfilled' && Array.isArray(mtxRes.value?.paths) ? mtxRes.value.paths : []
-        lastMtxPaths = new Set(mtxPaths.map((p) => p.name).filter((n): n is string => Boolean(n)))
-        const extRows: PublishStatus[] = mtxPaths
-          .filter((p) => p.name && !engineKnownPaths.has(p.name))
-          .map((p) => ({
-            kind: 'external' as const,
-            jobId: `mtx:${p.name}`,
-            running: p.ready === true,
-            done: false,
-            ok: p.ready === true,
-            input: p.source || (p.ready === true ? 'MediaMTX 在线流' : '未就绪路径'),
-            output: `rtmp://127.0.0.1:1935/${p.name}`,
-            viewers: { path: p.name },
-            _mtxReaders: p.readers ?? 0,
-            _mtxRecord: p.record === true,
-          }))
-        renderPool([...pubRows, ...compRows, ...extRows])
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
-        renderPool({ error: msg })
       }
     }
 
@@ -2487,7 +1270,6 @@ const plugin: UiPanelDef = {
 
     $('pick-file').addEventListener('click', async () => {
       const result = await call<{ path?: string; error?: { message?: string } }>('xmedia.files.pick')
-      // RPC 失败（如宿主无图形会话、缺少文件选择器）必须提示，否则按钮像失灵
       if (result?.error) { show(result); return }
       if (result?.path) {
         $<HTMLInputElement>('input').value = result.path
@@ -2512,7 +1294,7 @@ const plugin: UiPanelDef = {
       if (id === 'transcode-mode') {
         cfg.transcodeMode = t.value as LiveConfig['transcodeMode']
         saveConfig(cfg)
-        renderTranscodePanel(cfg)
+        renderTranscodePanel(el, cfg)
         toggleWatermarkPanel()
         $('abr-detail').innerHTML = renderABRDetail(cfg)
         syncCustomInputs()
@@ -2661,7 +1443,7 @@ const plugin: UiPanelDef = {
         if (recChk) recChk.checked = cfg.record.enabled
         el.querySelector('#studio-rec-pill')?.classList.toggle('active', cfg.record.enabled)
         saveConfig(cfg)
-        renderTranscodePanel(cfg)
+        renderTranscodePanel(el, cfg)
         syncCustomInputs()
         syncQuickPresetChips(key)
         note(`已应用快捷预设：${btn.textContent?.trim() ?? key}`, false)
@@ -2719,9 +1501,9 @@ const plugin: UiPanelDef = {
       }
       saveConfig(cfg)
       ovQuickToggle.classList.toggle('active', cfg.overlay.enabled && cfg.overlay.visible)
-      renderOverlayPanel(cfg)
+      overlayCtrl.renderOverlayPanel(cfg)
       updateRightCount()
-      void pushOverlayCommand('visible', { visible: cfg.overlay.visible })
+      void overlayCtrl.pushOverlayCommand('visible', { visible: cfg.overlay.visible })
     })
 
     el.querySelectorAll<HTMLButtonElement>('button[data-studio-mode]').forEach((btn) => {
@@ -2733,7 +1515,7 @@ const plugin: UiPanelDef = {
         $('studio-pane-monitor').style.display = mode === 'monitor' ? '' : 'none'
         $('studio-pane-urls').style.display = mode === 'urls' ? '' : 'none'
         $('studio-pane-tips').style.display = mode === 'tips' ? '' : 'none'
-        if (mode === 'monitor') requestAnimationFrame(resizeAllCharts)
+        if (mode === 'monitor') requestAnimationFrame(monitor.resizeAllCharts)
       })
     })
 
@@ -2787,34 +1569,34 @@ const plugin: UiPanelDef = {
         if (act === 'blue+1') {
           cfg.overlay = adjustOverlayScore(cfg.overlay, 'blue', 1)
           saveConfig(cfg)
-          renderOverlayPanel(cfg)
+          overlayCtrl.renderOverlayPanel(cfg)
           pushStudioEvent('score', 'SCORE', `${cfg.overlay.blueTeam} +1 (${cfg.overlay.blueScore}:${cfg.overlay.redScore})`, cfg.overlay.matchTitle)
-          void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+          void overlayCtrl.pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
         } else if (act === 'red+1') {
           cfg.overlay = adjustOverlayScore(cfg.overlay, 'red', 1)
           saveConfig(cfg)
-          renderOverlayPanel(cfg)
+          overlayCtrl.renderOverlayPanel(cfg)
           pushStudioEvent('score', 'SCORE', `${cfg.overlay.redTeam} +1 (${cfg.overlay.blueScore}:${cfg.overlay.redScore})`, cfg.overlay.matchTitle)
-          void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+          void overlayCtrl.pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
         } else if (act === 'toggle-vis') {
           cfg.overlay.visible = !cfg.overlay.visible
           saveConfig(cfg)
           ovQuickToggle.classList.toggle('active', cfg.overlay.enabled && cfg.overlay.visible)
-          renderOverlayPanel(cfg)
+          overlayCtrl.renderOverlayPanel(cfg)
           updateRightCount()
-          void pushOverlayCommand('visible', { visible: cfg.overlay.visible })
+          void overlayCtrl.pushOverlayCommand('visible', { visible: cfg.overlay.visible })
         } else if (act === 'push-data') {
-          void pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
+          void overlayCtrl.pushOverlayCommand('data', buildOverlayDataPayload(cfg.overlay))
         } else if (act === 'play-anim') {
           cfg.overlay.visible = true
           saveConfig(cfg)
           ovQuickToggle.classList.toggle('active', cfg.overlay.enabled && cfg.overlay.visible)
-          void pushOverlayCommand('action', { action: 'play' })
+          void overlayCtrl.pushOverlayCommand('action', { action: 'play' })
         } else if (act === 'stop-anim') {
           cfg.overlay.visible = false
           saveConfig(cfg)
           ovQuickToggle.classList.toggle('active', cfg.overlay.enabled && cfg.overlay.visible)
-          void pushOverlayCommand('action', { action: 'stop' })
+          void overlayCtrl.pushOverlayCommand('action', { action: 'stop' })
         } else if (act === 'bookmark') {
           pushStudioEvent('bookmark', 'MARK', '人工打点标记', `${viewers?.path || '主画面'} · ${cfg.overlay.blueScore}:${cfg.overlay.redScore}`)
         } else if (act === 'toggle-rec') {
@@ -2868,7 +1650,7 @@ const plugin: UiPanelDef = {
 
     toggleWatermarkPanel()
     syncCustomInputs()
-    initCharts()
+    monitor.initCharts()
     renderTimeline()
     renderEventsList()
     renderStreamPills()
@@ -2876,10 +1658,6 @@ const plugin: UiPanelDef = {
 
     const isLiveVisible = (): boolean =>
       document.visibilityState === 'visible' && ctx.activeView?.() === 'live'
-
-    const resizeAllCharts = (): void => {
-      for (const ch of Object.values(charts)) ch.resize()
-    }
 
     const ensureActivePlayback = (): void => {
       if (watchingBusy || !wantPlaying || !viewers?.path) return
@@ -2947,7 +1725,7 @@ const plugin: UiPanelDef = {
           void checkMtx()
           void refreshPool()
           requestAnimationFrame(() => {
-            resizeAllCharts()
+            monitor.resizeAllCharts()
             ensureActivePlayback()
           })
         }

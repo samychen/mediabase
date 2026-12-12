@@ -1,5 +1,12 @@
 // market.ts — xmedia Plugin Market & Runtime Plugin Manager panel (Format 1 Catalog + npm + Cordis hot-load).
 import { escHtml, renderMarkdown } from './lib/agent-md.js'
+import {
+  detectDependencyConflicts,
+  fmtLatencyMs,
+  recordPluginMetric,
+  summarizePluginHealth,
+  type PluginLoadMetric,
+} from './lib/market-health.js'
 import { CUA_QUICK_SCENARIOS } from './lib/step-media.js'
 import type { UiPanelDef } from '../types.ts'
 
@@ -144,6 +151,7 @@ const plugin: UiPanelDef = {
     let cuaBusy = false
     let pluginsDir = ''
     let sources: MarketSource[] = []
+    const metricsMap = new Map<string, PluginLoadMetric>()
 
     el.innerHTML = `
       <header class="view-head">
@@ -207,6 +215,7 @@ const plugin: UiPanelDef = {
           </div>
           <div id="mk-cua-body" class="hint" style="margin:0">正在检测本机 cua-driver…</div>
         </div>
+        <div id="mk-health-panel" class="panel"></div>
         <div class="panel">
           <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">
             <div class="row" style="gap:10px;align-items:center">
@@ -413,9 +422,108 @@ const plugin: UiPanelDef = {
       })
     }
 
+    const renderHealthPanel = (): void => {
+      const host = el.querySelector<HTMLElement>('#mk-health-panel')
+      if (!host) return
+      const conflicts = detectDependencyConflicts(installed)
+      const summary = summarizePluginHealth(installed, runtimePlugins, metricsMap, conflicts)
+      const isolatedIds = new Set<string>()
+      for (const r of runtimePlugins) { if (r.state === 'error') isolatedIds.add(r.id) }
+      for (const p of installed) { if (p.runtimeState === 'error') isolatedIds.add(p.id) }
+      for (const m of metricsMap.values()) { if (m.rolledBack) isolatedIds.add(m.id) }
+      const isolatedList = Array.from(isolatedIds).map((id) => {
+        const m = metricsMap.get(id)
+        const rt = runtimePlugins.find((x) => x.id === id)
+        const inst = installed.find((x) => x.id === id)
+        return {
+          id,
+          label: inst?.packageName ?? id,
+          isRuntime: Boolean(rt),
+          reason: m?.rollbackReason || (rt?.state === 'error' ? '运行时加载异常（已自动隔离，不影响主控台）' : '插件运行异常'),
+          loadMs: m?.loadMs,
+        }
+      })
+
+      host.innerHTML = `
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <h2 style="margin:0">🛡 故障隔离与依赖健康诊断</h2>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <span class="badge pause">已安装 ${summary.totalInstalled}</span>
+            <span class="badge done">已启用 ${summary.enabledCount}</span>
+            <span class="badge ${summary.errorCount > 0 ? 'fail' : 'done'}">异常隔离 ${summary.errorCount}</span>
+            <span class="badge ${summary.conflictCount > 0 ? 'fail' : 'done'}">依赖/工具冲突 ${summary.conflictCount}</span>
+            <span class="badge pause">平均加载耗时 ${escHtml(fmtLatencyMs(summary.avgLoadMs))}</span>
+          </div>
+        </div>
+        ${conflicts.length > 0 ? `
+          <div style="margin-bottom:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--xm-danger);background:var(--xm-danger-soft,rgba(239,68,68,0.08))">
+            <div style="font-size:12px;font-weight:600;color:var(--xm-danger);margin-bottom:4px">⚠ 检测到 ${conflicts.length} 项工具或包名冲突</div>
+            ${conflicts.map((c) => `
+              <div style="font-size:11.5px;margin:3px 0">
+                <span class="badge ${c.severity === 'crit' ? 'fail' : 'pause'}" style="font-size:10px">${c.kind === 'tool-collision' ? '工具名冲突' : '重复包名'}</span>
+                <code>${escHtml(c.subject)}</code> · 涉及：${c.plugins.map((pid) => `<code>${escHtml(pid)}</code>`).join(' / ')}
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+        ${isolatedList.length > 0 ? `
+          <div style="display:flex;flex-direction:column;gap:6px">
+            ${isolatedList.map((item) => `
+              <div class="row" style="justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--xm-border);background:var(--xm-panel-soft)">
+                <div style="min-width:0;flex:1">
+                  <div class="row" style="gap:6px;align-items:center">
+                    <span class="badge fail" style="font-size:10.5px">🛡 异常已隔离</span>
+                    <strong style="font-family:var(--xm-mono);font-size:12px">${escHtml(item.label)}</strong>
+                    ${item.loadMs !== undefined ? `<span class="badge pause" style="font-size:10px">⏱ ${escHtml(fmtLatencyMs(item.loadMs))}</span>` : ''}
+                  </div>
+                  <div style="font-size:11.5px;color:var(--xm-muted);margin-top:3px">${escHtml(item.reason)}</div>
+                </div>
+                <div class="row" style="gap:6px">
+                  <button type="button" class="btn" style="padding:4px 9px;font-size:11.5px" data-mk-retry="${escHtml(item.id)}" data-mk-retry-rt="${item.isRuntime ? '1' : '0'}">🔄 重试加载</button>
+                  <button type="button" class="btn cp-diag-btn" style="padding:4px 9px;font-size:11.5px" data-mk-diag="${escHtml(item.id)}" data-mk-diag-reason="${escHtml(item.reason)}">✨ Copilot 诊断</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        ` : '<div class="hint" style="margin:0">所有插件运行隔离正常，未检测到工具名冲突或加载回滚事件。</div>'}
+      `
+
+      host.querySelectorAll<HTMLButtonElement>('[data-mk-retry]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.mkRetry ?? ''
+          const isRt = btn.dataset.mkRetryRt === '1'
+          if (!id) return
+          const t0 = performance.now()
+          const res = isRt
+            ? await call('plugins.reload', { id })
+            : await call('plugins.market.toggle', { id, enabled: true })
+          const loadMs = performance.now() - t0
+          show(res)
+          if (res?.error) {
+            const reason = res.error.message ?? JSON.stringify(res.error)
+            recordPluginMetric(metricsMap, { id, lastAction: isRt ? 'reload' : 'toggle', loadMs, ok: false, rolledBack: true, rollbackReason: reason })
+            showBanner(`重试加载失败（已继续隔离）：${reason}`, true)
+          } else {
+            recordPluginMetric(metricsMap, { id, lastAction: isRt ? 'reload' : 'toggle', loadMs, ok: true, rolledBack: false })
+            showBanner(`✓ 已恢复加载插件 ${id}（耗时 ${fmtLatencyMs(loadMs)}）`)
+          }
+          void loadInstalled()
+        })
+      })
+
+      host.querySelectorAll<HTMLButtonElement>('[data-mk-diag]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.mkDiag ?? ''
+          const reason = btn.dataset.mkDiagReason ?? '加载异常'
+          ctx.askCopilot?.(`插件 ${id} 触发了故障隔离/回滚，请帮我排查原因并给出修复方案：\n- 插件 ID：${id}\n- 异常原因：${reason}`, true)
+        })
+      })
+    }
+
     const renderInstalled = (): void => {
       $('mk-inst-count').textContent = String(installed.length)
       $('mk-dir-hint').textContent = pluginsDir ? `安装目录：${pluginsDir}` : ''
+      renderHealthPanel()
       const listEl = $('mk-installed-list')
       if (installed.length === 0) {
         listEl.innerHTML = '<div class="hint" style="margin:0">尚未通过市场下载任何插件。前往「发现市场」搜索或直接输入 npm 包名安装。</div>'
@@ -428,13 +536,18 @@ const plugin: UiPanelDef = {
           const rtParts: string[] = []
           if (tools.length > 0) rtParts.push(`已桥接 ${tools.length} 个 AI 工具`)
           if (r.hasDshClient && r.enabled) rtParts.push('已挂载前端浮层')
-          const rtBadge = r.runtimeState === 'loaded'
-            ? '<span class="badge done">运行中</span>'
-            : (r.runtimeState === 'adapted' || rtParts.length > 0)
-              ? `<span class="badge done">${escHtml(rtParts.join(' · ') || '已桥接')}</span>`
-              : (r.compatibility === 'xmedia-native' || r.compatibility === 'dsh-tool' || r.hasDshClient || r.hasDshBundle)
-                ? '<span class="badge cancel">未启用</span>'
-                : '<span class="badge pause">已落盘（仅限 DSH 宿主）</span>'
+          const metric = metricsMap.get(r.id)
+          const isIsolated = r.runtimeState === 'error' || metric?.rolledBack === true
+          const rtBadge = isIsolated
+            ? '<span class="badge fail">🛡 异常已隔离</span>'
+            : r.runtimeState === 'loaded'
+              ? '<span class="badge done">运行中</span>'
+              : (r.runtimeState === 'adapted' || rtParts.length > 0)
+                ? `<span class="badge done">${escHtml(rtParts.join(' · ') || '已桥接')}</span>`
+                : (r.compatibility === 'xmedia-native' || r.compatibility === 'dsh-tool' || r.hasDshClient || r.hasDshBundle)
+                  ? '<span class="badge cancel">未启用</span>'
+                  : '<span class="badge pause">已落盘（仅限 DSH 宿主）</span>'
+          const latencyBadge = metric ? `<span class="badge pause" style="font-size:10px" title="最近操作：${escHtml(metric.lastAction)}">⏱ ${escHtml(fmtLatencyMs(metric.loadMs))}</span>` : ''
           const toolsHtml = tools.length > 0
             ? `<div class="row" style="gap:4px;align-items:center;margin-top:4px"><span class="label" style="font-size:11px">已挂载工具：</span>${tools.slice(0, 6).map((t) => `<code style="font-size:11px;padding:1px 5px;border-radius:4px;background:var(--xm-accent-soft);color:var(--xm-accent-strong)">${escHtml(t)}</code>`).join('')}</div>`
             : ''
@@ -453,6 +566,7 @@ const plugin: UiPanelDef = {
                 ${r.license ? `<span style="font-size:10.5px;padding:0 5px;border-radius:4px;border:1px solid var(--xm-border);color:var(--xm-muted)">${escHtml(r.license)}</span>` : ''}
                 ${compatBadge(r.compatibility)}
                 ${rtBadge}
+                ${latencyBadge}
                 ${updBadge}
               </div>
               <div style="font-size:12px;color:var(--xm-muted);margin:4px 0">${escHtml(r.description || '—')}</div>
@@ -482,11 +596,17 @@ const plugin: UiPanelDef = {
           btn.addEventListener('click', async () => {
             const id = btn.dataset.mkToggle ?? ''
             const enabled = btn.dataset.mkNext === '1'
+            const t0 = performance.now()
             const res = await call('plugins.market.toggle', { id, enabled })
+            const loadMs = performance.now() - t0
             show(res)
-            if (res?.error) showBanner(`操作失败：${res.error.message ?? JSON.stringify(res.error)}`, true)
-            else {
-              showBanner(enabled ? `✓ 已启用插件 ${id}` : `✓ 已停用插件 ${id}`)
+            if (res?.error) {
+              const reason = res.error.message ?? JSON.stringify(res.error)
+              recordPluginMetric(metricsMap, { id, lastAction: 'toggle', loadMs, ok: false, rolledBack: true, rollbackReason: reason })
+              showBanner(`操作失败（已自动隔离回滚）：${reason}`, true)
+            } else {
+              recordPluginMetric(metricsMap, { id, lastAction: 'toggle', loadMs, ok: true, rolledBack: false })
+              showBanner(`${enabled ? `✓ 已启用插件 ${id}` : `✓ 已停用插件 ${id}`}（耗时 ${fmtLatencyMs(loadMs)}）`)
               void (window as unknown as { xmediaReloadDshClients?: () => Promise<void> }).xmediaReloadDshClients?.()
             }
             void loadInstalled()
@@ -513,13 +633,25 @@ const plugin: UiPanelDef = {
             renderInstalled()
             showBanner(`正在升级插件 ${id} 到最新版本…`)
             try {
+              const t0 = performance.now()
               const res = await call<{ plugin?: InstalledPlugin; loadError?: string }>('plugins.market.upgrade', { id })
+              const loadMs = performance.now() - t0
               show(res)
               if (res?.error) {
-                showBanner(`升级失败：${res.error.message ?? JSON.stringify(res.error)}`, true)
+                const reason = res.error.message ?? JSON.stringify(res.error)
+                recordPluginMetric(metricsMap, { id, lastAction: 'upgrade', loadMs, ok: false, rolledBack: true, rollbackReason: reason })
+                showBanner(`升级失败：${reason}`, true)
               } else if (res?.plugin) {
                 updateMap.delete(id)
-                showBanner(`✓ 已升级 ${res.plugin.packageName} 到 v${res.plugin.version}${res.loadError ? `（重载警告：${res.loadError}）` : ''}`, Boolean(res.loadError))
+                recordPluginMetric(metricsMap, {
+                  id,
+                  lastAction: 'upgrade',
+                  loadMs,
+                  ok: !res.loadError,
+                  rolledBack: Boolean(res.loadError),
+                  ...(res.loadError ? { rollbackReason: res.loadError } : {}),
+                })
+                showBanner(`✓ 已升级 ${res.plugin.packageName} 到 v${res.plugin.version}（耗时 ${fmtLatencyMs(loadMs)}）${res.loadError ? `（重载警告：${res.loadError}）` : ''}`, Boolean(res.loadError))
                 void (window as unknown as { xmediaReloadDshClients?: () => Promise<void> }).xmediaReloadDshClients?.()
               }
             } finally {
@@ -549,12 +681,15 @@ const plugin: UiPanelDef = {
       if (runtimePlugins.length === 0) {
         rtEl.innerHTML = '<div class="hint" style="margin:0">暂无注册的运行时 Cordis 插件。</div>'
       } else {
-        rtEl.innerHTML = `<div class="xm-table-wrap"><table class="jobs"><thead><tr><th>插件 ID</th><th>说明</th><th>状态</th><th>操作</th></tr></thead><tbody>${runtimePlugins.map((p) => {
+        rtEl.innerHTML = `<div class="xm-table-wrap"><table class="jobs"><thead><tr><th>插件 ID</th><th>说明</th><th>状态</th><th>耗时</th><th>操作</th></tr></thead><tbody>${runtimePlugins.map((p) => {
+          const m = metricsMap.get(p.id)
           const bCls = p.state === 'loaded' ? 'done' : p.state === 'error' ? 'fail' : 'cancel'
+          const stateLabel = p.state === 'error' ? '🛡 异常已隔离' : p.state
           return `<tr>
             <td><code>${escHtml(p.id)}</code></td>
             <td>${escHtml(p.description || '—')}</td>
-            <td><span class="badge ${bCls}">${escHtml(p.state)}</span></td>
+            <td><span class="badge ${bCls}">${escHtml(stateLabel)}</span></td>
+            <td><code>${escHtml(fmtLatencyMs(m?.loadMs))}</code></td>
             <td>
               ${p.state === 'loaded'
                 ? `<button class="btn" data-rt-act="reload" data-rt-id="${escHtml(p.id)}">重载</button><button class="btn" data-rt-act="unload" data-rt-id="${escHtml(p.id)}">卸载</button>`
@@ -566,11 +701,19 @@ const plugin: UiPanelDef = {
         rtEl.querySelectorAll<HTMLButtonElement>('[data-rt-act]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const id = btn.dataset.rtId ?? ''
-            const act = btn.dataset.rtAct ?? 'load'
+            const act = (btn.dataset.rtAct ?? 'load') as 'load' | 'reload' | 'unload'
+            const t0 = performance.now()
             const res = await call(`plugins.${act}`, { id })
+            const loadMs = performance.now() - t0
             show(res)
-            if (res?.error) showBanner(`运行时操作失败：${res.error.message ?? JSON.stringify(res.error)}`, true)
-            else showBanner(`✓ plugins.${act}(${id}) 成功`)
+            if (res?.error) {
+              const reason = res.error.message ?? JSON.stringify(res.error)
+              recordPluginMetric(metricsMap, { id, lastAction: act, loadMs, ok: false, rolledBack: true, rollbackReason: reason })
+              showBanner(`运行时操作失败（已自动隔离）：${reason}`, true)
+            } else {
+              recordPluginMetric(metricsMap, { id, lastAction: act, loadMs, ok: true, rolledBack: false })
+              showBanner(`✓ plugins.${act}(${id}) 成功（耗时 ${fmtLatencyMs(loadMs)}）`)
+            }
             void loadInstalled()
           })
         })
@@ -783,15 +926,27 @@ const plugin: UiPanelDef = {
       renderResults()
       showBanner(`正在安全下载安装 ${packageName}（--ignore-scripts）…`, false)
       try {
+        const t0 = performance.now()
         const res = await call<{ plugin?: InstalledPlugin; hotLoaded?: boolean; adaptedTools?: string[]; loadError?: string }>('plugins.market.install', {
           packageName,
           ...(source ? { source } : {}),
         })
+        const loadMs = performance.now() - t0
         show(res)
         if (res?.error) {
-          showBanner(`安装失败：${res.error.message ?? JSON.stringify(res.error)}`, true)
+          const reason = res.error.message ?? JSON.stringify(res.error)
+          recordPluginMetric(metricsMap, { id: packageName, lastAction: 'install', loadMs, ok: false, rolledBack: true, rollbackReason: reason })
+          showBanner(`安装失败：${reason}`, true)
         } else if (res?.plugin) {
           const p = res.plugin
+          recordPluginMetric(metricsMap, {
+            id: p.id,
+            lastAction: 'install',
+            loadMs,
+            ok: !res.loadError,
+            rolledBack: Boolean(res.loadError),
+            ...(res.loadError ? { rollbackReason: res.loadError } : {}),
+          })
           const toolCount = Array.isArray(res.adaptedTools) ? res.adaptedTools.length : 0
           const note = toolCount > 0
             ? `已自动桥接 ${toolCount} 个工具到 AI Copilot 与 /mcp（${res.adaptedTools!.slice(0, 3).join(', ')}）`
