@@ -674,11 +674,11 @@ const plugin: UiPanelDef = {
           <span class="label">最大时长</span><input id="rec-max" type="number" min="0" max="86400" value="${rec.maxDuration}" style="width:80px">秒 (0=不限)
         </div>
         <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--xm-border,#222632)">
-          <label class="row" style="gap:6px;align-items:center;cursor:pointer">
-            <input id="rec-backup-enabled" type="checkbox" ${rec.backupEnabled ? 'checked' : ''}>
+          <label class="row" for="rec-backup-enabled" style="gap:6px;align-items:center;cursor:pointer">
+            <input id="rec-backup-enabled" type="checkbox" aria-label="一源多目标冗余备份" ${rec.backupEnabled ? 'checked' : ''}>
             <span class="label">一源多目标冗余备份</span>
           </label>
-          <input id="rec-backup-out" class="grow" value="${escHtml(rec.backupOut ?? '')}" placeholder="本地 MP4 路径（如 /tmp/pgm-backup.mp4）或备用 RTMP URL" style="min-width:260px;font-family:var(--xm-mono)">
+          <input id="rec-backup-out" class="grow" aria-label="冗余备份输出地址" value="${escHtml(rec.backupOut ?? '')}" placeholder="本地 MP4 路径（如 /tmp/pgm-backup.mp4）或备用 RTMP URL" style="min-width:260px;font-family:var(--xm-mono)">
           <span class="hint" style="margin:0">合成模式零额外编码开销；备份失败不中断主路</span>
         </div>
       `
