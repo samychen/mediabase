@@ -105,12 +105,59 @@ function firstFreeSlot(slots, layout) {
   }
   return -1;
 }
+function chainPosToEpochMs(entries, chainPosMs) {
+  if (entries.length === 0 || !Number.isFinite(chainPosMs)) return null;
+  const clamped = Math.max(0, chainPosMs);
+  let acc = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (!entry) continue;
+    const dur = entryDurationMs(entry);
+    if (dur <= 0) continue;
+    const isLast = i === entries.length - 1;
+    if (clamped < acc + dur || isLast) {
+      const base = Date.parse(entry.startIso);
+      if (!Number.isFinite(base)) return null;
+      const relMs = Math.min(dur, Math.max(0, clamped - acc));
+      return base + relMs;
+    }
+    acc += dur;
+  }
+  return null;
+}
+function epochMsToChainPos(entries, epochMs) {
+  if (entries.length === 0 || !Number.isFinite(epochMs)) return null;
+  const loc = locateInSlot(epochMs, { entries });
+  if (loc === null) return null;
+  let offsetMs = 0;
+  for (let i = 0; i < loc.entryIndex && i < entries.length; i++) {
+    offsetMs += entryDurationMs(entries[i]);
+  }
+  if (loc.rel !== null) return offsetMs + loc.rel * 1e3;
+  return offsetMs + entryDurationMs(entries[loc.entryIndex]);
+}
+function instantReplayTargetMs(entries, lookbackSec, nowEpochMs = Date.now()) {
+  if (entries.length === 0 || !Number.isFinite(lookbackSec) || lookbackSec <= 0) return null;
+  const totalMs = chainSeconds({ entries }) * 1e3;
+  if (totalMs <= 0) return null;
+  const win = slotWindow({ entries });
+  if (win !== null) {
+    const anchorMs = Math.min(nowEpochMs, win.endMs);
+    const targetEpoch = Math.max(win.startMs, anchorMs - lookbackSec * 1e3);
+    const mapped = epochMsToChainPos(entries, targetEpoch);
+    if (mapped !== null) return Math.max(0, Math.min(totalMs, mapped));
+  }
+  return Math.max(0, totalMs - lookbackSec * 1e3);
+}
 export {
   SYNC_MAX_SLOTS,
   SYNC_PAYLOAD_VERSION,
+  chainPosToEpochMs,
   chainSeconds,
   encodeSyncPayload,
+  epochMsToChainPos,
   firstFreeSlot,
+  instantReplayTargetMs,
   locateInChain,
   locateInSlot,
   parseSyncPayload,

@@ -33,6 +33,7 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, 'index.html'),
         'plugins/live': resolve(__dirname, 'src/plugins/live.ts'),
+        'plugins/replay': resolve(__dirname, 'src/plugins/replay.ts'),
         'plugins/monitor': resolve(__dirname, 'src/plugins/monitor.ts'),
         'plugins/stream': resolve(__dirname, 'src/plugins/stream.ts'),
         'plugins/player': resolve(__dirname, 'src/plugins/player.ts'),

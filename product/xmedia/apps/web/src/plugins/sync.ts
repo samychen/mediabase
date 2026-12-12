@@ -82,37 +82,37 @@ const plugin: UiPanelDef = {
           本面板接入的转推任务在格子移除/清空时停止；已存在的 MediaMTX 路径不会被停掉。</p>
         <div class="row" style="margin-bottom: 10px">
           <span class="label" title="顺序：各路从自己第 1 段一起播（默认，适合先后推流）；墙钟：按真实录像时刻对齐（适合同时开播）">对齐</span>
-          <select id="sy-align" style="font: inherit; padding: 6px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: var(--xm-panel); color: var(--xm-text)">
+          <select id="sy-align">
             <option value="chain" selected>顺序（各路从头一起播）</option>
             <option value="wall">墙钟（按录像时刻）</option>
           </select>
           <button id="sy-toggle" class="btn primary" disabled>播放</button>
           <button id="sy-step-back" class="btn" disabled title="逐帧后退 40ms（快捷键 ,）">⏮ -1帧</button>
           <button id="sy-step-fwd" class="btn" disabled title="逐帧前进 40ms（快捷键 .）">+1帧 ⏭</button>
-          <select id="sy-rate" title="多机位同步回放倍速" style="font: inherit; padding: 6px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: var(--xm-panel); color: var(--xm-text)">
+          <select id="sy-rate" title="多机位同步回放倍速">
             <option value="0.25">0.25×</option>
             <option value="0.5">0.5×</option>
             <option value="1" selected>1×</option>
             <option value="2">2×</option>
           </select>
-          <input id="sy-scrub" type="range" step="250" min="0" max="1" disabled style="flex: 1 1 260px" aria-label="墙钟位置">
+          <input id="sy-scrub" type="range" step="250" min="0" max="1" disabled style="flex: 1 1 200px; min-width: 120px" aria-label="墙钟位置">
           <span id="sy-clock" class="label" style="font-family: var(--xm-mono)">—</span>
           <span id="sy-count" class="badge pause" title="同一墙钟时间线上对齐的录像路数">已接入 0 路</span>
           <span class="label">布局</span>
-          <select id="sy-layout" style="font: inherit; padding: 6px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: var(--xm-panel); color: var(--xm-text)">
+          <select id="sy-layout">
             <option value="4" selected>4 窗</option>
             <option value="9">9 窗</option>
           </select>
           <button id="sy-clear" class="btn" disabled>清空</button>
         </div>
-        <div id="sy-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px" data-layout="4"></div>
+        <div id="sy-grid" class="xm-sync-grid" data-layout="4"></div>
         <p class="hint" id="sy-empty">墙是空的——从「推流状态」的录制面板把链「加入同步」，或拖拽过来。</p>
         <p class="hint">拖动 scrubber：缓冲区内即时；任意画面支持滚轮缩放（1×–4×）、左键拖拽平移、双击复位；快捷键 <code>,</code>/<code>.</code> 逐帧，<code>I</code>/<code>O</code> 设入出点。</p>
         <div class="row" style="margin-top: 10px; gap: 6px; flex-wrap: wrap">
           <button id="sy-mark-in" class="btn" disabled title="将当前主时钟设为入点（快捷键 I）">[ 设入点 I</button>
           <button id="sy-mark-out" class="btn" disabled title="将当前主时钟设为出点（快捷键 O）">设出点 O ]</button>
           <span id="sy-mark-range" class="label" style="font-family: var(--xm-mono)">未设入出点</span>
-          <select id="sy-mark-tag" style="font: inherit; padding: 5px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: var(--xm-panel); color: var(--xm-text)">
+          <select id="sy-mark-tag">
             <option value="精彩瞬间">精彩瞬间</option>
             <option value="慢放复核">慢放复核</option>
             <option value="切机备选">切机备选</option>
@@ -411,7 +411,6 @@ const plugin: UiPanelDef = {
         panZooms[i] = null
       }
       grid.dataset.layout = String(layout)
-      grid.style.gridTemplateColumns = `repeat(${layout === 4 ? 2 : 3}, 1fr)`
       grid.innerHTML = ''
       for (let i = 0; i < layout; i++) {
         const slot = slots[i] ?? null
@@ -758,15 +757,16 @@ const plugin: UiPanelDef = {
       const markers = loadClipMarkers()
       container.innerHTML = ''
       if (markers.length === 0) return
+      const wrap = document.createElement('div')
+      wrap.className = 'xm-table-wrap'
       const table = document.createElement('table')
-      table.style.cssText = 'width:100%; border-collapse:collapse; font-size:12px'
+      table.className = 'jobs'
       const thead = document.createElement('thead')
-      thead.innerHTML = '<tr><th style="width:24px; padding:4px">选</th><th style="text-align:left; padding:4px 6px">路径</th><th style="text-align:left; padding:4px 6px">入点 → 出点</th><th style="text-align:left; padding:4px 6px">时长</th><th style="text-align:left; padding:4px 6px">标签 / 备注</th><th style="text-align:right; padding:4px 6px">操作</th></tr>'
+      thead.innerHTML = '<tr><th style="width:28px">选</th><th>路径</th><th>入点 → 出点</th><th>时长</th><th>标签 / 备注</th><th style="text-align:right">操作</th></tr>'
       table.appendChild(thead)
       const tbody = document.createElement('tbody')
       for (const mk of markers.slice(0, 30)) {
         const tr = document.createElement('tr')
-        tr.style.borderTop = '1px solid var(--xm-border)'
         const tdChk = document.createElement('td')
         tdChk.style.padding = '4px'
         const chk = document.createElement('input')
@@ -837,7 +837,8 @@ const plugin: UiPanelDef = {
         tbody.appendChild(tr)
       }
       table.appendChild(tbody)
-      container.appendChild(table)
+      wrap.appendChild(table)
+      container.appendChild(wrap)
     }
 
     const setMarkIn = (): void => {

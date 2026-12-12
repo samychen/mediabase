@@ -48,6 +48,8 @@ import {
   type SessionKind,
   type SessionRow,
 } from '@xmedia/mtx-protocol'
+import { ReplayPlaylistStore } from './replay-playlist.js'
+import { ReplayPlayoutManager } from './replay-playout.js'
 
 export const name = 'mediamtx'
 
@@ -117,6 +119,18 @@ const API_METHODS = [
   'mediamtx.ingest.groups.delete',
   'mediamtx.ingest.group.toggleRecord',
   'mediamtx.playback.list',
+  'mediamtx.replay.playlist.get',
+  'mediamtx.replay.playlist.add',
+  'mediamtx.replay.playlist.update',
+  'mediamtx.replay.playlist.remove',
+  'mediamtx.replay.playlist.reorder',
+  'mediamtx.replay.playlist.play',
+  'mediamtx.replay.playlist.next',
+  'mediamtx.replay.playlist.stop',
+  'mediamtx.replay.playlist.clear',
+  'mediamtx.replay.playlist.push',
+  'mediamtx.replay.playlist.pushStatus',
+  'mediamtx.replay.playlist.pushStop',
   'mediamtx.servers.list',
   'mediamtx.servers.add',
   'mediamtx.servers.update',
@@ -1444,6 +1458,263 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     handler: async (p) => ({ active: await switchActive(p.name) }),
   })
 
+  // ---- dual-operator shared replay playlist (SimplyLive-style) -----------------
+  const replayPlaylistFile = join(dirname(registryFile), 'xmedia-replay-playlist.json')
+  const replayPlaylist = new ReplayPlaylistStore(replayPlaylistFile, (state) => {
+    ctx.events.emit('mediamtx.replay.playlist', { playlist: state })
+  })
+  const replayPlayout = new ReplayPlayoutManager((status) => {
+    ctx.events.emit('mediamtx.replay.playout', { playout: status })
+  })
+
+  const ReplayTransitionS = z.union([z.const('cut'), z.const('dissolve')])
+  const ReplayStatusS = z.union([z.const('QUEUED'), z.const('ON_AIR_LOCKED'), z.const('PLAYED')])
+  const ReplayItemS = z.object({
+    id: z.string().required(),
+    title: z.string().required(),
+    path: z.string().required(),
+    angleLabel: z.string().required(),
+    startIso: z.string(),
+    startMs: z.number().required(),
+    durationSec: z.number().required(),
+    speed: z.number().required(),
+    transition: ReplayTransitionS.required(),
+    transitionMs: z.number().required(),
+    tag: z.string().required(),
+    url: z.string(),
+    status: ReplayStatusS.required(),
+    addedBy: z.string().required(),
+    updatedAt: z.string().required(),
+  })
+  const ReplayPlaylistStateS = z.object({
+    revision: z.number().required(),
+    playing: z.boolean().required(),
+    activeItemId: NullableStringS,
+    loopPlaylist: z.boolean().required(),
+    items: z.array(ReplayItemS).required(),
+    updatedAt: z.string().required(),
+  })
+  const ReplayPlaylistResultS = z.object({ playlist: ReplayPlaylistStateS.required() })
+
+  ctx.api.register({
+    name: 'mediamtx.replay.playlist.get',
+    description: '获取慢动作回放台双操作员共享播单的当前状态与版本号',
+    params: z.object({}),
+    result: ReplayPlaylistResultS,
+    handler: async () => ({ playlist: replayPlaylist.getState() }),
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.replay.playlist.add',
+    description: '向共享回放播单追加或热插队（insertAfterActive）一个慢放片段',
+    mutates: true,
+    params: z.object({
+      title: z.string().max(120),
+      path: z.string().min(1).max(200).required(),
+      angleLabel: z.string().max(64),
+      startIso: z.string().max(64),
+      startMs: z.number(),
+      durationSec: z.number(),
+      speed: z.number(),
+      transition: ReplayTransitionS,
+      transitionMs: z.number(),
+      tag: z.string().max(64),
+      url: z.string().max(2000),
+      addedBy: z.string().max(64),
+      insertAfterActive: z.boolean(),
+    }),
+    result: z.object({
+      playlist: ReplayPlaylistStateS.required(),
+      item: ReplayItemS.required(),
+    }),
+    handler: async (p) => {
+      const { state, item } = await replayPlaylist.addItem(p)
+      return { playlist: state, item }
+    },
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.replay.playlist.update',
+    description: '修改共享播单中待播片段的倍速、时长、转场或标题（ON_AIR_LOCKED 正在播出的片段受锁保护，禁止修改）',
+    mutates: true,
+    params: z.object({
+      id: z.string().min(1).required(),
+      title: z.string().max(120),
+      path: z.string().min(1).max(200),
+      angleLabel: z.string().max(64),
+      startIso: z.string().max(64),
+      startMs: z.number(),
+      durationSec: z.number(),
+      speed: z.number(),
+      transition: ReplayTransitionS,
+      transitionMs: z.number(),
+      tag: z.string().max(64),
+      url: z.string().max(2000),
+    }),
+    result: z.object({
+      playlist: ReplayPlaylistStateS.required(),
+      item: ReplayItemS.required(),
+    }),
+    handler: async (p) => {
+      const { id, ...patch } = p
+      const { state, item } = await replayPlaylist.updateItem(id, patch)
+      return { playlist: state, item }
+    },
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.replay.playlist.remove',
+    description: '从共享播单删除指定片段（ON_AIR_LOCKED 正在播出的片段受锁保护，禁止删除）',
+    mutates: true,
+    params: z.object({ id: z.string().min(1).required() }),
+    result: ReplayPlaylistResultS,
+    handler: async (p) => ({ playlist: (await replayPlaylist.removeItem(p.id)).state }),
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.replay.playlist.reorder',
+    description: '重排共享播单顺序（支持操作员 B 在播出期间热调整后续片段顺序）',
+    mutates: true,
+    params: z.object({ orderedIds: z.array(z.string().min(1)).required() }),
+    result: ReplayPlaylistResultS,
+    handler: async (p) => ({ playlist: (await replayPlaylist.reorder(p.orderedIds as string[])).state }),
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.replay.playlist.play',
+    description: '启动共享播单播出并将当前项加锁为 ON_AIR_LOCKED',
+    mutates: true,
+    params: z.object({
+      itemId: z.string().min(1),
+      loopPlaylist: z.boolean(),
+    }),
+    result: z.object({
+      playlist: ReplayPlaylistStateS.required(),
+      activeItem: z.union([ReplayItemS, z.const(null)]),
+    }),
+    handler: async (p) => {
+      const { state, activeItem } = await replayPlaylist.play(p.itemId, p.loopPlaylist)
+      return { playlist: state, activeItem }
+    },
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.replay.playlist.next',
+    description: '预读下一条：结束当前 ON_AIR_LOCKED 片段并自动切入列表中的下一条（实时响应操作员 B 热插队）',
+    mutates: true,
+    params: z.object({}),
+    result: z.object({
+      playlist: ReplayPlaylistStateS.required(),
+      activeItem: z.union([ReplayItemS, z.const(null)]),
+    }),
+    handler: async () => {
+      const { state, activeItem } = await replayPlaylist.next()
+      return { playlist: state, activeItem }
+    },
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.replay.playlist.stop',
+    description: '停止共享播单播出并释放 ON_AIR_LOCKED 锁',
+    mutates: true,
+    params: z.object({}),
+    result: ReplayPlaylistResultS,
+    handler: async () => ({ playlist: (await replayPlaylist.stop()).state }),
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.replay.playlist.clear',
+    description: '清理共享播单中的已播/待播或全部片段（播出中禁止清空全部）',
+    mutates: true,
+    params: z.object({
+      mode: z.union([z.const('played'), z.const('queued'), z.const('all')]),
+    }),
+    result: ReplayPlaylistResultS,
+    handler: async (p) => ({ playlist: (await replayPlaylist.clear(p.mode)).state }),
+  })
+
+  const ReplayPlayoutPhaseS = z.union([
+    z.const('idle'),
+    z.const('running'),
+    z.const('done'),
+    z.const('stopped'),
+    z.const('error'),
+  ])
+  const ReplayPlayoutStatusS = z.object({
+    jobId: NullableStringS,
+    phase: ReplayPlayoutPhaseS.required(),
+    targetPath: z.string().required(),
+    rtmpUrl: z.string().required(),
+    itemCount: z.number().required(),
+    totalDurationSec: z.number().required(),
+    pid: NullableNumberS,
+    startedAt: NullableStringS,
+    endedAt: NullableStringS,
+    error: NullableStringS,
+  })
+  const ReplayPlayoutResultS = z.object({ playout: ReplayPlayoutStatusS.required() })
+
+  ctx.api.register({
+    name: 'mediamtx.replay.playlist.push',
+    description: '服务端播单级连续推播：使用 FFmpeg setpts 慢放变速与 xfade 叠化转场将整个回放播单连续推入 MediaMTX（默认 pgm-replay）',
+    mutates: true,
+    params: z.object({
+      targetPath: z.string().max(120),
+      mode: z.union([z.const('queued'), z.const('all')]),
+      itemIds: z.array(z.string().min(1)),
+      width: z.number().min(320).max(3840),
+      height: z.number().min(180).max(2160),
+      fps: z.number().min(15).max(60),
+      videoBitrateKbps: z.number().min(500).max(20000),
+    }),
+    result: ReplayPlayoutResultS,
+    handler: async (p) => {
+      const eps = await deriveEndpoints()
+      if (eps.rtmp === null) {
+        throw new RpcError(RpcCode.UNAVAILABLE, 'MediaMTX RTMP 服务未启用，无法推播播单')
+      }
+      const targetPath = (p.targetPath ?? 'pgm-replay').replace(/^\/+/, '').trim() || 'pgm-replay'
+      const state = replayPlaylist.getState()
+      let selected = state.items
+      if (Array.isArray(p.itemIds) && p.itemIds.length > 0) {
+        const set = new Set(p.itemIds as string[])
+        selected = state.items.filter((it) => set.has(it.id))
+      } else if ((p.mode ?? 'queued') === 'queued') {
+        const pending = state.items.filter((it) => it.status !== 'PLAYED')
+        selected = pending.length > 0 ? pending : state.items
+      }
+      const rtmpUrl = `${eps.rtmp.replace(/\/+$/, '')}/${encodeURIComponent(targetPath)}`
+      const playout = await replayPlayout.start(selected, {
+        playbackBase: eps.playback,
+        rtmpUrl,
+        targetPath,
+        ...(p.width !== undefined ? { width: p.width } : {}),
+        ...(p.height !== undefined ? { height: p.height } : {}),
+        ...(p.fps !== undefined ? { fps: p.fps } : {}),
+        ...(p.videoBitrateKbps !== undefined ? { videoBitrateKbps: p.videoBitrateKbps } : {}),
+      })
+      log.info(`replay playlist playout started → ${targetPath} (${playout.itemCount} items, ${playout.totalDurationSec}s)`) 
+      return { playout }
+    },
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.replay.playlist.pushStatus',
+    description: '查询服务端播单连续推播任务状态',
+    params: z.object({}),
+    result: ReplayPlayoutResultS,
+    handler: async () => ({ playout: replayPlayout.getStatus() }),
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.replay.playlist.pushStop',
+    description: '停止正在运行的播单连续推播进程',
+    mutates: true,
+    params: z.object({}),
+    result: ReplayPlayoutResultS,
+    handler: async () => ({ playout: await replayPlayout.stop() }),
+  })
+
   // ---- agent tools -------------------------------------------------------------
 
   ctx.tools.register({
@@ -1550,7 +1821,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     description: 'MediaMTX v3 API 的宿主侧代理:路径/配置/会话/指标/录像归一化,凭据不出宿主;媒体流由浏览器直连 WHEP/HLS',
     api: [...API_METHODS],
     tools: [...TOOL_NAMES],
-    events: ['mediamtx.process'],
+    events: ['mediamtx.process', 'mediamtx.replay.playlist', 'mediamtx.replay.playout'],
   })
 
   ctx.api.health(() => ({
@@ -1573,6 +1844,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     void startProcess().catch((e: unknown) => log.warn('MediaMTX 自动启动失败', { error: e instanceof Error ? e.message : String(e) }))
   }
   ctx.effect(() => () => {
+    replayPlayout.dispose()
     if (childAlive(mtxChild)) mtxChild?.kill('SIGTERM')
     mtxChild = null
   }, `${name}: mediamtx process`)

@@ -43,7 +43,7 @@ const plugin = {
           <button id="pl-zoom-reset" class="btn" type="button" title="滚轮缩放 1×-4×，左键拖拽平移，双击或点此复位">🔍 1.0×</button>
           <span id="pl-state" class="badge run" style="display:none"></span>
         </div>
-        <div id="pl-stage" style="min-height: 160px; display: grid; place-items: center; color: var(--xm-faint); background: #000; border-radius: 10px; overflow: hidden">
+        <div id="pl-stage" class="xm-stage-frame">
           ${EMPTY_HINT}
         </div>
         <div id="pl-chainbar" style="display:none; margin-top: 10px" class="row">
@@ -135,7 +135,7 @@ const plugin = {
         wrap.innerHTML = '<p class="hint">暂无打点片段。播放时按 I / O 标记入出点并保存。</p>';
         return;
       }
-      wrap.innerHTML = `<table class="jobs"><thead><tr><th style="width:28px">选</th><th>路径</th><th>区间</th><th>时长</th><th>标签</th><th>操作</th></tr></thead><tbody>` + markers.map((m) => `<tr>
+      wrap.innerHTML = `<div class="xm-table-wrap"><table class="jobs"><thead><tr><th style="width:28px">选</th><th>路径</th><th>区间</th><th>时长</th><th>标签</th><th>操作</th></tr></thead><tbody>` + markers.map((m) => `<tr>
           <td><input type="checkbox" data-mk-chk="${escHtml(m.id)}"></td>
           <td class="path">${escHtml(m.path)}</td>
           <td class="path">${fmtDur(m.startMs / 1e3)} → ${fmtDur(m.endMs / 1e3)}</td>
@@ -147,7 +147,7 @@ const plugin = {
             <button class="btn" type="button" data-mk-broadcast="${escHtml(m.id)}" title="将该打点录像窗口实时推入 pgm-replay 播出通道">📡 推入播出通道</button>
             <button class="btn" type="button" data-mk-del="${escHtml(m.id)}" style="color:var(--xm-danger)">删除</button>
           </td>
-        </tr>`).join("") + "</tbody></table>";
+        </tr>`).join("") + "</tbody></table></div>";
     };
     const onProgress = () => {
       if (pendingSeekMs === null || video === null || video.buffered.length === 0) return;

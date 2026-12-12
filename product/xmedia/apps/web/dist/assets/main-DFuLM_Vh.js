@@ -2557,6 +2557,12 @@ const WORKBENCHES = [
     panelIds: ["live", "monitor", "stream"]
   },
   {
+    id: "wb-replay",
+    title: "慢动作回放台",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8"/><path d="M5 3L2 6M19 3l3 3"/></svg>',
+    panelIds: ["replay"]
+  },
+  {
     id: "wb-playback",
     title: "录像与同步回放",
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',

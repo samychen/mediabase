@@ -35,12 +35,14 @@ const plugin = {
 
       <div class="panel">
         <h2>任务池快照</h2>
-        <table class="jobs" id="jobs-table">
-          <thead>
-            <tr><th>任务</th><th>输入 → 输出</th><th>进度</th><th>状态</th><th>耗时</th><th>操作</th></tr>
-          </thead>
-          <tbody id="jobs-body"><tr><td colspan="6">任务池快照读取中…</td></tr></tbody>
-        </table>
+        <div class="xm-table-wrap">
+          <table class="jobs" id="jobs-table">
+            <thead>
+              <tr><th>任务</th><th>输入 → 输出</th><th>进度</th><th>状态</th><th>耗时</th><th>操作</th></tr>
+            </thead>
+            <tbody id="jobs-body"><tr><td colspan="6">任务池快照读取中…</td></tr></tbody>
+          </table>
+        </div>
         <p class="hint">
           「暂停/继续」是协作式的：worker 在下一个包边界挂起/恢复（阻塞中的网络读会先读完当前包），
           暂停期间耗时不再累计；「停止」为协作式取消，文件输出仍会收尾出可播放容器。

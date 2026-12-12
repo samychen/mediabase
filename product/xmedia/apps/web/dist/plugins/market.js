@@ -279,7 +279,7 @@ const plugin = {
           ${metaChips.length > 0 ? `<div class="row" style="gap:6px;font-size:11px;color:var(--xm-muted);flex-wrap:wrap">${metaChips.join("")}</div>` : ""}
           <div style="font-size:12.5px;color:var(--xm-muted);line-height:1.55;flex:1;overflow-wrap:anywhere">${escHtml(it.description || "暂无简介（点击「详情」查看 README 与依赖）")}</div>
           ${tagsHtml ? `<div class="row" style="gap:4px">${tagsHtml}</div>` : ""}
-          <div class="row" style="justify-content:space-between;align-items:center;padding-top:6px;border-top:1px solid #eef1f5;gap:6px">
+          <div class="row" style="justify-content:space-between;align-items:center;padding-top:6px;border-top:1px solid var(--xm-border);gap:6px">
             <span class="label" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;max-width:110px" title="${escHtml(it.sourceName)}">${escHtml(it.sourceName)}</span>
             <div class="row" style="gap:5px">
               <button class="btn" style="padding:5px 9px;font-size:12px" data-mk-detail="${idx}">详情</button>
@@ -325,7 +325,7 @@ const plugin = {
           const updBadge = (upd == null ? void 0 : upd.hasUpdate) && upd.latestVersion ? `<span class="badge run" style="font-size:10.5px">可升级 v${escHtml(upd.latestVersion)}</span>` : "";
           const dshSettingsApi = window.xmediaDshSettings;
           const hasSettingsUi = Boolean(r.enabled && dshSettingsApi && dshSettingsApi.list(r.id).length > 0);
-          return `<div style="padding:10px 4px;border-bottom:1px solid #eef1f5;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          return `<div style="padding:10px 4px;border-bottom:1px solid var(--xm-border);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
             <div style="flex:1 1 280px;min-width:0">
               <div class="row" style="gap:6px;align-items:center">
                 <strong style="font-family:var(--xm-mono);font-size:13px">${escHtml(r.packageName)}</strong>
@@ -434,7 +434,7 @@ const plugin = {
       if (runtimePlugins.length === 0) {
         rtEl.innerHTML = '<div class="hint" style="margin:0">暂无注册的运行时 Cordis 插件。</div>';
       } else {
-        rtEl.innerHTML = `<table class="jobs"><thead><tr><th>插件 ID</th><th>说明</th><th>状态</th><th>操作</th></tr></thead><tbody>${runtimePlugins.map((p) => {
+        rtEl.innerHTML = `<div class="xm-table-wrap"><table class="jobs"><thead><tr><th>插件 ID</th><th>说明</th><th>状态</th><th>操作</th></tr></thead><tbody>${runtimePlugins.map((p) => {
           const bCls = p.state === "loaded" ? "done" : p.state === "error" ? "fail" : "cancel";
           return `<tr>
             <td><code>${escHtml(p.id)}</code></td>
@@ -444,7 +444,7 @@ const plugin = {
               ${p.state === "loaded" ? `<button class="btn" data-rt-act="reload" data-rt-id="${escHtml(p.id)}">重载</button><button class="btn" data-rt-act="unload" data-rt-id="${escHtml(p.id)}">卸载</button>` : `<button class="btn primary" data-rt-act="load" data-rt-id="${escHtml(p.id)}">加载</button>`}
             </td>
           </tr>`;
-        }).join("")}</tbody></table>`;
+        }).join("")}</tbody></table></div>`;
         rtEl.querySelectorAll("[data-rt-act]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             const id = btn.dataset.rtId ?? "";
@@ -462,7 +462,7 @@ const plugin = {
       $("mk-src-count").textContent = String(sources.length);
       const listEl = $("mk-sources-list");
       listEl.innerHTML = sources.map((s) => `
-        <div style="padding:8px 4px;border-bottom:1px solid #eef1f5;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div style="padding:8px 4px;border-bottom:1px solid var(--xm-border);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
           <div style="min-width:0;flex:1">
             <div style="font-weight:600;font-size:13px">${escHtml(s.name)} ${s.builtin ? '<span class="badge done" style="font-size:10px;padding:0 6px">内置</span>' : ""}</div>
             <div style="font-family:var(--xm-mono);font-size:11.5px;color:var(--xm-muted);word-break:break-all">${escHtml(s.url)}</div>

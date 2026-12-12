@@ -161,15 +161,17 @@ const plugin: UiPanelDef = {
           <button id="batch-delete" class="btn" style="font-size:12px;color:var(--xm-danger);border-color:var(--xm-danger)">删除所选</button>
         </div>
 
-        <table class="jobs" id="stream-table">
-          <thead>
-            <tr>
-              <th style="width:36px"><input type="checkbox" id="select-all-paths"></th>
-              <th>路径</th><th>就绪</th><th>源类型</th><th>源地址</th><th>轨道</th><th>观看者</th><th>录制</th><th>码率/分辨率</th><th>操作</th>
-            </tr>
-          </thead>
-          <tbody id="stream-body"><tr><td colspan="10">读取中…</td></tr></tbody>
-        </table>
+        <div class="xm-table-wrap">
+          <table class="jobs" id="stream-table">
+            <thead>
+              <tr>
+                <th style="width:36px"><input type="checkbox" id="select-all-paths"></th>
+                <th>路径</th><th>就绪</th><th>源类型</th><th>源地址</th><th>轨道</th><th>观看者</th><th>录制</th><th>码率/分辨率</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="stream-body"><tr><td colspan="10">读取中…</td></tr></tbody>
+          </table>
+        </div>
         <p class="hint">「就绪」=有发布者在线且首帧已到达；「观看」切到「实时预览」直连该路径。删除会把该拉流源配置下线（其发布/观看随之中断）。</p>
       </div>
 
@@ -183,10 +185,12 @@ const plugin: UiPanelDef = {
           <button id="sess-back" class="btn" style="margin-bottom:8px">返回会话列表</button>
         </div>
         <div id="session-list">
-          <table class="jobs" id="sess-table">
-            <thead><tr><th>类型</th><th>角色</th><th>远端</th><th>路径</th><th>建立于</th><th>字节</th><th>时长</th><th>操作</th></tr></thead>
-            <tbody id="sess-body"><tr><td colspan="8">读取中…</td></tr></tbody>
-          </table>
+          <div class="xm-table-wrap">
+            <table class="jobs" id="sess-table">
+              <thead><tr><th>类型</th><th>角色</th><th>远端</th><th>路径</th><th>建立于</th><th>字节</th><th>时长</th><th>操作</th></tr></thead>
+              <tbody id="sess-body"><tr><td colspan="8">读取中…</td></tr></tbody>
+            </table>
+          </div>
           <p class="hint">类型徽章：<strong>推流</strong>=发布者（每路各一个 rtmp/rtsp 会话），<strong>观看</strong>=播放者（WHEP/webrtc/hls 连接）。"2 个 rtmp + 1 个 webrtc"=两路推流 + 一个观看者。全部 8 种协议均可踢出。点击行查看会话详情。</p>
         </div>
       </div>
@@ -231,7 +235,7 @@ const plugin: UiPanelDef = {
           <div id="delay-list" class="hint">暂无运行中的节目延时任务</div>
         </div>
         <div class="row" style="margin-bottom: 8px;gap:8px;flex-wrap:wrap">
-          <select id="rec-path" style="font:inherit;padding:6px 8px;border:1px solid var(--xm-border);border-radius:8px;background:var(--xm-panel);color:var(--xm-text);flex:1 1 260px"><option value="">— 选择有录像的路径 —</option></select>
+          <select id="rec-path" style="flex:1 1 260px;min-width:0"><option value="">— 选择有录像的路径 —</option></select>
           <button id="rec-refresh" class="btn">刷新</button>
           <button id="rec-clear" class="btn" title="删除所有路径下的全部录像段，不可恢复">清空全部录像</button>
           <button id="export-csv" class="btn">导出 CSV</button>
@@ -503,9 +507,9 @@ const plugin: UiPanelDef = {
         { label: '就绪路径', value: m.pathsReady ?? 0, unit: '', color: 'var(--xm-ok)' },
         { label: '未就绪', value: m.pathsNotReady ?? 0, unit: '', color: 'var(--xm-warn)' },
         { label: '总观看者', value: m.totalReaders ?? 0, unit: '', color: 'var(--xm-accent)' },
-        { label: '总入流', value: fmtBitrate(m.totalInboundBps ?? 0), unit: '', color: '#06b6d4' },
-        { label: '总出流', value: fmtBitrate(m.totalOutboundBps ?? 0), unit: '', color: '#a855f7' },
-        { label: '活跃会话', value: m.totalSessions ?? 0, unit: '', color: '#f59e0b' },
+        { label: '总入流', value: fmtBitrate(m.totalInboundBps ?? 0), unit: '', color: 'var(--xm-cyan)' },
+        { label: '总出流', value: fmtBitrate(m.totalOutboundBps ?? 0), unit: '', color: 'var(--xm-violet)' },
+        { label: '活跃会话', value: m.totalSessions ?? 0, unit: '', color: 'var(--xm-warn)' },
       ]
       wrap.innerHTML = cards.map((c) => `
         <div style="padding:12px;background:var(--xm-panel);border:1px solid var(--xm-border);border-radius:10px;text-align:center">
@@ -614,12 +618,12 @@ const plugin: UiPanelDef = {
       wrap.innerHTML = [...groups.entries()].map(([day, items]) => `
         <div style="margin-bottom:10px">
           <div class="label" style="margin-bottom:4px">${day}</div>
-          <table class="jobs"><tbody>${items.map(({ entry: e, idx }) => `<tr draggable="true" data-rec-idx="${idx}">
+          <div class="xm-table-wrap"><table class="jobs"><tbody>${items.map(({ entry: e, idx }) => `<tr draggable="true" data-rec-idx="${idx}">
             <td class="path">${fmtClock(e.startIso)}</td>
             <td>${fmtDur(e.durationSeconds)}</td>
             <td>${fmtBytes(e.size ?? 0)}</td>
             <td><button class="btn" data-chain="${idx}">从此播放</button><button class="btn" data-sync="${idx}">加入同步</button><button class="btn" data-broadcast="${idx}" title="将该录像分段实时推入 pgm-replay 播出通道">📡 推入播出通道</button></td>
-          </tr>`).join('')}</tbody></table>
+          </tr>`).join('')}</tbody></table></div>
         </div>
       `).join('')
     }

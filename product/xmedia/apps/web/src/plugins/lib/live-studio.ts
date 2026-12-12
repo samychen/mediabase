@@ -18,7 +18,6 @@ export function ensureLiveStudioStyles(): void {
   const existing = document.getElementById(STYLE_ID)
   const css = `
     main:has(#view-live.active) {
-      max-width: 1680px;
       padding-bottom: 56px;
     }
 
@@ -102,15 +101,15 @@ export function ensureLiveStudioStyles(): void {
     /* 3-Column Studio Grid */
     .xm-st-grid {
       display: grid;
-      grid-template-columns: minmax(460px, 1.55fr) minmax(240px, 0.85fr) minmax(310px, 1.05fr);
+      grid-template-columns: minmax(0, 1.55fr) minmax(220px, 0.85fr) minmax(260px, 1.05fr);
       gap: 14px;
       align-items: stretch;
     }
-    @media (max-width: 1280px) {
-      .xm-st-grid { grid-template-columns: minmax(420px, 1.3fr) minmax(280px, 1fr); }
+    @media (max-width: 1220px) {
+      .xm-st-grid { grid-template-columns: minmax(0, 1.35fr) minmax(240px, 1fr); }
       .xm-st-col-right { grid-column: 1 / -1; }
     }
-    @media (max-width: 880px) {
+    @media (max-width: 840px) {
       .xm-st-grid { grid-template-columns: 1fr; }
     }
 
@@ -177,6 +176,8 @@ export function ensureLiveStudioStyles(): void {
       display: block;
       width: 100%;
       aspect-ratio: 16 / 9;
+      max-height: clamp(220px, 48vh, 560px);
+      object-fit: contain;
       background: #000;
       border-radius: 0 !important;
     }
@@ -351,8 +352,8 @@ export function ensureLiveStudioStyles(): void {
     .xm-tl-canvas {
       position: relative;
       flex: 1;
-      min-height: 260px;
-      max-height: 410px;
+      min-height: 220px;
+      max-height: clamp(240px, 46vh, 520px);
       overflow-y: auto;
       padding: 10px 8px;
       border-radius: 12px;
@@ -479,7 +480,7 @@ export function ensureLiveStudioStyles(): void {
       flex: 1;
       padding: 12px;
       overflow-y: auto;
-      max-height: 680px;
+      max-height: clamp(300px, 58vh, 680px);
     }
     .xm-st-count {
       padding: 1px 7px;

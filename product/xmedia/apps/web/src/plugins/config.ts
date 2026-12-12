@@ -32,9 +32,9 @@ const plugin: UiPanelDef = {
       <div class="panel">
         <h2>服务器注册表</h2>
         <div class="row" style="margin-bottom: 8px">
-          <select id="cf-active" style="font: inherit; padding: 6px 8px; border: 1px solid var(--xm-border); border-radius: 8px; background: var(--xm-panel); color: var(--xm-text); flex: 1 1 320px"></select>
+          <select id="cf-active" style="flex: 1 1 260px; min-width: 0"></select>
         </div>
-        <table class="jobs" id="cf-servers"><tbody></tbody></table>
+        <div class="xm-table-wrap"><table class="jobs" id="cf-servers"><tbody></tbody></table></div>
         <div class="row" style="margin-top: 10px">
           <input id="cf-srv-name" size="10" placeholder="名称 (office)">
           <input id="cf-srv-url" class="grow" size="30" placeholder="http://192.168.1.10:9997" style="font-family: var(--xm-mono)">
@@ -99,20 +99,21 @@ const plugin: UiPanelDef = {
         details.style.cssText = 'border: 1px solid var(--xm-border); border-radius: 8px; padding: 6px 10px; margin-bottom: 6px'
         const fields = g.fields.map((f) => {
           const keyHtml = `<span class="label" title="${f.key}" style="font-family: var(--xm-mono)">${f.key}</span>`
+          const keyCol = `<div style="flex:0 1 240px;min-width:150px;word-break:break-all">${keyHtml}</div>`
           if (f.kind === 'complex') {
-            return `<div class="row" style="align-items:flex-start"><div style="flex:0 0 260px">${keyHtml}</div>
-              <pre style="flex:1" title="复合值只读——它的编辑器是 mediamtx.yml">${JSON.stringify(f.value, null, 1)}</pre></div>`
+            return `<div class="row" style="align-items:flex-start">${keyCol}
+              <pre style="flex:1 1 220px;min-width:0" title="复合值只读——它的编辑器是 mediamtx.yml">${JSON.stringify(f.value, null, 1)}</pre></div>`
           }
           if (f.kind === 'bool') {
-            return `<div class="row"><div style="flex:0 0 260px">${keyHtml}</div>
+            return `<div class="row">${keyCol}
               <input type="checkbox" data-cf-key="${f.key}" data-cf-kind="bool" ${draft[f.key] === true ? 'checked' : ''}></div>`
           }
           if (f.kind === 'number') {
-            return `<div class="row"><div style="flex:0 0 260px">${keyHtml}</div>
+            return `<div class="row">${keyCol}
               <input type="number" step="any" data-cf-key="${f.key}" data-cf-kind="number" value="${numText(draft[f.key])}" style="max-width: 200px"></div>`
           }
-          return `<div class="row"><div style="flex:0 0 260px">${keyHtml}</div>
-            <input type="text" data-cf-key="${f.key}" data-cf-kind="string" value="${typeof draft[f.key] === 'string' ? draft[f.key] : ''}" style="flex:1 1 320px"></div>`
+          return `<div class="row">${keyCol}
+            <input type="text" data-cf-key="${f.key}" data-cf-kind="string" value="${typeof draft[f.key] === 'string' ? draft[f.key] : ''}" style="flex:1 1 240px;min-width:0"></div>`
         }).join('')
         details.innerHTML = `<summary class="label" style="cursor:pointer">${g.group} · ${g.fields.length}</summary>
           <div style="padding: 8px 0">${fields}</div>`
