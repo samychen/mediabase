@@ -292,7 +292,8 @@
   :root[data-glass="1"] .xm-st-card,
   :root[data-glass="1"] .xm-st-modebar,
   :root[data-glass="1"] .xm-st-sources,
-  :root[data-glass="1"] .xm-st-subpane {
+  :root[data-glass="1"] .xm-st-subpane,
+  :root[data-glass="1"] .xm-mtx-banner {
     backdrop-filter: blur(var(--xm-blur, 18px)) saturate(165%);
     -webkit-backdrop-filter: blur(var(--xm-blur, 18px)) saturate(165%);
   }
@@ -471,6 +472,43 @@
   }
   .xm-fix-bar.show { display: flex; }
   .xm-fix-bar .btn { padding: 3px 10px; font-size: 11.5px; }
+  .xm-mtx-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    margin: 0 0 14px; padding: 10px 14px; border-radius: var(--xm-radius);
+    background: var(--xm-danger-soft); border: 1px solid color-mix(in srgb, var(--xm-danger) 35%, transparent);
+    color: var(--xm-text); box-shadow: var(--xm-shadow);
+  }
+  .xm-mtx-banner.show { display: flex; }
+  .xm-mtx-banner-body { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 280px; }
+  .xm-mtx-banner-body strong { display: block; font-size: 13px; color: var(--xm-danger); line-height: 1.35; }
+  .xm-mtx-banner-body span { display: block; font-size: 12px; color: var(--xm-muted); line-height: 1.45; word-break: break-word; }
+  .xm-mtx-banner-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: none; }
+  .xm-mtx-banner-actions .btn { padding: 5px 11px; font-size: 12px; }
+  .xm-subtabs {
+    display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
+    padding: 4px; margin: 0 0 14px; border-radius: 10px;
+    background: var(--xm-panel-soft); border: 1px solid var(--xm-border);
+  }
+  .xm-subtab {
+    display: inline-flex; align-items: center; gap: 6px; padding: 6px 13px;
+    border: 0; border-radius: 7px; background: transparent; color: var(--xm-muted);
+    font-size: 12.5px; font-weight: 500; cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .xm-subtab:hover { color: var(--xm-text); background: color-mix(in srgb, var(--xm-text) 5%, transparent); }
+  .xm-subtab.active { background: var(--xm-panel); color: var(--xm-accent-strong); font-weight: 600; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08); }
+  .xm-subpane { display: none; }
+  .xm-subpane.active { display: block; animation: fade 140ms ease; }
+  .xm-stat-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .xm-stat-pill {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px;
+    border: 1px solid var(--xm-border); border-radius: 99px; background: var(--xm-panel-soft);
+    color: var(--xm-muted); font-size: 11.5px; cursor: pointer;
+    transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  }
+  .xm-stat-pill:hover { border-color: var(--xm-accent); color: var(--xm-text); }
+  .xm-stat-pill.active { background: var(--xm-accent-soft); border-color: var(--xm-accent); color: var(--xm-accent-strong); font-weight: 600; }
+  .xm-stat-pill b { font-family: var(--xm-mono); font-size: 11.5px; }
   .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 12px; flex-wrap: wrap; }
   .panel-head h2 { margin: 0; }
   body:not(.dev-mode) .console { display: none; }
@@ -909,6 +947,7 @@
   <nav class="nav" id="nav"></nav>
   <div class="side-foot">
     <div><span class="dot" id="side-dot"></span><span id="side-engine">引擎状态读取中…</span></div>
+    <div style="margin-top:4px"><span class="dot" id="side-mtx-dot"></span><span id="side-mtx">流服务检测中…</span></div>
     <div class="side-tools">
       <label class="side-toggle" title="显示底部 RPC 原始调用日志抽屉"><input id="dev-mode-toggle" type="checkbox"><span>开发者模式</span></label>
       <button id="theme-toggle" class="side-theme-btn" type="button" title="切换深色/浅色主题">🌙 深色</button>
@@ -917,6 +956,20 @@
 </aside>
 
 <main id="main">
+  <div class="xm-mtx-banner" id="xm-mtx-banner" role="alert">
+    <div class="xm-mtx-banner-body">
+      <span class="dot bad" aria-hidden="true"></span>
+      <div>
+        <strong>流媒体服务（MediaMTX）离线</strong>
+        <span id="xm-mtx-banner-msg">实时推流、WHEP/HLS 拉流、录像与慢动作回放功能将不可用，点击右侧一键启动即可恢复。</span>
+      </div>
+    </div>
+    <div class="xm-mtx-banner-actions">
+      <button id="xm-mtx-start-btn" class="btn primary" type="button">⚡ 一键启动流服务</button>
+      <button id="xm-mtx-recheck-btn" class="btn" type="button">↻ 重新检测</button>
+      <button id="xm-mtx-dismiss-btn" class="cp-icon-btn" type="button" title="暂时收起提示">✕</button>
+    </div>
+  </div>
   <div class="wb-tabs" id="wb-tabs" style="display:none"></div>
 </main>
 

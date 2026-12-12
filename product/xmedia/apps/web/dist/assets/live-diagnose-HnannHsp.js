@@ -48,6 +48,6 @@ function deriveOutputPath(inputPath, suffix = ".transcoded.mp4") {
   return `${base}${suffix}`;
 }
 export {
-  diagnoseLiveError as a,
-  deriveOutputPath as d
+  deriveOutputPath as a,
+  diagnoseLiveError as d
 };

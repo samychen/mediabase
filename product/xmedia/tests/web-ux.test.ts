@@ -4,6 +4,15 @@ import { describe, expect, it } from 'vitest'
 import { deriveOutputPath, diagnoseLiveError } from '../apps/web/src/plugins/lib/live-diagnose.ts'
 import { resolveCanvasColor } from '../apps/web/src/plugins/lib/mini-chart.ts'
 import { filterConfigGroups, groupConfig } from '../apps/web/src/plugins/lib/conf.ts'
+import {
+  BAKE_PRESETS,
+  TRANSCODE_PRESETS,
+  filterPublishJobs,
+  formatDurationSec,
+  getJobPhase,
+  summarizePublishJobs,
+  type PublishJobLike,
+} from '../apps/web/src/plugins/lib/monitor-helpers.ts'
 
 describe('live error diagnosis & one-click fixes', () => {
   it('translates SourceOpenFailed into MediaMTX restart action', () => {
@@ -130,5 +139,42 @@ describe('workbench coverage for all manifest plugins', () => {
     for (const id of panelIds) {
       expect(mainSrc, `main.ts WORKBENCHES must include panel id '${id}'`).toContain(`'${id}'`)
     }
+  })
+})
+
+describe('monitor workbench presets & job pool helpers', () => {
+  const jobs: PublishJobLike[] = [
+    { jobId: 'j1', running: true, paused: false, progress: 42, elapsedMs: 3200 },
+    { jobId: 'j2', running: true, paused: true, progress: 65, elapsedMs: 5100 },
+    { jobId: 'j3', done: true, ok: true, progress: 100, elapsedMs: 12450 },
+    { jobId: 'j4', done: true, ok: false, error: 'cancelled by user', progress: 20, elapsedMs: 900 },
+    { jobId: 'j5', done: true, ok: false, error: 'encoder failed', progress: 15, elapsedMs: 1100 },
+  ]
+
+  it('classifies job phases and summarizes pool counts accurately', () => {
+    expect(jobs.map(getJobPhase)).toEqual(['run', 'pause', 'done', 'cancel', 'fail'])
+    expect(summarizePublishJobs(jobs)).toEqual({
+      total: 5,
+      running: 1,
+      paused: 1,
+      done: 1,
+      cancelled: 1,
+      failed: 1,
+    })
+  })
+
+  it('filters jobs by active, done, and fail buckets', () => {
+    expect(filterPublishJobs(jobs, 'all')).toHaveLength(5)
+    expect(filterPublishJobs(jobs, 'active').map((j) => j.jobId)).toEqual(['j1', 'j2'])
+    expect(filterPublishJobs(jobs, 'done').map((j) => j.jobId)).toEqual(['j3'])
+    expect(filterPublishJobs(jobs, 'fail').map((j) => j.jobId)).toEqual(['j4', 'j5'])
+  })
+
+  it('provides non-empty transcode and bake presets and safe duration formatting', () => {
+    expect(TRANSCODE_PRESETS.length).toBeGreaterThanOrEqual(4)
+    expect(BAKE_PRESETS.length).toBeGreaterThanOrEqual(3)
+    expect(formatDurationSec(1234)).toBe('1.2s')
+    expect(formatDurationSec(undefined)).toBe('0.0s')
+    expect(formatDurationSec(-50)).toBe('0.0s')
   })
 })

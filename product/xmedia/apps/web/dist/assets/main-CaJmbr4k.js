@@ -2,7 +2,7 @@ const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["./index-w1zvJ4z-.js","
 var __defProp = Object.defineProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
-var _a, _b, _c, _d;
+var _a, _b, _c, _d, _e, _f, _g;
 import { e as escHtml, s as sanitizeStepResultForDisplay, r as renderMarkdown, a as extractStepImages, C as CUA_QUICK_SCENARIOS } from "./step-media-Dx7OQF8Y.js";
 import { m as mountThemePicker } from "./themes-B0pGT1oF.js";
 (function polyfill() {
@@ -273,7 +273,7 @@ function saveLocalThreads(threads, activeId2) {
   }
 }
 function readPageContext(ctx) {
-  var _a2, _b2, _c2, _d2, _e, _f;
+  var _a2, _b2, _c2, _d2, _e2, _f2;
   const viewId = ((_a2 = ctx.activeView) == null ? void 0 : _a2.call(ctx)) ?? "live";
   const viewTitle = VIEW_TITLES[viewId] ?? viewId;
   const pathInput = document.querySelector("#view-live #path");
@@ -286,8 +286,8 @@ function readPageContext(ctx) {
   const path = viewId === "stream" && (recSelect == null ? void 0 : recSelect.value) ? recSelect.value : ((_b2 = pathInput == null ? void 0 : pathInput.value) == null ? void 0 : _b2.trim()) || void 0;
   const inputFile = ((_c2 = fileInput == null ? void 0 : fileInput.value) == null ? void 0 : _c2.trim()) || void 0;
   const loop = loopInput ? loopInput.checked : void 0;
-  const errText = viewId === "live" && liveErr && liveErr.style.color ? (_d2 = liveErr.textContent) == null ? void 0 : _d2.trim() : viewId === "player" && ((_e = playerFail == null ? void 0 : playerFail.textContent) == null ? void 0 : _e.trim()) ? playerFail.textContent.trim() : void 0;
-  const chip = (_f = consoleChipEl == null ? void 0 : consoleChipEl.textContent) == null ? void 0 : _f.trim();
+  const errText = viewId === "live" && liveErr && liveErr.style.color ? (_d2 = liveErr.textContent) == null ? void 0 : _d2.trim() : viewId === "player" && ((_e2 = playerFail == null ? void 0 : playerFail.textContent) == null ? void 0 : _e2.trim()) ? playerFail.textContent.trim() : void 0;
+  const chip = (_f2 = consoleChipEl == null ? void 0 : consoleChipEl.textContent) == null ? void 0 : _f2.trim();
   const consoleChip = chip && chip !== "—" ? chip.slice(0, 120) : void 0;
   return {
     viewId,
@@ -1786,13 +1786,13 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     void scanModels(true);
   });
   $2("cp-provider").addEventListener("change", (e) => {
-    var _a2, _b2, _c2, _d2, _e;
+    var _a2, _b2, _c2, _d2, _e2;
     const pid = e.target.value;
     const preset = PROVIDER_PRESETS.find((p) => p.id === pid);
     const defaultModel = pid === "workbuddy" ? ((_a2 = scannedCatalog.workbuddy[0]) == null ? void 0 : _a2.id) ?? ((_b2 = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _b2.id) ?? "" : pid === "opencode" ? ((_c2 = scannedCatalog.opencode[0]) == null ? void 0 : _c2.id) ?? "" : ((_d2 = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _d2.id) ?? "";
     renderModelSelect(pid, defaultModel);
     const sel = $2("cp-model-sel");
-    const optUrl = ((_e = sel.selectedOptions[0]) == null ? void 0 : _e.dataset.baseUrl) ?? "";
+    const optUrl = ((_e2 = sel.selectedOptions[0]) == null ? void 0 : _e2.dataset.baseUrl) ?? "";
     $2("cp-base").value = optUrl;
     $2("cp-key").placeholder = (preset == null ? void 0 : preset.keyRequired) === false ? "免密钥（可留空或按需填写个人 Key）" : llmSettings.key ? "已配置密钥（留空保持不变）" : "请填写该服务商的 API Key";
   });
@@ -2572,7 +2572,7 @@ const WORKBENCHES = [
     id: "wb-create",
     title: "创作工坊",
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>',
-    panelIds: ["studio", "bake"]
+    panelIds: ["studio"]
   },
   {
     id: "wb-system",
@@ -2795,7 +2795,16 @@ function renderNav() {
   }
   renderWorkbenchTabs();
 }
+const PANEL_ALIASES = {
+  bake: { target: "monitor", event: "xmedia:monitor-tab", payload: { tab: "bake" } }
+};
 function activate(id) {
+  const alias = PANEL_ALIASES[id];
+  if (alias) {
+    activate(alias.target);
+    setTimeout(() => shellCtx.emit(alias.event, alias.payload), 20);
+    return;
+  }
   const entry = panels.find((p) => p.def.id === id);
   if (!entry) return;
   activeId = id;
@@ -2818,6 +2827,43 @@ function activate(id) {
   shellCtx.emit("xmedia:view-activated", { id });
   copilot == null ? void 0 : copilot.refreshContext();
 }
+let mtxBannerDismissed = false;
+const applyMtxStatusUi = (status, fallbackErr, forceShow = false) => {
+  const dot = document.getElementById("side-mtx-dot");
+  const label = document.getElementById("side-mtx");
+  const banner = document.getElementById("xm-mtx-banner");
+  const msgEl = document.getElementById("xm-mtx-banner-msg");
+  const online = Boolean(status == null ? void 0 : status.online);
+  if (online) {
+    mtxBannerDismissed = false;
+    if (dot) dot.className = "dot ok";
+    if (label) label.textContent = (status == null ? void 0 : status.pid) ? `流服务在线 · pid ${status.pid}` : "流服务在线";
+    banner == null ? void 0 : banner.classList.remove("show");
+  } else {
+    if (forceShow) mtxBannerDismissed = false;
+    if (dot) dot.className = "dot bad";
+    if (label) label.textContent = "流服务离线";
+    if (msgEl) {
+      const detail = (status == null ? void 0 : status.error) || fallbackErr;
+      msgEl.textContent = detail ? `实时推流、拉流、录像与慢动作回放暂不可用（${detail}）。` : "实时推流、WHEP/HLS 拉流、录像与慢动作回放功能暂不可用，点击右侧一键启动即可恢复。";
+    }
+    if (!mtxBannerDismissed) banner == null ? void 0 : banner.classList.add("show");
+  }
+  shellCtx.emit("xmedia:mtx-status", { online, ...status ?? {} });
+};
+const refreshMtxHealth = async (forceShow = false) => {
+  try {
+    const res = await call("mediamtx.status");
+    if (res == null ? void 0 : res.error) {
+      const errMsg = typeof res.error === "object" && "message" in res.error ? String(res.error.message ?? "") : String(res.error);
+      applyMtxStatusUi(null, errMsg, forceShow);
+      return;
+    }
+    applyMtxStatusUi((res == null ? void 0 : res.status) ?? { online: false }, void 0, forceShow);
+  } catch (e) {
+    applyMtxStatusUi(null, e instanceof Error ? e.message : String(e), forceShow);
+  }
+};
 const refreshSideHealth = async () => {
   try {
     const res = await fetch(`/api/health${query}`);
@@ -2836,7 +2882,35 @@ const refreshSideHealth = async () => {
     $("side-dot").className = "dot bad";
     $("side-engine").textContent = "宿主不可达";
   }
+  void refreshMtxHealth();
 };
+(_e = document.getElementById("xm-mtx-start-btn")) == null ? void 0 : _e.addEventListener("click", async () => {
+  const btn = document.getElementById("xm-mtx-start-btn");
+  if (!btn || btn.disabled) return;
+  const prevText = btn.textContent || "⚡ 一键启动流服务";
+  btn.disabled = true;
+  btn.textContent = "启动中…";
+  try {
+    const res = await call("mediamtx.start");
+    show(res);
+    if (res && !res.error && res.status) {
+      applyMtxStatusUi(res.status);
+    } else {
+      await refreshMtxHealth(true);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText;
+  }
+});
+(_f = document.getElementById("xm-mtx-recheck-btn")) == null ? void 0 : _f.addEventListener("click", () => {
+  void refreshMtxHealth(true);
+});
+(_g = document.getElementById("xm-mtx-dismiss-btn")) == null ? void 0 : _g.addEventListener("click", () => {
+  var _a2;
+  mtxBannerDismissed = true;
+  (_a2 = document.getElementById("xm-mtx-banner")) == null ? void 0 : _a2.classList.remove("show");
+});
 async function loadPlugins() {
   const seqBase = 10;
   let manifest;
@@ -2925,14 +2999,15 @@ setInterval(() => {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") void refreshSideHealth();
 });
+const canActivate = (id) => Boolean(PANEL_ALIASES[id]) || panels.some((p) => p.def.id === id);
 const boot = () => {
   var _a2;
   const wanted = location.hash.slice(1);
-  const target = panels.some((p) => p.def.id === wanted) ? wanted : (_a2 = sortedPanels()[0]) == null ? void 0 : _a2.def.id;
+  const target = canActivate(wanted) ? wanted : (_a2 = sortedPanels()[0]) == null ? void 0 : _a2.def.id;
   if (target) activate(target);
 };
 void loadPlugins();
 window.addEventListener("hashchange", () => {
   const wanted = location.hash.slice(1);
-  if (panels.some((p) => p.def.id === wanted)) activate(wanted);
+  if (canActivate(wanted)) activate(wanted);
 });

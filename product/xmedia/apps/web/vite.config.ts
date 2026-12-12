@@ -38,7 +38,6 @@ export default defineConfig({
         'plugins/stream': resolve(__dirname, 'src/plugins/stream.ts'),
         'plugins/player': resolve(__dirname, 'src/plugins/player.ts'),
         'plugins/sync': resolve(__dirname, 'src/plugins/sync.ts'),
-        'plugins/bake': resolve(__dirname, 'src/plugins/bake.ts'),
         'plugins/config': resolve(__dirname, 'src/plugins/config.ts'),
         'plugins/studio': resolve(__dirname, 'src/plugins/studio.ts'),
         'plugins/market': resolve(__dirname, 'src/plugins/market.ts'),

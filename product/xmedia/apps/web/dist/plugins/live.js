@@ -1,6 +1,6 @@
 import { startWhep, nativeHlsSupported } from "../whep.js";
 import { i as isHlsSupported, s as startHls } from "../assets/hls-CrnxfxQA.js";
-import { a as diagnoseLiveError } from "../assets/live-diagnose-CtjIp3KG.js";
+import { d as diagnoseLiveError } from "../assets/live-diagnose-HnannHsp.js";
 import { M as MiniChart } from "../assets/mini-chart-CfyW60J7.js";
 import "../assets/hls-DEoHuuT4.js";
 const STYLE_ID = "xm-live-studio-css";

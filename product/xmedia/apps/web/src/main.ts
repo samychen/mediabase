@@ -40,7 +40,7 @@ const WORKBENCHES: WorkbenchDef[] = [
     id: 'wb-create',
     title: '创作工坊',
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>',
-    panelIds: ['studio', 'bake'],
+    panelIds: ['studio'],
   },
   {
     id: 'wb-system',
@@ -301,7 +301,17 @@ function renderNav(): void {
   renderWorkbenchTabs()
 }
 
+const PANEL_ALIASES: Record<string, { target: string; event: string; payload?: unknown }> = {
+  bake: { target: 'monitor', event: 'xmedia:monitor-tab', payload: { tab: 'bake' } },
+}
+
 function activate(id: string): void {
+  const alias = PANEL_ALIASES[id]
+  if (alias) {
+    activate(alias.target)
+    setTimeout(() => shellCtx.emit(alias.event, alias.payload), 20)
+    return
+  }
   const entry = panels.find((p) => p.def.id === id)
   if (!entry) return
   activeId = id
@@ -325,6 +335,56 @@ function activate(id: string): void {
   copilot?.refreshContext()
 }
 
+interface MtxStatusInfo {
+  online?: boolean
+  managed?: boolean
+  api?: string
+  pid?: number
+  error?: string
+}
+
+let mtxBannerDismissed = false
+
+const applyMtxStatusUi = (status: MtxStatusInfo | null, fallbackErr?: string, forceShow = false): void => {
+  const dot = document.getElementById('side-mtx-dot')
+  const label = document.getElementById('side-mtx')
+  const banner = document.getElementById('xm-mtx-banner')
+  const msgEl = document.getElementById('xm-mtx-banner-msg')
+  const online = Boolean(status?.online)
+  if (online) {
+    mtxBannerDismissed = false
+    if (dot) dot.className = 'dot ok'
+    if (label) label.textContent = status?.pid ? `流服务在线 · pid ${status.pid}` : '流服务在线'
+    banner?.classList.remove('show')
+  } else {
+    if (forceShow) mtxBannerDismissed = false
+    if (dot) dot.className = 'dot bad'
+    if (label) label.textContent = '流服务离线'
+    if (msgEl) {
+      const detail = status?.error || fallbackErr
+      msgEl.textContent = detail
+        ? `实时推流、拉流、录像与慢动作回放暂不可用（${detail}）。`
+        : '实时推流、WHEP/HLS 拉流、录像与慢动作回放功能暂不可用，点击右侧一键启动即可恢复。'
+    }
+    if (!mtxBannerDismissed) banner?.classList.add('show')
+  }
+  shellCtx.emit('xmedia:mtx-status', { online, ...(status ?? {}) })
+}
+
+const refreshMtxHealth = async (forceShow = false): Promise<void> => {
+  try {
+    const res = await call<{ status?: MtxStatusInfo }>('mediamtx.status')
+    if (res?.error) {
+      const errMsg = typeof res.error === 'object' && 'message' in res.error ? String(res.error.message ?? '') : String(res.error)
+      applyMtxStatusUi(null, errMsg, forceShow)
+      return
+    }
+    applyMtxStatusUi(res?.status ?? { online: false }, undefined, forceShow)
+  } catch (e) {
+    applyMtxStatusUi(null, e instanceof Error ? e.message : String(e), forceShow)
+  }
+}
+
 const refreshSideHealth = async (): Promise<void> => {
   try {
     const res = await fetch(`/api/health${query}`)
@@ -343,7 +403,37 @@ const refreshSideHealth = async (): Promise<void> => {
     $('side-dot').className = 'dot bad'
     $('side-engine').textContent = '宿主不可达'
   }
+  void refreshMtxHealth()
 }
+
+document.getElementById('xm-mtx-start-btn')?.addEventListener('click', async () => {
+  const btn = document.getElementById('xm-mtx-start-btn') as HTMLButtonElement | null
+  if (!btn || btn.disabled) return
+  const prevText = btn.textContent || '⚡ 一键启动流服务'
+  btn.disabled = true
+  btn.textContent = '启动中…'
+  try {
+    const res = await call<{ status?: MtxStatusInfo }>('mediamtx.start')
+    show(res)
+    if (res && !res.error && res.status) {
+      applyMtxStatusUi(res.status)
+    } else {
+      await refreshMtxHealth(true)
+    }
+  } finally {
+    btn.disabled = false
+    btn.textContent = prevText
+  }
+})
+
+document.getElementById('xm-mtx-recheck-btn')?.addEventListener('click', () => {
+  void refreshMtxHealth(true)
+})
+
+document.getElementById('xm-mtx-dismiss-btn')?.addEventListener('click', () => {
+  mtxBannerDismissed = true
+  document.getElementById('xm-mtx-banner')?.classList.remove('show')
+})
 
 async function loadPlugins(): Promise<void> {
   const seqBase = 10
@@ -426,14 +516,17 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') void refreshSideHealth()
 })
 
+const canActivate = (id: string): boolean =>
+  Boolean(PANEL_ALIASES[id]) || panels.some((p) => p.def.id === id)
+
 const boot = (): void => {
   const wanted = location.hash.slice(1)
-  const target = panels.some((p) => p.def.id === wanted) ? wanted : sortedPanels()[0]?.def.id
+  const target = canActivate(wanted) ? wanted : sortedPanels()[0]?.def.id
   if (target) activate(target)
 }
 
 void loadPlugins()
 window.addEventListener('hashchange', () => {
   const wanted = location.hash.slice(1)
-  if (panels.some((p) => p.def.id === wanted)) activate(wanted)
+  if (canActivate(wanted)) activate(wanted)
 })
