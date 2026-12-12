@@ -39,11 +39,11 @@ compose 产物逐字节一致——差异确实只在呈现层，呈现层换 GP
 ### VT 时钟专项侦察（2026-11-17，未合入；GPU 合成后 seek 时钟已够用，
 ### 专项优先级降低，留档仅在需要 VT 特性时启用）
 
-`--clock virtual_time` 对 HF 契约页**从未可用**（架构事实 + 三层黑盒），
+`--clock virtual_time` 对声明式合成契约页**从未可用**（架构事实 + 三层黑盒），
 实验性修复均已回退，此处留档供专项续作：
 
 1. **时间线缺口**：`TickBakeClock` 的 VT 分支只发 VT 步进，从不 dispatch
-   `MakeSeekScript`——HF 契约页的 paused GSAP 注册表不被虚拟时钟推进
+   `MakeSeekScript`——契约页的 paused GSAP 注册表不被虚拟时钟推进
    （GSAP ticker 走真实墙钟），页面停在 bootstrap，整段输出纯背景。
    修法（已验证可行）：VT 分支合体 dispatch seek JS——TLTRACE 探针实测
    165/165 seek 执行且 `tl.time()` 逐帧精确。
@@ -76,7 +76,7 @@ python3 tools/xmedia.py doctor               # 环境自检（8 项逐项报告�
 单步命令（等价透传）：`xmedia tts/compose/validate/studio/sfx`。
 
 **叙事计划（Storyboard）**：商业叙事的节拍骨架，先给计划再落地
-（HF prompting/design-systems 的叙事纪律）：
+（商业叙事节拍与视觉纪律）：
 
 ```bash
 python3 tools/xmedia.py storyboard list          # 5 个商业 Arc
@@ -123,7 +123,7 @@ python3 tools/xmedia.py storyboard problem-solution \
 `studio_smoke` 在 Linux 环境性失败（`say` TTS macOS 专用），跨平台
 需 http provider 或无旁白形态。补自动化是当前质量侧最大缺口。
 
-**launch 四段式发布视频**（对齐 HF first-video：Hook → Proof → Turn → CTA）：
+**launch 四段式发布视频**（Hook → Proof → Turn → CTA）：
 
 ```bash
 python3 tools/xmedia.py launch \
@@ -784,7 +784,7 @@ Studio 右下角 `Ask AI`（Ctrl/⌘ + K）打开聊天面板，发一句话 →
   （含 `claude --model` 指引），不影响规则引擎模式。
   **未命中自动转发**：规则引擎不认识的话（"我不确定…"）在 agent CLI
   可用时**自动转给 agent 处理**——用户不需要区分"哪句话该走哪条路"
-  （HF chat 主界面形态）。引导类回复（缺参数/选模板）不转发。
+  （对话主界面形态）。引导类回复（缺参数/选模板）不转发。
   实测："给第一镜加一个倒计时的感觉" → CodeBuddy 理解为 3·2·1 倒计时
   标题并遵守叙事纪律（breather 节拍/两色）。
   **任意 CLI 接入**：设 `XMEDIA_AGENT_CMD`（最高优先，覆盖内置探测）
@@ -805,9 +805,9 @@ Studio 右下角 `Ask AI`（Ctrl/⌘ + K）打开聊天面板，发一句话 →
   "改标题 → 重生成 contract.html → 跑 skills/launch/scripts/gate.py
   → 报告 gate PASS（9 项）"，且回复明确遵守 spec.storyboard 方向块
   纪律（"第 1 帧仍为安静节拍"）。服务进程需能找到 CLI（nvm bin 在
-  PATH 里）。skills/launch/ = 对齐 HF product-launch-video 的本地
-  工作流（brief → capture → design → storyboard → tts → build →
-  gate → look → reply），方法论出处见 skills/STANDARDS.md。
+  PATH 里）。skills/launch/ = 产品发布视频本地工作流（brief →
+  capture → design → storyboard → tts → build → gate → look →
+  reply），方法论见 skills/STANDARDS.md。
 
 **Pending edits 批量队列**：输入区「+ 暂存」把多次编辑攒进队列
 （输入区上方暂存条：逐条展示/移除/清空 + 计数徽标），「批量应用 N」
@@ -824,7 +824,7 @@ spec_before}）；Ask AI 的 spec 变更轮回复气泡带「↩ 撤销最近一
 1080p/项目尺寸，按画幅比例等比缩放、偶数对齐）× 格式（MP4/WebM/MOV，
 html_bake 按扩展名定封装）× 帧率（24/30/60）；后台子进程渲染 +
 进度条 + 取消渲染（terminate + `cancelled` 标记，前端区分取消与失败）；
-产物命名对齐 HF：`<项目> <YYYY-MM-DD HH.MM>.<ext>`，保存在 spec 目录。
+产物默认命名：`<项目> <YYYY-MM-DD HH.MM>.<ext>`，保存在 spec 目录。
 
 `agent.handle()` 两级设计：
 
@@ -936,7 +936,7 @@ stdout 严格只输出 JSON-RPC 行，日志走 stderr。
 ## 已知边界
 
 - `.clip` 生命周期：注入 runtime 接管 `.clip` 元素显隐（其揭示协议需官方管线握手）。无 `.clip` 标记的数据驱动页不受影响——**compose.py 生成的 HTML 不使用 `.clip` 标记**（场景可见性由 data-start/duration + GSAP opacity 驱动）✓
-- 时间单位：HF 页 `data-start/duration` 是秒，采集端自动归一到毫秒（根元素 `data-time-unit="s"` 声明，`__timelines` 注册表检测兜底）；消费端（合成/混音/元数据）统一毫秒，无需 CLI 单位开关。
+- 时间单位：秒制契约页 `data-start/duration` 是秒，采集端自动归一到毫秒（根元素 `data-time-unit="s"` 声明，`__timelines` 注册表检测兜底）；消费端（合成/混音/元数据）统一毫秒，无需 CLI 单位开关。
 - 音频轨：旁白 `<audio>` + BGM 进 html_bake 确定性混音（解码 → 修剪/增益/斜坡 → data-start 叠加，AudioConverter 统一重采样）✓。音频文件缺失时打印 `missing — skipped`、输出**无音轨**（不建零包空轨）——文件放对位置或删掉 spec 的 `audio` 段即可。
 - 分块音频：`--chunks N>1` 时音频按块独立 AAC 编码再拼接，块边界存在 ±1 AAC 帧（≈21ms）的相移——内容经段级比对一致；采样级精确请用 `--chunks 1`。
 - 导出画布：`--width/--height` 必须与页面 CSS 尺寸一致（compose 按 format 预设生成同尺寸页面）——不一致时元素 UV 窗口错位。输出分辨率固定 = CLI 尺寸，不随显示器 DPI 变化。
