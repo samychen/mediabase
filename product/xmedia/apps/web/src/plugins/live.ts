@@ -2637,7 +2637,23 @@ const plugin: UiPanelDef = {
     })
 
     ctx.on<{ path?: string }>('xmedia:watch', ({ path }) => {
-      if (path) void watch(path)
+      if (!path) return
+      const matched = lastPoolRows.find((r) => poolPathOf(r) === path || r.viewers?.path === path)
+      if (matched) {
+        currentJobId = matched.jobId ?? null
+        currentJobKind = matched.kind === 'compose' ? 'compose' : matched.kind === 'external' ? 'external' : 'publish'
+      } else {
+        currentJobId = null
+        currentJobKind = 'external'
+      }
+      renderStreamPills()
+      if (statusTimer === null && cfg.monitor.enabled) {
+        statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+      }
+      void (async () => {
+        await watch(path)
+        await refreshPublish()
+      })()
     })
 
     ctx.on<{ input?: string; path?: string; autoStart?: boolean }>('xmedia:use-input', ({ input, path, autoStart }) => {

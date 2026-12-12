@@ -717,7 +717,7 @@ const plugin: UiPanelDef = {
           <div>
             <span class="badge ${badgeCls}">${stateLabel}</span>
             <strong style="font-family:var(--xm-mono);margin-left:6px">${escHtml(d.sourcePath)} → ${escHtml(d.targetPath)}</strong>
-            <span class="label" style="margin-left:6px">延时 ${d.delaySec}s · 已播 ${d.chunksPublished} 段${d.error ? ` · ${escHtml(d.error)}` : ''}</span>
+            <span class="label" style="margin-left:6px">延时 ${d.delaySec}s · 已播 ${d.chunksPublished} 段</span>${d.error ? `<span style="margin-left:6px;font-size:12px;color:var(--xm-warn,#f59e0b)">· ${escHtml(d.error)}</span>` : ''}
           </div>
           <div style="display:flex;gap:6px">
             <button class="btn" type="button" data-delay-watch="${escHtml(d.targetPath)}" style="font-size:12px">📺 监看</button>
@@ -1233,7 +1233,7 @@ const plugin: UiPanelDef = {
         if (pollTick % 3 === 0) {
           await refreshAll()
         } else {
-          await Promise.allSettled([refreshPaths(), refreshSessions()])
+          await Promise.allSettled([refreshPaths(), refreshSessions(), refreshDelays()])
           await refreshMetrics()
         }
       }, 4000)

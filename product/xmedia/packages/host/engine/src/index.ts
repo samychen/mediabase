@@ -2029,7 +2029,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
             path: sanitizePath(seg.path),
             start: seg.startIso.trim(),
             duration: String(Number(dur.toFixed(3))),
-            format: 'mp4',
+            format: 'fmp4',
           })
           urls.push(`${base}/get?${qs.toString()}`)
         }
@@ -2137,6 +2137,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       }
       // Check MediaMTX playback index first so we don't spawn futile 404 jobs when source isn't recording yet.
       let effectiveStartMs = nextWindowStartMs
+      let reqDurationSec = chunkSec
       try {
         const listResp = await fetch(`${playbackBaseUrl()}/list?path=${encodeURIComponent(mtxSrc)}`, {
           signal: AbortSignal.timeout(3000),
@@ -2146,29 +2147,33 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
           await sleepDelay(2000, session)
           continue
         }
-        const spans = (await listResp.json()) as Array<{ start?: string; duration?: number }>
-        const targetMs = Math.min(nextWindowStartMs, Date.now() - delaySec * 1000)
-        const matched = Array.isArray(spans)
-          ? spans.find((sp) => {
-              const st = Date.parse(sp.start ?? '')
-              const dur = Number(sp.duration ?? 0) * 1000
-              return Number.isFinite(st) && dur > 0 && st <= targetMs + 1000 && st + dur >= targetMs + 1000
-            })
-          : undefined
+        const rawSpans = (await listResp.json()) as Array<{ start?: string; duration?: number }>
+        const parsedSpans = (Array.isArray(rawSpans) ? rawSpans : [])
+          .map((sp) => ({
+            startMs: Date.parse(sp.start ?? ''),
+            durMs: Number(sp.duration ?? 0) * 1000,
+          }))
+          .filter((sp) => Number.isFinite(sp.startMs) && sp.durMs > 0)
+          .sort((a, b) => a.startMs - b.startMs)
+        const delayedEdgeMs = Date.now() - delaySec * 1000
+        const targetMs = Math.min(nextWindowStartMs, delayedEdgeMs)
+        // Find a span that covers targetMs (or the earliest span starting after targetMs yet before delayedEdgeMs)
+        // with at least 1.5s of recorded media available.
+        const matched = parsedSpans.find((sp) => sp.startMs <= targetMs + 1000 && sp.startMs + sp.durMs >= targetMs + 1500)
+          ?? parsedSpans.find((sp) => sp.startMs >= targetMs && sp.startMs <= delayedEdgeMs && sp.durMs >= 1500)
         if (!matched) {
-          const latest = Array.isArray(spans) && spans.length > 0 ? spans[spans.length - 1] : undefined
-          const latestStart = latest ? Date.parse(latest.start ?? '') : NaN
-          const latestDur = latest ? Number(latest.duration ?? 0) * 1000 : 0
-          if (Number.isFinite(latestStart) && latestDur > 0 && latestStart <= Date.now() - delaySec * 1000) {
-            effectiveStartMs = Math.max(latestStart, Date.now() - delaySec * 1000)
-          } else {
-            session.status.error = `等待源路径 ${sourcePath} 缓冲满 ${delaySec}s 录像分段`
-            await sleepDelay(2000, session)
-            continue
-          }
-        } else {
-          effectiveStartMs = Math.max(Date.parse(matched.start ?? ''), targetMs)
+          session.status.error = `等待源路径 ${sourcePath} 缓冲满 ${delaySec}s 录像分段`
+          await sleepDelay(2000, session)
+          continue
         }
+        effectiveStartMs = Math.max(matched.startMs, targetMs)
+        const availSec = (matched.startMs + matched.durMs - effectiveStartMs) / 1000
+        if (availSec < 1.5) {
+          session.status.error = `等待源路径 ${sourcePath} 写入更多录像分段`
+          await sleepDelay(2000, session)
+          continue
+        }
+        reqDurationSec = Number(Math.min(chunkSec, availSec).toFixed(3))
       } catch (e) {
         session.status.error = `查询源路径 ${sourcePath} 录像索引失败: ${e instanceof Error ? e.message : String(e)}`
         await sleepDelay(2000, session)
@@ -2179,8 +2184,8 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       const qs = new URLSearchParams({
         path: mtxSrc,
         start: windowStartIso,
-        duration: String(chunkSec),
-        format: 'mp4',
+        duration: String(reqDurationSec),
+        format: 'fmp4',
       })
       const url = `${playbackBaseUrl()}/get?${qs.toString()}`
       try {
@@ -2203,7 +2208,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
               session.status.currentJobId = undefined
               if (st.ok) {
                 session.status.chunksPublished += 1
-                nextWindowStartMs += chunkSec * 1000
+                nextWindowStartMs = effectiveStartMs + reqDurationSec * 1000
               } else {
                 session.status.error = st.error || '延时分段推送中断'
                 nextWindowStartMs = Date.now() - delaySec * 1000
