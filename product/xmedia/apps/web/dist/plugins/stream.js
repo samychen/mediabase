@@ -1,6 +1,6 @@
 import { t as tracksSummary, c as fmtBytes, b as fmtDur, f as fmtDay, a as fmtClock } from "../assets/_lib-Bu1zt2Zh.js";
 import { M as MiniChart } from "../assets/mini-chart-CfyW60J7.js";
-import { p as pushPlaybackToLive, e as escHtml } from "../assets/replay-tools-C0UUj8k9.js";
+import { p as pushPlaybackToLive, e as escHtml } from "../assets/replay-tools-Bdu4BF54.js";
 import { encodeSyncPayload } from "./lib/sync-math.js";
 const $id = (root, id) => root.querySelector("#" + id);
 const fmtBitrate = (bps) => {
@@ -643,7 +643,7 @@ ${rows.join("\n")}` : "";
           <div>
             <span class="badge ${badgeCls}">${stateLabel}</span>
             <strong style="font-family:var(--xm-mono);margin-left:6px">${escHtml(d.sourcePath)} → ${escHtml(d.targetPath)}</strong>
-            <span class="label" style="margin-left:6px">延时 ${d.delaySec}s · 已播 ${d.chunksPublished} 段${d.error ? ` · ${escHtml(d.error)}` : ""}</span>
+            <span class="label" style="margin-left:6px">延时 ${d.delaySec}s · ${d.state === "live" ? "连续直通推流" : d.state === "buffering" ? "缓冲建立中…" : "已结束"}</span>${d.error ? `<span style="margin-left:6px;font-size:12px;color:var(--xm-warn,#f59e0b)">· ${escHtml(d.error)}</span>` : ""}
           </div>
           <div style="display:flex;gap:6px">
             <button class="btn" type="button" data-delay-watch="${escHtml(d.targetPath)}" style="font-size:12px">📺 监看</button>
@@ -1204,7 +1204,7 @@ ${rows.join("\n")}` : "";
         if (pollTick % 3 === 0) {
           await refreshAll();
         } else {
-          await Promise.allSettled([refreshPaths(), refreshSessions()]);
+          await Promise.allSettled([refreshPaths(), refreshSessions(), refreshDelays()]);
           await refreshMetrics();
         }
       }, 4e3);

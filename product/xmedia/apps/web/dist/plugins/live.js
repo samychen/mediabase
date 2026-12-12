@@ -3322,7 +3322,28 @@ const plugin = {
       });
     });
     ctx.on("xmedia:watch", ({ path }) => {
-      if (path) void watch(path);
+      if (!path) return;
+      const matched = lastPoolRows.find((r) => {
+        var _a2;
+        return poolPathOf(r) === path || ((_a2 = r.viewers) == null ? void 0 : _a2.path) === path;
+      });
+      if (matched) {
+        currentJobId = matched.jobId ?? null;
+        currentJobKind = matched.kind === "compose" ? "compose" : matched.kind === "external" ? "external" : "publish";
+      } else {
+        currentJobId = null;
+        currentJobKind = "external";
+      }
+      renderStreamPills();
+      if (statusTimer === null && cfg.monitor.enabled) {
+        statusTimer = setInterval(() => {
+          void refreshPublish();
+        }, cfg.monitor.interval);
+      }
+      void (async () => {
+        await watch(path);
+        await refreshPublish();
+      })();
     });
     ctx.on("xmedia:use-input", ({ input, path, autoStart }) => {
       if (typeof input === "string" && input.trim() !== "") {

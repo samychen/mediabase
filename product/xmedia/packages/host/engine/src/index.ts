@@ -138,6 +138,8 @@ export interface XmediaPublishOptions {
   audioCodec?: string | undefined
   videoBitrate?: number | undefined
   realtime?: boolean | undefined
+  /** Native continuous packet-FIFO program delay in seconds (>0 uses ProgramDelayRunner). */
+  delaySec?: number | undefined
   // Cloud-vendor features (passed via optionsJson wire column)
   filterComplex?: string | undefined
   width?: number | undefined
@@ -563,6 +565,7 @@ const PublishStartParamsS = z.object({
   audioCodec: z.string().description('音频编码器名或 copy;实时网络输出默认丢弃(WHEP 不支持 AAC),离线文件默认 copy'),
   videoBitrate: z.natural().max(50000).description('视频目标码率 (Kbps, 0=自动/不限)'),
   realtime: z.boolean().description('按媒体时戳实时配速;网络输出默认 true'),
+  delaySec: z.number().min(0).max(3600).description('原生连续包缓冲延时秒数（>0 时启用零重编码直通延时引擎）'),
   // Cloud-vendor features (passed via optionsJson wire column)
   filterComplex: z.string().description('FFmpeg filter_complex for watermark/logo overlay (image overlay or drawtext)'),
   width: z.natural().description('输出宽度 (0=保持源分辨率)'),
@@ -692,6 +695,7 @@ function jsonColumn(parts: string[], verb: string): unknown {
 function serializePublishOptions(options: XmediaPublishStartOptions): string {
   const obj: Record<string, unknown> = {}
   if (options.videoBitrate !== undefined) obj.videoBitrate = options.videoBitrate
+  if (options.delaySec !== undefined && options.delaySec > 0) obj.delaySec = options.delaySec
   if (options.filterComplex !== undefined) obj.filterComplex = options.filterComplex
   if (options.width !== undefined) obj.width = options.width
   if (options.height !== undefined) obj.height = options.height
@@ -2117,114 +2121,36 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       tick()
     })
 
-  async function runDelayLoop(session: DelaySession): Promise<void> {
-    const { sourcePath, targetPath, delaySec, chunkSec, delayId } = session.status
-    const mtxSrc = mtxPathFor(sourcePath)
-    const readyAtMs = Date.parse(session.status.readyAt)
-    const waitMs = Math.max(0, readyAtMs - Date.now())
-    if (waitMs > 0) await sleepDelay(waitMs, session)
-    if (session.stopped || disposed) return
-
-    session.status.state = 'live'
-    ctx.events.emit('xmedia.delay', { phase: 'live', ...session.status })
-    let nextWindowStartMs = Date.now() - delaySec * 1000
-
+  async function monitorDelayJob(session: DelaySession, jobId: string): Promise<void> {
     while (!session.stopped && !disposed) {
-      const maxStartMs = Date.now() - delaySec * 1000
-      if (nextWindowStartMs > maxStartMs) {
-        await sleepDelay(nextWindowStartMs - maxStartMs, session)
-        if (session.stopped || disposed) break
-      }
-      // Check MediaMTX playback index first so we don't spawn futile 404 jobs when source isn't recording yet.
-      let effectiveStartMs = nextWindowStartMs
-      let reqDurationSec = chunkSec
+      await sleepDelay(1500, session)
+      if (session.stopped || disposed) break
       try {
-        const listResp = await fetch(`${playbackBaseUrl()}/list?path=${encodeURIComponent(mtxSrc)}`, {
-          signal: AbortSignal.timeout(3000),
-        })
-        if (!listResp.ok) {
-          session.status.error = `等待源路径 ${sourcePath} 产生录像分段（请确认 ${sourcePath} 正在推流且已开启录制）`
-          await sleepDelay(2000, session)
-          continue
-        }
-        const rawSpans = (await listResp.json()) as Array<{ start?: string; duration?: number }>
-        const parsedSpans = (Array.isArray(rawSpans) ? rawSpans : [])
-          .map((sp) => ({
-            startMs: Date.parse(sp.start ?? ''),
-            durMs: Number(sp.duration ?? 0) * 1000,
-          }))
-          .filter((sp) => Number.isFinite(sp.startMs) && sp.durMs > 0)
-          .sort((a, b) => a.startMs - b.startMs)
-        const delayedEdgeMs = Date.now() - delaySec * 1000
-        const targetMs = Math.min(nextWindowStartMs, delayedEdgeMs)
-        // Find a span that covers targetMs (or the earliest span starting after targetMs yet before delayedEdgeMs)
-        // with at least 1.5s of recorded media available.
-        const matched = parsedSpans.find((sp) => sp.startMs <= targetMs + 1000 && sp.startMs + sp.durMs >= targetMs + 1500)
-          ?? parsedSpans.find((sp) => sp.startMs >= targetMs && sp.startMs <= delayedEdgeMs && sp.durMs >= 1500)
-        if (!matched) {
-          session.status.error = `等待源路径 ${sourcePath} 缓冲满 ${delaySec}s 录像分段`
-          await sleepDelay(2000, session)
-          continue
-        }
-        effectiveStartMs = Math.max(matched.startMs, targetMs)
-        const availSec = (matched.startMs + matched.durMs - effectiveStartMs) / 1000
-        if (availSec < 1.5) {
-          session.status.error = `等待源路径 ${sourcePath} 写入更多录像分段`
-          await sleepDelay(2000, session)
-          continue
-        }
-        reqDurationSec = Number(Math.min(chunkSec, availSec).toFixed(3))
-      } catch (e) {
-        session.status.error = `查询源路径 ${sourcePath} 录像索引失败: ${e instanceof Error ? e.message : String(e)}`
-        await sleepDelay(2000, session)
-        continue
-      }
-      const windowStartIso = new Date(effectiveStartMs).toISOString()
-      session.status.lastWindowStart = windowStartIso
-      const qs = new URLSearchParams({
-        path: mtxSrc,
-        start: windowStartIso,
-        duration: String(reqDurationSec),
-        format: 'fmp4',
-      })
-      const url = `${playbackBaseUrl()}/get?${qs.toString()}`
-      try {
-        const pub = await publishStart(url, {
-          path: targetPath,
-          realtime: true,
-        })
-        if (session.stopped || disposed) {
-          await publishStop({ jobId: pub.jobId }).catch(() => undefined)
+        const st = await publishStatus({ jobId })
+        if (st.running) {
+          if (st.progress >= 100) {
+            if (session.status.state !== 'live') {
+              session.status.state = 'live'
+              session.status.chunksPublished = 1
+              session.status.error = undefined
+              session.status.lastWindowStart = new Date(Date.now() - session.status.delaySec * 1000).toISOString()
+              ctx.events.emit('xmedia.delay', { phase: 'live', ...session.status })
+            }
+          } else {
+            session.status.state = 'buffering'
+            session.status.error = undefined
+          }
+        } else if (st.done) {
+          session.status.currentJobId = undefined
+          if (!session.stopped) {
+            session.status.state = st.ok ? 'stopped' : 'error'
+            session.status.error = st.ok ? undefined : (st.error || '延时流异常退出')
+            ctx.events.emit('xmedia.delay', { phase: st.ok ? 'stop' : 'error', ...session.status })
+          }
           break
         }
-        session.status.currentJobId = pub.jobId
-        session.status.error = undefined
-        while (!session.stopped && !disposed) {
-          await sleepDelay(1000, session)
-          if (session.stopped || disposed) break
-          try {
-            const st = await publishStatus({ jobId: pub.jobId })
-            if (st.done && !st.running) {
-              session.status.currentJobId = undefined
-              if (st.ok) {
-                session.status.chunksPublished += 1
-                nextWindowStartMs = effectiveStartMs + reqDurationSec * 1000
-              } else {
-                session.status.error = st.error || '延时分段推送中断'
-                nextWindowStartMs = Date.now() - delaySec * 1000
-                await sleepDelay(2000, session)
-              }
-              break
-            }
-          } catch {
-            // transient status poll error
-          }
-        }
-      } catch (e) {
-        session.status.error = e instanceof Error ? e.message : String(e)
-        log.warn('节目延时分段拉推失败，稍后重试', { delayId, sourcePath, targetPath, error: session.status.error })
-        nextWindowStartMs = Date.now() - delaySec * 1000
-        await sleepDelay(2000, session)
+      } catch {
+        // transient status poll error
       }
     }
   }
@@ -2247,10 +2173,17 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     const chunkSec = Math.max(5, Math.min(600, Math.round(options.chunkSec ?? Math.min(30, delaySec))))
     const delayId = options.delayId?.trim() || `delay-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 
-    await syncMtxPathRecording(mtxPathFor(sourcePath), {
-      enabled: true,
-      format: 'fmp4',
-      segmentDuration: Math.min(10, Math.max(2, Math.floor(delaySec / 3))),
+    // Launch ONE continuous native C++ ProgramDelayRunner (persistent RTMP input
+    // with auto-reconnect -> compressed AVPacket FIFO ring buffer -> persistent
+    // RTMP output starting on IDR keyframe, zero re-encoding, zero chunk gaps).
+    const sourceRtmp = viewerUrls(sourcePath).publish
+    const pub = await publishStart(sourceRtmp, {
+      path: targetPath,
+      format: 'flv',
+      videoCodec: 'copy',
+      audioCodec: '',
+      realtime: true,
+      delaySec,
     })
 
     const now = Date.now()
@@ -2263,6 +2196,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       state: 'buffering',
       startedAt: new Date(now).toISOString(),
       readyAt: new Date(now + delaySec * 1000).toISOString(),
+      currentJobId: pub.jobId,
       chunksPublished: 0,
       viewers: viewerUrls(targetPath),
     }
@@ -2275,7 +2209,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     const session: DelaySession = { status, stopped: false }
     delays.set(delayId, session)
     ctx.events.emit('xmedia.delay', { phase: 'start', ...status })
-    void runDelayLoop(session)
+    void monitorDelayJob(session, pub.jobId)
     return { ...status }
   }
 
@@ -2509,6 +2443,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       audioCodec: p.audioCodec,
       videoBitrate: p.videoBitrate,
       realtime: p.realtime,
+      delaySec: p.delaySec,
       // Cloud-vendor features
       filterComplex: p.filterComplex,
       width: p.width,
@@ -2961,6 +2896,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       audioCodec: a.audioCodec === undefined ? undefined : String(a.audioCodec),
       videoBitrate: a.videoBitrate === undefined ? undefined : Number(a.videoBitrate),
       realtime: a.realtime === undefined ? undefined : Boolean(a.realtime),
+      delaySec: a.delaySec === undefined ? undefined : Number(a.delaySec),
       // Cloud-vendor features
       filterComplex: a.filterComplex === undefined ? undefined : String(a.filterComplex),
       width: a.width === undefined ? undefined : Number(a.width),

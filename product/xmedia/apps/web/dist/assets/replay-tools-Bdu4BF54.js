@@ -265,7 +265,7 @@ async function pushPlaybackToLive(opts) {
       path: cleanPath,
       start: mk.startIso,
       duration: String(Number(Math.max(0.5, mk.durationSec).toFixed(3))),
-      format: "mp4"
+      format: "fmp4"
     });
     input = `${playbackBase}/get?${qs.toString()}`;
   }

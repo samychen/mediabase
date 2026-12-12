@@ -68,6 +68,7 @@
 #include "media/transcode/ffmpeg_remuxer.h"
 #include "media/transcode/ffmpeg_transcode_job.h"
 #include "player/public/global.h"
+#include "program_delay.h"
 #include "sandbox.h"
 #include "xmedia_protocol.h"
 
@@ -250,6 +251,7 @@ struct Job {
   PublishSnapshot snap GUARDED_BY(lock);
   std::unique_ptr<xmedia::media::TranscodeJob> job;
   std::unique_ptr<xmedia::media::TranscodeJob> backup_job;
+  std::unique_ptr<xmedia_bridge::ProgramDelayRunner> delay_job;
 };
 
 struct BakeSnapshot {
@@ -638,11 +640,23 @@ class Bridge {
   }
 
   void TerminateAll() {
-    // Stop offline one-shot bakes and clip exports, but detach live composes so
-    // host restarts never interrupt an active broadcast.
+    // Stop offline one-shot bakes, clip exports and program-delay runners, but
+    // detach live composes so host restarts never interrupt an active broadcast.
     TerminateChildJobs(&bakes_lock_, &bakes_, /*send_stop_stdin=*/false);
     TerminateClipJobs();
     DetachComposeJobs();
+    std::vector<std::unique_ptr<Job>> finished_jobs;
+    {
+      xb::AutoLock lk(jobs_lock_);
+      for (auto& [id, job] : jobs_) {
+        if (job->delay_job) job->delay_job->Cancel();
+        if (job->job) job->job->Cancel();
+        if (job->backup_job) job->backup_job->Cancel();
+        finished_jobs.push_back(std::move(job));
+      }
+      jobs_.clear();
+    }
+    finished_jobs.clear();
   }
 
   void TerminateClipJobs() {
@@ -799,6 +813,36 @@ class Bridge {
     }
     params.finalize_on_cancel = !IsNetworkUrl(output);
 
+    const int opt_delay_sec = static_cast<int>(JsonNumberField(options_json, "delaySec", 0));
+    if (opt_delay_sec > 0) {
+      const bool include_audio = !acodec.empty() && acodec != "none";
+      raw->delay_job = std::make_unique<xmedia_bridge::ProgramDelayRunner>(
+          input, output, format, opt_delay_sec, include_audio,
+          [raw](int percent) {
+            xb::AutoLock l(raw->lock);
+            raw->snap.progress = percent;
+          },
+          [raw, jobId](bool ok, std::string reason) {
+            {
+              xb::AutoLock l(raw->lock);
+              raw->snap.running = false;
+              raw->snap.done = true;
+              raw->snap.ok = ok;
+              raw->snap.error = reason;
+              raw->snap.finished_at = xb::TimeTicks::Now();
+              if (ok) raw->snap.progress = 100;
+            }
+            QueueEvent(std::string("{\"type\":\"PublishDone\",\"jobId\":\"") +
+                       JsonEscape(jobId) + "\",\"ok\":" + (ok ? "true" : "false") +
+                       ",\"error\":\"" + JsonEscape(reason) + "\"}");
+          });
+      raw->delay_job->Start();
+      LOG(INFO) << "[xmedia-bridge] program-delay " << input << " -> " << output
+                << " (delaySec=" << opt_delay_sec << ", audio=" << (include_audio ? 1 : 0) << ")";
+      xb::AutoLock l(raw->lock);
+      return Ok({StatusJson(raw->snap, g_sandboxed, jobId)});
+    }
+
     raw->job = std::make_unique<xmedia::media::TranscodeJob>();
     const bool started_ok = raw->job->Start(
         input, params,
@@ -880,8 +924,9 @@ class Bridge {
   std::string PublishStop(const std::vector<std::string>& parts) {
     const std::string jobId = Col(parts, xmedia_protocol::PublishStopReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
-      raw->job->Cancel();
+      if (raw->job) raw->job->Cancel();
       if (raw->backup_job) raw->backup_job->Cancel();
+      if (raw->delay_job) raw->delay_job->Cancel();
     }
     return StatusOf(jobId);
   }
@@ -893,8 +938,9 @@ class Bridge {
   std::string PublishPause(const std::vector<std::string>& parts) {
     const std::string jobId = Col(parts, xmedia_protocol::PublishPauseReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
-      raw->job->Pause();
+      if (raw->job) raw->job->Pause();
       if (raw->backup_job) raw->backup_job->Pause();
+      if (raw->delay_job) raw->delay_job->Pause();
       bool first = false;
       {
         xb::AutoLock l(raw->lock);
@@ -915,8 +961,9 @@ class Bridge {
   std::string PublishResume(const std::vector<std::string>& parts) {
     const std::string jobId = Col(parts, xmedia_protocol::PublishResumeReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
-      raw->job->Resume();
+      if (raw->job) raw->job->Resume();
       if (raw->backup_job) raw->backup_job->Resume();
+      if (raw->delay_job) raw->delay_job->Resume();
       bool first = false;
       {
         xb::AutoLock l(raw->lock);

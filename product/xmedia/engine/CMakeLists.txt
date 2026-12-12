@@ -113,9 +113,14 @@ endif()
 
 add_executable(xmedia-bridge
   src/mediabase_bridge.cc
+  src/program_delay.cc
+  src/program_delay.h
   src/sandbox.cc
   src/xmedia_protocol.h)
 target_link_libraries(xmedia-bridge PRIVATE ${XMEDIA_BRIDGE_LIBS})
+if(DEFINED FFmpeg_INCLUDE_DIRS)
+  target_include_directories(xmedia-bridge SYSTEM PRIVATE ${FFmpeg_INCLUDE_DIRS})
+endif()
 # The SDK is built -fno-exceptions -fno-rtti (Google/Chromium convention).
 # Match it in the consumer TU so the whole process shares one error model.
 target_compile_options(xmedia-bridge PRIVATE -fno-exceptions -fno-rtti)
