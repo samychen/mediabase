@@ -129,7 +129,7 @@ struct Args {
   std::string clock = "virtual_time";
   int chunks = 1;
   std::string data_json;
-  bool hf_seconds = false;
+  bool seconds_unit = false;
   bool audio = true;
   std::string lottie_path;
   int lottie_z = -1;
@@ -151,7 +151,7 @@ Args ParseArgs(int argc, char** argv) {
     else if (std::strcmp(argv[i], "--clock") == 0 && !v.empty()) a.clock = v, ++i;
     else if (std::strcmp(argv[i], "--chunks") == 0) a.chunks = std::max(1, std::atoi(v.c_str())), ++i;
     else if (std::strcmp(argv[i], "--data") == 0 && !v.empty()) a.data_json = v, ++i;
-    else if (std::strcmp(argv[i], "--hf-seconds") == 0) a.hf_seconds = true;
+    else if (std::strcmp(argv[i], "--seconds-unit") == 0) a.seconds_unit = true;
     else if (std::strcmp(argv[i], "--audio") == 0) a.audio = v != "0", ++i;
     else if (std::strcmp(argv[i], "--lottie") == 0 && !v.empty()) a.lottie_path = v, ++i;
     else if (std::strcmp(argv[i], "--lottie-z") == 0) a.lottie_z = std::atoi(v.c_str()), ++i;
@@ -226,7 +226,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "usage: xmedia-bake --url <file:///...> --out <path> "
                          "[--seconds s] [--fps n] [--width w] [--height h] "
                          "[--codec name] [--clock virtual_time|seek|live] "
-                         "[--chunks n] [--data json] [--hf-seconds] [--audio 0|1]"
+                         "[--chunks n] [--data json] [--seconds-unit] [--audio 0|1]"
 #if defined(XMEDIA_HAS_LOTTIE) && XMEDIA_HAS_LOTTIE
                          " [--lottie path]"
 #endif
@@ -234,10 +234,10 @@ int main(int argc, char** argv) {
     return kExitUsage;
   }
   std::fprintf(stderr, "[xmedia-bake] url=%s out=%s seconds=%.2f fps=%d %dx%d "
-                       "codec=%s clock=%s chunks=%d hf_seconds=%d audio=%d\n",
+                       "codec=%s clock=%s chunks=%d seconds_unit=%d audio=%d\n",
                args.url.c_str(), args.out.c_str(), args.seconds, args.fps,
                args.width, args.height, args.codec.c_str(), args.clock.c_str(),
-               args.chunks, args.hf_seconds ? 1 : 0, args.audio ? 1 : 0);
+               args.chunks, args.seconds_unit ? 1 : 0, args.audio ? 1 : 0);
   Progress("init", 0);
 
   // --- GL: hidden window (offscreen composite + readback); the DRAWABLE size
@@ -471,7 +471,7 @@ int main(int argc, char** argv) {
 
     const auto frame = layer.last_frame();
     auto elements = layer.SnapshotElements().entries();
-    if (args.hf_seconds) {
+    if (args.seconds_unit) {
       // Seconds unit contract: data-start/duration/end are in SECONDS.
       for (auto& e : elements) {
         e.start_ms *= 1000;

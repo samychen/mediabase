@@ -38,7 +38,7 @@ const plugin = {
           <span class="label">宽</span><input id="bake-width" size="6" value="1280">
           <span class="label">高</span><input id="bake-height" size="6" value="720">
           <label class="label"><input type="checkbox" id="bake-audio" checked> 音频</label>
-          <label class="label"><input type="checkbox" id="bake-hf"> 秒制时序（秒为单位）</label>
+          <label class="label"><input type="checkbox" id="bake-seconds-unit"> 秒制时序（秒为单位）</label>
         </div>
         <video id="bake-video" controls style="display:none; margin-top:12px"></video>
         <pre id="bake-state" style="margin-top: 12px">尚未启动烘焙任务</pre>
@@ -120,7 +120,7 @@ const plugin = {
       if (width !== void 0) params.width = width;
       if (height !== void 0) params.height = height;
       if (!$id("bake-audio").checked) params.audio = false;
-      if ($id("bake-hf").checked) params.hfSeconds = true;
+      if ($id("bake-seconds-unit").checked) params.secondsUnit = true;
       const result = await call("xmedia.bake.start", params);
       show(result);
       if (result && !result.error && result.jobId) {

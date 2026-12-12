@@ -1106,7 +1106,7 @@ class Bridge {
       argv.push_back(std::to_string(chunks));
     }
     push_opt("--data", JsonStringField(options_json, "data"));
-    if (JsonBoolField(options_json, "hfSeconds", false)) argv.push_back("--hf-seconds");
+    if (JsonBoolField(options_json, "secondsUnit", false)) argv.push_back("--seconds-unit");
     if (!JsonBoolField(options_json, "audio", true)) {
       argv.push_back("--audio");
       argv.push_back("0");

@@ -57,7 +57,7 @@ const plugin: UiPanelDef = {
           <span class="label">宽</span><input id="bake-width" size="6" value="1280">
           <span class="label">高</span><input id="bake-height" size="6" value="720">
           <label class="label"><input type="checkbox" id="bake-audio" checked> 音频</label>
-          <label class="label"><input type="checkbox" id="bake-hf"> 秒制时序（秒为单位）</label>
+          <label class="label"><input type="checkbox" id="bake-seconds-unit"> 秒制时序（秒为单位）</label>
         </div>
         <video id="bake-video" controls style="display:none; margin-top:12px"></video>
         <pre id="bake-state" style="margin-top: 12px">尚未启动烘焙任务</pre>
@@ -137,7 +137,7 @@ const plugin: UiPanelDef = {
       if (width !== undefined) params.width = width
       if (height !== undefined) params.height = height
       if (!$id<HTMLInputElement>('bake-audio').checked) params.audio = false
-      if ($id<HTMLInputElement>('bake-hf').checked) params.hfSeconds = true
+      if ($id<HTMLInputElement>('bake-seconds-unit').checked) params.secondsUnit = true
       const result = await call<BakeStatus>('xmedia.bake.start', params)
       show(result)
       if (result && !result.error && result.jobId) {

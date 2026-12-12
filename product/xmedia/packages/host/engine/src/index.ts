@@ -231,7 +231,7 @@ export interface XmediaBakeOptions {
    *  the wire; the bridge passes it to the bake child verbatim). */
   data?: Record<string, unknown> | undefined
   /** Seconds unit contract: data-start/duration/end are in SECONDS. */
-  hfSeconds?: boolean | undefined
+  secondsUnit?: boolean | undefined
   /** Mix the page's audio/media elements into an AAC track (default on). */
   audio?: boolean | undefined
 }
@@ -618,7 +618,7 @@ const BakeStartParamsS = z.object({
     .description('烘焙时钟;默认按页面来源选择——本地页 virtual_time(VT 确定性),远程 URL live(VT 会冻结 CEF 网络栈,远程页永远加载不完)'),
   chunks: z.number().min(1).max(64).description('分块数;每块独立编码后无损拼接'),
   data: z.dict(z.any()).description('页面数据注入(window.update 契约;首帧后注入一次)'),
-  hfSeconds: z.boolean().description('秒制时序开关(data-start/duration 单位为秒)'),
+  secondsUnit: z.boolean().description('秒制时序开关(data-start/duration 单位为秒)'),
   audio: z.boolean().description('混入页面音频元素为 AAC 轨;默认 true'),
 })
 const ComposeStartParamsS = z.object({
@@ -1640,7 +1640,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       // The bridge extracts `data` as a JSON STRING: double-stringify. A
       // nested object would be invisible to the bridge's minimal extractor.
       data: options.data === undefined ? '' : JSON.stringify(options.data),
-      hfSeconds: options.hfSeconds,
+      secondsUnit: options.secondsUnit,
       audio: options.audio,
       // Host-injected deployment knob — callers never pass it.
       bakeBin: config.bakeBinary,
@@ -2762,7 +2762,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       clock: p.clock,
       chunks: p.chunks,
       data: p.data,
-      hfSeconds: p.hfSeconds,
+      secondsUnit: p.secondsUnit,
       audio: p.audio,
     }),
   }))
@@ -2982,7 +2982,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       clock: a.clock === undefined ? undefined : String(a.clock) as XmediaBakeOptions['clock'],
       chunks: a.chunks === undefined ? undefined : Number(a.chunks),
       data: isRecord(a.data) ? a.data : undefined,
-      hfSeconds: a.hfSeconds === undefined ? undefined : Boolean(a.hfSeconds),
+      secondsUnit: a.secondsUnit === undefined ? undefined : Boolean(a.secondsUnit),
       audio: a.audio === undefined ? undefined : Boolean(a.audio),
     }),
   })

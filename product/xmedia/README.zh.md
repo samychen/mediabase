@@ -124,7 +124,7 @@ kit 按 `avcodec_find_encoder_by_name` 查找，要的是**编码器名**而非�
 - **取消**：`bake.cancel` → 子进程 SIGTERM（协作式：帧循环退出、自行删除半成品与分块文件、
   退出码 3）；8s 未退升级 SIGKILL，此时由 bridge 删除已知输出路径。
 - **旋钮**（`optionsJson`，宿主 zod 校验）：`seconds / fps / width / height / codec / clock
-  / chunks / data(window.update 注入) / hfSeconds(秒制时序开关) / audio`。
+  / chunks / data(window.update 注入) / secondsUnit(秒制时序开关) / audio`。
   **时钟默认按页面来源选择**：本地页 `virtual_time`（VT 步进，确定性可复现）；
   **远程 URL 默认 `live`**——VirtualTime 会冻结 CEF 网络服务的定时器，远程页面
   TLS 握手永远完不成（实测 `SSL handshake failed / net_error -100` → 30s 无首帧），
