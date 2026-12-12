@@ -639,11 +639,12 @@ ${rows.join("\n")}` : "";
       wrap.innerHTML = delays.map((d) => {
         const badgeCls = d.state === "live" ? "done" : d.state === "buffering" ? "run" : d.state === "error" ? "fail" : "cancel";
         const stateLabel = d.state === "live" ? "延时在播" : d.state === "buffering" ? "缓冲等待中" : d.state === "error" ? "异常" : "已停止";
+        const detailText = d.state === "live" ? "连续直通推流" : d.state === "buffering" ? typeof d.bufferProgress === "number" && d.bufferProgress > 0 ? `缓冲 ${d.bufferProgress}%` : "等待源流首帧…" : "已结束";
         return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--xm-border)">
           <div>
             <span class="badge ${badgeCls}">${stateLabel}</span>
             <strong style="font-family:var(--xm-mono);margin-left:6px">${escHtml(d.sourcePath)} → ${escHtml(d.targetPath)}</strong>
-            <span class="label" style="margin-left:6px">延时 ${d.delaySec}s · ${d.state === "live" ? "连续直通推流" : d.state === "buffering" ? "缓冲建立中…" : "已结束"}</span>${d.error ? `<span style="margin-left:6px;font-size:12px;color:var(--xm-warn,#f59e0b)">· ${escHtml(d.error)}</span>` : ""}
+            <span class="label" style="margin-left:6px">延时 ${d.delaySec}s · ${detailText}</span>${d.error ? `<span style="margin-left:6px;font-size:12px;color:var(--xm-warn,#f59e0b)">· ${escHtml(d.error)}</span>` : ""}
           </div>
           <div style="display:flex;gap:6px">
             <button class="btn" type="button" data-delay-watch="${escHtml(d.targetPath)}" style="font-size:12px">📺 监看</button>
