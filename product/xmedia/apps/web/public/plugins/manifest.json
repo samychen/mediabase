@@ -6,7 +6,6 @@
     "monitor.js",
     "stream.js",
     "player.js",
-    "sync.js",
     "config.js",
     "studio.js",
     "market.js",

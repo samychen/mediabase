@@ -1,423 +1,911 @@
-import { MsePlayer, isSafariWebKit } from "./lib/mse.js";
-import { chainLocate, chainTotalMs, chainOffsetMs } from "./lib/chain.js";
-import { b as fmtDur } from "../assets/_lib-Bu1zt2Zh.js";
-import { a as addClipMarker, l as loadClipMarkers, r as runClipExportFlow, p as pushPlaybackToLive, b as removeClipMarker, i as isTypingTarget, c as attachPanZoom, e as escHtml } from "../assets/replay-tools-Bdu4BF54.js";
+import { startWhep, nativeHlsSupported } from "../whep.js";
+import { i as isHlsSupported, s as startHls } from "../assets/hls-CrnxfxQA.js";
+import { isSafariWebKit, MsePlayer } from "./lib/mse.js";
+import { chainOffsetMs } from "./lib/chain.js";
+import { t as tuneWhepLowLatency } from "../assets/media-slot-DTQ2PELi.js";
+import { SYNC_MAX_SLOTS, firstFreeSlot, locateInChain, syncRange, chainSeconds, parseSyncPayload, locateInSlot } from "./lib/sync-math.js";
+import { b as fmtDur, a as fmtClock } from "../assets/_lib-Bu1zt2Zh.js";
+import { l as loadClipMarkers, r as runClipExportFlow, a as addClipMarker, i as isTypingTarget, b as attachPanZoom, p as pushPlaybackToLive, c as removeClipMarker } from "../assets/replay-tools-C0Y7udJE.js";
+import "../assets/hls-DEoHuuT4.js";
 import "../assets/mp4box-B8Dr3sm0.js";
-import "./lib/sync-math.js";
-const EMPTY_HINT = '<span style="color: var(--xm-faint)">从「推流状态」录制面板点「从此播放」放一条链上来</span>';
+const SYNC_DEADBAND_S = 0.08;
+const HARD_SEEK_S = 1.5;
+const FRAME_STEP_MS = 40;
+const BUFFER_TIMEOUT_MS = 5e3;
+const LIVE_CONNECT_RETRIES = 8;
+const LIVE_RETRY_MS = 1e3;
 const plugin = {
   id: "player",
-  title: "录像回放",
+  title: "录像检索与剪辑",
   area: "sidebar",
   group: "媒体面",
   order: 30,
   icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/></svg>',
   mount(el, ctx) {
+    const { call } = ctx;
     el.innerHTML = `
       <header class="view-head">
-        <h1>录像回放</h1>
-        <p>单条录像链的深度回放：整条链一条 scrubber，可在任意窗口内 seek；
-          回放 /get 无 Range，跨窗即从下一窗口首字节重新流式。
-          链从「推流状态」录制面板的「从此播放」送来；多机位对齐用「同步回放」。</p>
+        <h1>录像检索与剪辑台</h1>
+        <p>统一支持 <strong>1 窗单路深度回放</strong> 与 <strong>4 / 9 窗多机位同步墙</strong>（录像链 rAF 主时钟 + 漂移吸附，支持混排外部实时流）。
+          从「流服务控制台」点「从此播放」或「加入同步」，或直接拖放录像链到任意格；共用同一套 I/O 打点、集锦导出与推入 <code>pgm-replay</code> 播出链路。</p>
       </header>
 
       <div class="panel">
         <div class="panel-head">
-          <h2>单路深度回放</h2>
+          <h2>多窗检索与同步舞台</h2>
           <div class="row" style="gap:6px">
-            <button id="pl-to-sync" class="btn" type="button" title="切到多机位同步墙（若当前已加载录像链将自动带入）">⊞ 切到多机位同步墙</button>
-            <button id="pl-to-live" class="btn" type="button" title="返回实时转码推流画面">📺 返回实时画面</button>
-            <button id="pl-vision-diag" class="cp-diag-btn" type="button" title="让 AI Copilot 截屏排查回放黑屏/卡顿">🔍 AI 看图诊断画面</button>
+            <div class="xm-subtabs" style="margin:0;padding:2px" id="sy-layout-tabs" role="tablist" aria-label="画面分屏布局">
+              <button type="button" class="xm-subtab active" data-layout-btn="1">1 窗单路</button>
+              <button type="button" class="xm-subtab" data-layout-btn="4">4 窗同步</button>
+              <button type="button" class="xm-subtab" data-layout-btn="9">9 窗矩阵</button>
+            </div>
+            <button id="sy-to-live" class="btn" type="button" title="返回实时转码推流画面">📺 返回实时画面</button>
+            <button id="sy-vision-diag" class="cp-diag-btn" type="button" title="让 AI Copilot 截屏排查回放/同步墙异常">🔍 AI 看图诊断画面</button>
           </div>
         </div>
-        <div class="row" style="margin-bottom: 10px; gap: 8px; flex-wrap: wrap; align-items: center">
-          <button id="pl-stop" class="btn" style="display:none">停止</button>
-          <select id="pl-rate" class="btn" title="播放倍速（支持慢动作审看）" style="min-width:86px">
-            <option value="0.25">0.25× 慢放</option>
-            <option value="0.5">0.5× 慢放</option>
-            <option value="1" selected>1× 正常</option>
-            <option value="2">2× 快进</option>
+
+        <div class="row" style="margin-bottom: 10px">
+          <span class="label" title="流直链如 https://…flv / https://…m3u8；编码器转推到 MediaMTX 后浏览器 WHEP 直连。只填路径名则直接加入已有 MediaMTX 路径">外部流</span>
+          <input id="sy-ext-url" class="grow" placeholder="流直链（如 .flv/.m3u8）或已有 MediaMTX 路径名" style="font-family: var(--xm-mono)">
+          <input id="sy-ext-path" size="12" placeholder="路径名(可选)">
+          <button id="sy-ext-add" class="btn primary" type="button">接入到墙</button>
+          <span id="sy-ext-msg" class="label"></span>
+        </div>
+
+        <div class="row" style="margin-bottom: 10px">
+          <span class="label" title="顺序：各路从自己第 1 段一起播（默认）；墙钟：按真实录像时刻对齐">对齐</span>
+          <select id="sy-align">
+            <option value="chain" selected>顺序（从头一起播）</option>
+            <option value="wall">墙钟（按录像时刻）</option>
           </select>
-          <button id="pl-step-back" class="btn" type="button" title="后退一帧（快捷键 ,）">⏮ -1帧</button>
-          <button id="pl-step-fwd" class="btn" type="button" title="前进一帧（快捷键 .）">+1帧 ⏭</button>
-          <button id="pl-zoom-reset" class="btn" type="button" title="滚轮缩放 1×-4×，左键拖拽平移，双击或点此复位">🔍 1.0×</button>
-          <span id="pl-state" class="badge run" style="display:none"></span>
+          <button id="sy-toggle" class="btn primary" type="button" disabled>播放</button>
+          <button id="sy-step-back" class="btn" type="button" disabled title="逐帧后退 40ms（快捷键 ,）">⏮ -1帧</button>
+          <button id="sy-step-fwd" class="btn" type="button" disabled title="逐帧前进 40ms（快捷键 .）">+1帧 ⏭</button>
+          <select id="sy-rate" title="回放倍速">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+          </select>
+          <input id="sy-scrub" type="range" step="250" min="0" max="1" disabled style="flex: 1 1 200px; min-width: 120px" aria-label="时间轴位置">
+          <span id="sy-clock" class="label" style="font-family: var(--xm-mono)">—</span>
+          <span id="sy-count" class="badge pause" title="已接入当前舞台的路数">已接入 0 路</span>
+          <button id="sy-clear" class="btn" type="button" disabled>清空</button>
         </div>
-        <div id="pl-stage" class="xm-stage-frame">
-          ${EMPTY_HINT}
-        </div>
-        <div id="pl-chainbar" style="display:none; margin-top: 10px" class="row">
-          <input id="pl-scrub" type="range" min="0" max="1" step="250" style="flex: 1 1 320px" aria-label="链位置">
-          <span id="pl-chaintime" class="label" style="font-family: var(--xm-mono)">—</span>
-        </div>
-        <div id="pl-marker-bar" class="row" style="margin-top: 10px; gap: 8px; flex-wrap: wrap; align-items: center">
-          <button id="pl-mark-in" class="btn" type="button" title="快捷键 I">设入点 (I)</button>
-          <button id="pl-mark-out" class="btn" type="button" title="快捷键 O">设出点 (O)</button>
-          <span id="pl-mark-range" class="label" style="font-family: var(--xm-mono)">入/出点：—</span>
-          <input id="pl-mark-tag" size="16" placeholder="标签（如 进球 / 精彩瞬间）">
-          <button id="pl-mark-save" class="btn primary" type="button">💾 保存打点片段</button>
-          <select id="pl-export-preset" class="btn" title="剪辑导出预设模板">
+
+        <div id="sy-grid" class="xm-sync-grid" data-layout="1"></div>
+        <p class="hint" id="sy-empty">舞台为空 —— 从「流服务控制台」录像面板点「从此播放」/「加入同步」，或拖拽录像链到上方格子。</p>
+        <p class="hint">任意画面支持滚轮缩放（1×–4×）、左键拖拽平移、双击复位；快捷键 <code>,</code>/<code>.</code> 逐帧，<code>I</code>/<code>O</code> 设入出点。</p>
+
+        <div class="row" style="margin-top: 10px; gap: 6px; flex-wrap: wrap">
+          <button id="sy-mark-in" class="btn" type="button" disabled title="将当前主时钟设为入点（快捷键 I）">[ 设入点 I</button>
+          <button id="sy-mark-out" class="btn" type="button" disabled title="将当前主时钟设为出点（快捷键 O）">设出点 O ]</button>
+          <span id="sy-mark-range" class="label" style="font-family: var(--xm-mono)">未设入出点</span>
+          <select id="sy-mark-tag">
+            <option value="精彩瞬间">精彩瞬间</option>
+            <option value="慢放复核">慢放复核</option>
+            <option value="切机备选">切机备选</option>
+            <option value="待剪辑">待剪辑</option>
+          </select>
+          <input id="sy-mark-note" class="grow" placeholder="打点备注（可选）" style="min-width: 140px">
+          <button id="sy-mark-save" class="btn primary" type="button" disabled>💾 保存打点片段</button>
+          <select id="sy-export-preset" class="btn" title="剪辑导出预设模板">
             <option value="lossless">无损快剪 (lossless)</option>
             <option value="archive_1080p">1080p 归档 (archive_1080p)</option>
             <option value="social_9x16">竖屏 9:16 (social_9x16)</option>
           </select>
-          <button id="pl-export-selected" class="btn" type="button" title="导出勾选的打点片段（单段快剪或多段合成集锦 MP4）">✂️ 导出选中 / 合成集锦</button>
+          <button id="sy-export-selected" class="btn" type="button">✂️ 导出选中 / 合成集锦</button>
         </div>
-        <div id="pl-export-status" style="margin-top: 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px"></div>
-        <div id="pl-markers-list" style="margin-top: 10px"></div>
-      </div>
-
-      <p class="label" style="margin-top: -6px">
-        录制窗口由 MediaMTX playback 服务按 fMP4 提供（无 Range）——MSE 管线按窗口顺序流式，
-        支持缓冲区内拖动，跨窗跳转会从目标窗口首字节重新缓冲。看实时画面请用「实时预览」。
-      </p>`;
+        <div id="sy-export-status" style="margin-top: 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px"></div>
+        <div id="sy-markers-list" style="margin-top: 8px"></div>
+      </div>`;
     const $id = (id) => el.querySelector("#" + id);
-    const stage = $id("pl-stage");
-    const stateEl = $id("pl-state");
-    let chain = null;
-    let mse = null;
-    let pendingSeekMs = null;
-    let video = null;
+    const grid = $id("sy-grid");
+    let layout = 1;
+    let align = "chain";
+    const slots = Array.from({ length: SYNC_MAX_SLOTS }, () => null);
+    let playing = false;
     let playbackRate = 1;
-    let panZoom = null;
     let markInMs = null;
     let markOutMs = null;
-    const setState = (state, detail) => {
-      stateEl.style.display = "inline-block";
-      stateEl.className = "badge " + (state === "live" ? "done" : state === "error" ? "fail" : "run");
-      stateEl.textContent = state === "connecting" ? "连接中" : state === "live" ? "播放中" : state === "error" ? detail ?? "错误" : "停止";
+    const videos = Array.from({ length: SYNC_MAX_SLOTS }, () => null);
+    const panZooms = Array.from({ length: SYNC_MAX_SLOTS }, () => null);
+    const players = Array.from({ length: SYNC_MAX_SLOTS }, () => null);
+    const guards = Array.from({ length: SYNC_MAX_SLOTS }, () => null);
+    const attached = Array.from({ length: SYNC_MAX_SLOTS }, () => -1);
+    const posEls = Array.from({ length: SYNC_MAX_SLOTS }, () => null);
+    const badgeEls = Array.from({ length: SYNC_MAX_SLOTS }, () => null);
+    const playerState = Array.from({ length: SYNC_MAX_SLOTS }, () => ({ state: "", detail: "" }));
+    const notes = Array.from({ length: SYNC_MAX_SLOTS }, () => "");
+    const bufferingSince = Array.from({ length: SYNC_MAX_SLOTS }, () => 0);
+    const bufferTimedOut = Array.from({ length: SYNC_MAX_SLOTS }, () => false);
+    const liveHandles = Array.from({ length: SYNC_MAX_SLOTS }, () => null);
+    const liveSeq = Array.from({ length: SYNC_MAX_SLOTS }, () => 0);
+    const liveRetry = Array.from({ length: SYNC_MAX_SLOTS }, () => 0);
+    let timeMs = 0;
+    const scrub = $id("sy-scrub");
+    const clock = $id("sy-clock");
+    const setLayout = (next) => {
+      if (layout === next) return;
+      layout = next;
+      el.querySelectorAll("button[data-layout-btn]").forEach((btn) => {
+        btn.classList.toggle("active", Number(btn.dataset.layoutBtn) === layout);
+      });
+      renderGrid();
+      reflow();
     };
-    const chainEl = $id("pl-chainbar");
-    const scrub = $id("pl-scrub");
-    const chainTime = $id("pl-chaintime");
-    const currentPosMs = () => {
-      if (chain === null || video === null) return 0;
-      const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
-      return Math.min(chainOffsetMs(chain.playlist, chain.index) + cur * 1e3, chainTotalMs(chain.playlist));
+    const visibleSlots = () => slots.slice(0, layout).filter((s) => s !== null);
+    const range = () => {
+      if (align === "wall") {
+        const w = syncRange(visibleSlots().filter((s) => s.live !== true), layout);
+        if (w !== null) return { ...w, wall: true };
+      } else {
+        let longest = 0;
+        for (let i = 0; i < layout; i++) {
+          const slot = slots[i];
+          if (!slot || slot.live === true || slot.entries.length === 0) continue;
+          longest = Math.max(longest, chainSeconds(slot));
+        }
+        if (longest > 0) return { startMs: 0, endMs: longest * 1e3, wall: false };
+      }
+      if (visibleSlots().some((s) => s.live === true)) {
+        return { startMs: 0, endMs: 0, wall: false, liveOnly: true };
+      }
+      return null;
     };
-    const paintChain = () => {
-      if (chain === null || video === null) return;
-      const total = chainTotalMs(chain.playlist);
-      const posMs = currentPosMs();
-      scrub.value = String(posMs);
-      chainTime.textContent = `${fmtDur(posMs / 1e3)} / ${fmtDur(total / 1e3)}`;
+    const locate = (globalMs, slot) => align === "wall" ? locateInSlot(globalMs, slot) : locateInChain(slot, globalMs / 1e3);
+    const paintBadge = (i) => {
+      const badge = badgeEls[i] ?? null;
+      if (badge === null) return;
+      const ps = playerState[i] ?? { state: "", detail: "" };
+      const note = notes[i] ?? "";
+      let text = "";
+      if (note !== "") text = note;
+      else if (bufferTimedOut[i]) text = "缓冲超时";
+      else if (ps.state === "error") text = ps.detail || "错误";
+      else if (ps.state === "opening") text = "连接中";
+      else if (ps.state === "ended") text = "已结束";
+      badge.textContent = text;
+      badge.style.display = text === "" ? "none" : "";
     };
-    const paintMarkRange = () => {
-      const inTxt = markInMs !== null ? fmtDur(markInMs / 1e3) : "—";
-      const outTxt = markOutMs !== null ? fmtDur(markOutMs / 1e3) : "—";
-      $id("pl-mark-range").textContent = `入/出点：${inTxt} → ${outTxt}`;
+    const paintTransport = (globalMs) => {
+      scrub.value = String(globalMs);
+      const r = range();
+      if (r === null) {
+        clock.textContent = "—";
+        return;
+      }
+      clock.textContent = r.liveOnly ? "● 实时" : r.wall ? `${fmtClock(new Date(globalMs).toISOString())} / ${fmtClock(new Date(r.endMs).toISOString())}` : `${fmtDur(globalMs / 1e3)} / ${fmtDur(r.endMs / 1e3)}`;
     };
-    const seekToChainMs = (targetMs) => {
-      if (chain === null) return;
-      const total = chainTotalMs(chain.playlist);
-      const v = Math.max(0, Math.min(total, targetMs));
-      const startOffsetMs = chainOffsetMs(chain.playlist, chain.index);
-      const relSec = (v - startOffsetMs) / 1e3;
-      if (video !== null && relSec >= 0 && video.buffered.length > 0) {
-        for (let b = 0; b < video.buffered.length; b++) {
-          if (relSec >= video.buffered.start(b) && relSec <= video.buffered.end(b)) {
-            video.currentTime = relSec;
-            paintChain();
+    const detachCell = (i) => {
+      var _a, _b, _c;
+      liveSeq[i] = (liveSeq[i] ?? 0) + 1;
+      if ((liveRetry[i] ?? 0) !== 0) {
+        clearTimeout(liveRetry[i]);
+        liveRetry[i] = 0;
+      }
+      if (liveHandles[i] !== null) {
+        (_a = liveHandles[i]) == null ? void 0 : _a.close();
+        liveHandles[i] = null;
+      }
+      (_b = players[i]) == null ? void 0 : _b.dispose();
+      players[i] = null;
+      (_c = guards[i]) == null ? void 0 : _c.call(guards);
+      guards[i] = null;
+      attached[i] = -1;
+      playerState[i] = { state: "", detail: "" };
+      notes[i] = "";
+      bufferingSince[i] = 0;
+      bufferTimedOut[i] = false;
+      const b = badgeEls[i] ?? null;
+      if (b !== null) b.style.display = "none";
+    };
+    const attachCell = (i, slot, entryIndex) => {
+      const entry = slot.entries[entryIndex];
+      const video = videos[i] ?? null;
+      if (entry === void 0 || entry.url === "" || video === null) return;
+      detachCell(i);
+      notes[i] = "";
+      const player = new MsePlayer(video, (state, detail) => {
+        playerState[i] = { state, detail: detail ?? "" };
+        paintBadge(i);
+      });
+      players[i] = player;
+      attached[i] = entryIndex;
+      const guard = () => {
+        if (!playing) video.pause();
+      };
+      video.addEventListener("playing", guard);
+      guards[i] = () => video.removeEventListener("playing", guard);
+      if (align === "chain" && !isSafariWebKit()) {
+        const urls = slot.entries.slice(entryIndex).map((e) => e.url).filter((u) => u !== "");
+        void player.playChain(urls);
+      } else {
+        void player.play(entry.url);
+      }
+    };
+    const attachLive = (i, slot) => {
+      detachCell(i);
+      const video = videos[i] ?? null;
+      if (video === null) return;
+      const seq = liveSeq[i] ?? 0;
+      attached[i] = -2;
+      const state = (s, detail = "") => {
+        if (seq !== liveSeq[i]) return;
+        playerState[i] = { state: s, detail };
+        paintBadge(i);
+      };
+      state("opening");
+      const getViewers = async () => {
+        try {
+          const v = await call("xmedia.publish.viewers", { path: slot.path });
+          if (v && v.error === void 0) return v;
+        } catch {
+        }
+        return slot.viewers ?? null;
+      };
+      const later = (fn, ms) => {
+        if (seq !== liveSeq[i]) return;
+        liveRetry[i] = window.setTimeout(() => {
+          liveRetry[i] = 0;
+          if (seq === liveSeq[i] && slots[i] === slot) fn();
+        }, ms);
+      };
+      const connect = async (attempt) => {
+        if (seq !== liveSeq[i] || slots[i] !== slot) return;
+        let viewers;
+        try {
+          viewers = await getViewers();
+        } catch (e) {
+          viewers = null;
+          const msg = e instanceof Error ? e.message : String(e);
+          state("opening", msg.slice(0, 80));
+        }
+        const url = viewers == null ? void 0 : viewers.whep;
+        if (typeof url !== "string" || url === "") {
+          state("opening", "观看地址尚未就绪");
+          if (attempt < LIVE_CONNECT_RETRIES) later(() => void connect(attempt + 1), LIVE_RETRY_MS);
+          else state("error", "观看地址不可用");
+          return;
+        }
+        try {
+          const handle = await startWhep(url, video, { audio: false });
+          if (seq !== liveSeq[i] || slots[i] !== slot) {
+            void handle.close();
             return;
+          }
+          tuneWhepLowLatency(handle.pc);
+          liveHandles[i] = { close: () => {
+            void handle.close();
+          } };
+          state("playing");
+          if (playing) video.play().catch(() => {
+          });
+        } catch (e) {
+          const detail = e instanceof Error ? e.message : String(e);
+          const transient = /no stream|not found|HTTP 4\d\d|HTTP 503|failed to fetch/i.test(detail);
+          if (transient && attempt < LIVE_CONNECT_RETRIES) {
+            state("opening", detail);
+            later(() => void connect(attempt + 1), LIVE_RETRY_MS);
+            return;
+          }
+          if (typeof (viewers == null ? void 0 : viewers.hls) === "string" && (isHlsSupported() || nativeHlsSupported())) {
+            const hlsHandle = startHls(viewers.hls, video, (err) => state("error", err));
+            if (hlsHandle !== null) {
+              liveHandles[i] = { close: () => hlsHandle.dispose() };
+              state("playing", hlsHandle.kind === "hls.js" ? "hls.js" : "HLS");
+              return;
+            }
+          }
+          state("error", detail);
+        }
+      };
+      void connect(0);
+    };
+    const drive = (globalMs, run) => {
+      for (let i = 0; i < SYNC_MAX_SLOTS; i++) {
+        const video = videos[i] ?? null;
+        const slot = i < layout ? slots[i] ?? null : null;
+        if (video === null || slot === null) continue;
+        if (slot.live === true) {
+          if (attached[i] !== -2) attachLive(i, slot);
+          if (run) {
+            if (video.paused) video.play().catch(() => {
+            });
+          } else if (!video.paused) video.pause();
+          continue;
+        }
+        const pos = locate(globalMs, slot);
+        const posEl = posEls[i] ?? null;
+        if (pos === null) {
+          notes[i] = "该时段无录像";
+          playerState[i] = { state: "", detail: "" };
+          paintBadge(i);
+          if (!video.paused) video.pause();
+          if (posEl !== null) posEl.textContent = "";
+          continue;
+        }
+        if (posEl !== null && slot.entries.length > 1) {
+          posEl.textContent = ` · ${pos.entryIndex + 1}/${slot.entries.length}`;
+        }
+        const curAttached = attached[i] ?? -1;
+        const singleWindow = isSafariWebKit();
+        if (align === "chain" && !singleWindow) {
+          if (curAttached < 0 || pos.entryIndex < curAttached) {
+            attachCell(i, slot, pos.entryIndex);
+          }
+        } else if (curAttached !== pos.entryIndex) {
+          attachCell(i, slot, pos.entryIndex);
+        }
+        if (pos.rel === null) {
+          notes[i] = align === "chain" ? "本路已播完" : "录像间隙";
+          paintBadge(i);
+          if (video.playbackRate !== playbackRate) video.playbackRate = playbackRate;
+          if (!video.paused) video.pause();
+          continue;
+        }
+        notes[i] = "";
+        const targetRel = align === "chain" && !singleWindow ? Math.max(0, (globalMs - chainOffsetMs(slot.entries, attached[i] ?? 0)) / 1e3) : pos.rel;
+        if (video.buffered.length > 0) {
+          const drift = targetRel - video.currentTime;
+          const absDrift = Math.abs(drift);
+          if (absDrift > HARD_SEEK_S || !run) {
+            if (absDrift > SYNC_DEADBAND_S) {
+              const bufStart = video.buffered.start(0);
+              video.currentTime = targetRel < bufStart ? bufStart : targetRel;
+            }
+            if (Math.abs(video.playbackRate - playbackRate) > 5e-3) video.playbackRate = playbackRate;
+          } else if (absDrift > SYNC_DEADBAND_S) {
+            const targetRate = Math.min(4, Math.max(0.1, Math.min(playbackRate * 1.08, Math.max(playbackRate * 0.92, playbackRate + drift * 0.25))));
+            if (Math.abs(video.playbackRate - targetRate) > 0.01) video.playbackRate = targetRate;
+          } else if (Math.abs(video.playbackRate - playbackRate) > 5e-3) {
+            video.playbackRate = playbackRate;
+          }
+        }
+        if (run) {
+          if (video.paused) video.play().catch(() => {
+          });
+          paintBadge(i);
+        } else {
+          if (Math.abs(video.playbackRate - playbackRate) > 5e-3) video.playbackRate = playbackRate;
+          if (!video.paused) video.pause();
+        }
+      }
+    };
+    const renderGrid = () => {
+      var _a, _b;
+      for (let i = 0; i < SYNC_MAX_SLOTS; i++) {
+        detachCell(i);
+        (_a = panZooms[i]) == null ? void 0 : _a.dispose();
+        panZooms[i] = null;
+        videos[i] = null;
+      }
+      grid.dataset.layout = String(layout);
+      grid.innerHTML = "";
+      for (let i = 0; i < layout; i++) {
+        const slot = slots[i] ?? null;
+        const cell = document.createElement("div");
+        cell.style.cssText = "position:relative; aspect-ratio:16/9; background:#000; border-radius:10px; display:grid; place-items:center; overflow:hidden";
+        cell.addEventListener("dragover", (e) => e.preventDefault());
+        cell.addEventListener("drop", (e) => {
+          var _a2;
+          e.preventDefault();
+          const raw = ((_a2 = e.dataTransfer) == null ? void 0 : _a2.getData("text/plain")) ?? "";
+          const payload = parseSyncPayload(raw);
+          if (payload !== null) assign(i, payload);
+        });
+        if (slot === null) {
+          cell.innerHTML = `<span style="color: var(--xm-faint); font-size: 12px">${layout === 1 ? "从「流服务控制台」点「从此播放」或拖放录像链到这里" : "拖放录像链到这里"}</span>`;
+        } else {
+          const video = document.createElement("video");
+          video.muted = true;
+          video.playsInline = true;
+          video.style.cssText = "width:100%; height:100%; object-fit:contain";
+          cell.appendChild(video);
+          videos[i] = video;
+          const zoomBadge = document.createElement("span");
+          zoomBadge.className = "badge pause";
+          zoomBadge.style.cssText = "position:absolute; top:6px; right:6px; display:none; pointer-events:none; z-index:2";
+          cell.appendChild(zoomBadge);
+          panZooms[i] = attachPanZoom(cell, video, (scale) => {
+            if (scale > 1.02) {
+              zoomBadge.textContent = `${scale.toFixed(1)}×`;
+              zoomBadge.style.display = "";
+            } else {
+              zoomBadge.style.display = "none";
+            }
+          });
+          const label = document.createElement("div");
+          label.style.cssText = "position:absolute; inset:auto 0 0 0; padding:4px 8px; font:11px var(--xm-mono); color:#fff; background:rgba(0,0,0,.55); display:flex; justify-content:space-between; z-index:2";
+          label.innerHTML = slot.live === true ? `<span>● LIVE · ${slot.label ?? slot.path}<span></span></span><span style="color:var(--xm-faint)">✕</span>` : `<span>${slot.label ?? slot.path} · ${fmtClock(((_b = slot.entries[0]) == null ? void 0 : _b.startIso) ?? "")} · ${fmtDur(chainSeconds(slot))}<span></span></span><span style="color:var(--xm-faint)">✕</span>`;
+          posEls[i] = label.querySelector("span > span");
+          const badge = document.createElement("span");
+          badge.className = "badge pause";
+          badge.style.cssText = "position:absolute; top:6px; left:6px; display:none; z-index:2";
+          badgeEls[i] = badge;
+          cell.appendChild(badge);
+          const remove = label.querySelector("span:last-child");
+          if (remove) {
+            remove.style.cursor = "pointer";
+            remove.addEventListener("click", () => assign(i, null));
+          }
+          cell.appendChild(label);
+        }
+        grid.appendChild(cell);
+      }
+      const active = visibleSlots();
+      const occupied = active.length > 0;
+      const countEl = $id("sy-count");
+      countEl.textContent = `已接入 ${active.length} 路`;
+      countEl.className = "badge " + (active.length >= 1 ? "done" : "pause");
+      $id("sy-empty").style.display = occupied ? "none" : "";
+      $id("sy-clear").disabled = !occupied;
+    };
+    const reflow = () => {
+      const r = range();
+      const canSeek = r !== null && r.liveOnly !== true;
+      if (r === null) {
+        timeMs = 0;
+        playing = false;
+        $id("sy-toggle").textContent = "播放";
+        $id("sy-toggle").classList.add("primary");
+        $id("sy-toggle").disabled = true;
+        scrub.disabled = true;
+      } else {
+        timeMs = Math.min(Math.max(timeMs, r.startMs), r.endMs);
+        $id("sy-toggle").disabled = false;
+        scrub.disabled = !canSeek;
+        scrub.min = String(r.startMs);
+        scrub.max = String(r.endMs);
+      }
+      $id("sy-step-back").disabled = !canSeek;
+      $id("sy-step-fwd").disabled = !canSeek;
+      $id("sy-mark-in").disabled = !canSeek;
+      $id("sy-mark-out").disabled = !canSeek;
+      paintTransport(timeMs);
+      drive(timeMs, playing);
+    };
+    const releaseLive = (i) => {
+      const old = slots[i];
+      if ((old == null ? void 0 : old.live) === true && old.owned === true && typeof old.jobId === "string") {
+        void call("xmedia.publish.stop", { jobId: old.jobId }).catch(() => {
+        });
+      }
+    };
+    const assign = (i, slot) => {
+      if (slots[i] !== slot) releaseLive(i);
+      slots[i] = slot;
+      renderGrid();
+      reflow();
+    };
+    let raf = 0;
+    let last = performance.now();
+    const anyCellBuffering = (now) => {
+      let blocking = false;
+      for (let i = 0; i < layout; i++) {
+        const slot = slots[i] ?? null;
+        const video = videos[i] ?? null;
+        const activeMse = slot !== null && slot.live !== true && video !== null && (attached[i] ?? -1) >= 0 && (notes[i] ?? "") === "";
+        if (activeMse && video.readyState < 2 && !video.ended) {
+          if ((bufferingSince[i] ?? 0) === 0) bufferingSince[i] = now;
+          if (now - (bufferingSince[i] ?? now) >= BUFFER_TIMEOUT_MS) {
+            if (!bufferTimedOut[i]) {
+              bufferTimedOut[i] = true;
+              paintBadge(i);
+            }
+          } else {
+            blocking = true;
+          }
+        } else {
+          bufferingSince[i] = 0;
+          if (bufferTimedOut[i]) {
+            bufferTimedOut[i] = false;
+            paintBadge(i);
           }
         }
       }
-      const pos = chainLocate(chain.playlist, v);
-      pendingSeekMs = pos.relMs / 1e3;
-      chain.index = pos.index;
-      startRecordingWindow();
-      chainTime.textContent = `${fmtDur(v / 1e3)} / ${fmtDur(total / 1e3)}`;
+      return blocking;
     };
-    const renderMarkers = () => {
-      const wrap = $id("pl-markers-list");
-      const markers = loadClipMarkers();
-      if (markers.length === 0) {
-        wrap.innerHTML = '<p class="hint">暂无打点片段。播放时按 I / O 标记入出点并保存。</p>';
+    const loop = (now) => {
+      raf = requestAnimationFrame(loop);
+      const dt = now - last;
+      last = now;
+      const r = range();
+      if (r === null) {
+        stopClock();
         return;
       }
-      wrap.innerHTML = `<div class="xm-table-wrap"><table class="jobs"><thead><tr><th style="width:28px">选</th><th>路径</th><th>区间</th><th>时长</th><th>标签</th><th>操作</th></tr></thead><tbody>` + markers.map((m) => `<tr>
-          <td><input type="checkbox" data-mk-chk="${escHtml(m.id)}"></td>
-          <td class="path">${escHtml(m.path)}</td>
-          <td class="path">${fmtDur(m.startMs / 1e3)} → ${fmtDur(m.endMs / 1e3)}</td>
-          <td>${fmtDur(m.durationSec)}</td>
-          <td>${escHtml(m.tag || "—")}</td>
-          <td>
-            <button class="btn" type="button" data-mk-jump="${escHtml(m.id)}">定位</button>
-            <button class="btn" type="button" data-mk-export="${escHtml(m.id)}">导出</button>
-            <button class="btn" type="button" data-mk-broadcast="${escHtml(m.id)}" title="将该打点录像窗口实时推入 pgm-replay 播出通道">📡 推入播出通道</button>
-            <button class="btn" type="button" data-mk-del="${escHtml(m.id)}" style="color:var(--xm-danger)">删除</button>
-          </td>
-        </tr>`).join("") + "</tbody></table></div>";
-    };
-    const onProgress = () => {
-      if (pendingSeekMs === null || video === null || video.buffered.length === 0) return;
-      const t = pendingSeekMs;
-      pendingSeekMs = null;
-      video.currentTime = t;
-    };
-    const onTime = () => paintChain();
-    const onPlaying = () => {
-      if (video !== null) video.playbackRate = playbackRate;
-      setState("live");
-    };
-    const onError = () => {
-      const err = video !== null ? video.error : null;
-      setState("error", err !== null ? `media error ${err.code}${err.message ? ` (${err.message})` : ""}` : "playback error");
-    };
-    const teardown = () => {
-      if (mse !== null) {
-        mse.dispose();
-        mse = null;
+      const advance = anyCellBuffering(now) ? 0 : dt * playbackRate;
+      let next = timeMs + advance;
+      if (r.liveOnly !== true && next >= r.endMs) {
+        next = r.endMs;
+        playing = false;
+        $id("sy-toggle").textContent = "播放";
+        $id("sy-toggle").classList.add("primary");
+        cancelAnimationFrame(raf);
+        raf = 0;
       }
-      if (video !== null) {
-        video.removeEventListener("progress", onProgress);
-        video.removeEventListener("timeupdate", onTime);
-        video.removeEventListener("playing", onPlaying);
-        video.removeEventListener("error", onError);
-        video.removeAttribute("src");
-        video.load();
+      timeMs = next;
+      drive(next, true);
+      paintTransport(next);
+    };
+    const startClock = () => {
+      if (raf === 0) {
+        last = performance.now();
+        raf = requestAnimationFrame(loop);
       }
     };
-    const renderChrome = () => {
-      if (panZoom !== null) {
-        panZoom.dispose();
-        panZoom = null;
-      }
-      const recording = chain !== null;
-      $id("pl-stop").style.display = recording ? "" : "none";
-      chainEl.style.display = recording && chain !== null && chain.playlist.length > 0 ? "flex" : "none";
-      $id("pl-zoom-reset").textContent = "🔍 1.0×";
-      if (recording) {
-        stage.innerHTML = "";
-        video = document.createElement("video");
-        video.controls = true;
-        video.muted = true;
-        video.playsInline = true;
-        video.playbackRate = playbackRate;
-        video.style.cssText = "width:100%; aspect-ratio:16/9; background:#000; border-radius:10px";
-        stage.appendChild(video);
-        panZoom = attachPanZoom(stage, video, (s) => {
-          $id("pl-zoom-reset").textContent = `🔍 ${s.toFixed(1)}×`;
-        });
-      } else if (stage.querySelector("video") !== null) {
-        stage.innerHTML = EMPTY_HINT;
-        video = null;
-      }
-      if (recording && chain !== null && chain.playlist.length > 0) {
-        scrub.max = String(Math.max(chainTotalMs(chain.playlist), 1));
-        paintChain();
+    const stopClock = () => {
+      if (raf !== 0) {
+        cancelAnimationFrame(raf);
+        raf = 0;
       }
     };
-    const startRecordingWindow = () => {
-      if (chain === null || video === null) return;
-      const singleWindow = isSafariWebKit();
-      const curEntry = chain.playlist[chain.index];
-      const urls = singleWindow ? curEntry && curEntry.url !== "" ? [curEntry.url] : [] : chain.playlist.slice(chain.index).map((e) => e.url).filter((u) => u !== "");
-      if (urls.length === 0) {
-        setState("error", "窗口无地址");
+    const startPlayback = () => {
+      const r = range();
+      if (r === null) return;
+      if (timeMs >= r.endMs) {
+        timeMs = r.startMs;
+        paintTransport(timeMs);
+      }
+      playing = true;
+      $id("sy-toggle").textContent = "暂停";
+      $id("sy-toggle").classList.remove("primary");
+      drive(timeMs, true);
+      startClock();
+    };
+    const togglePlay = () => {
+      const r = range();
+      if (r === null) return;
+      if (playing) {
+        playing = false;
+        stopClock();
+        $id("sy-toggle").textContent = "播放";
+        $id("sy-toggle").classList.add("primary");
+        drive(timeMs, false);
         return;
       }
-      teardown();
-      mse = new MsePlayer(video, (mseState, mseDetail) => {
-        if (mseState === "opening") setState("connecting");
-        else if (mseState === "playing") setState("live");
-        else if (mseState === "ended") {
-          if (singleWindow && chain !== null && chain.index + 1 < chain.playlist.length) {
-            chain.index += 1;
-            startRecordingWindow();
-            return;
-          }
-          chain = null;
-          setState("idle");
-          renderChrome();
-        } else setState("error", mseDetail === "mse-unsupported" ? "此浏览器不支持 MSE" : mseDetail ?? "回放错误");
-      });
-      video.addEventListener("progress", onProgress);
-      video.addEventListener("timeupdate", onTime);
-      video.addEventListener("playing", onPlaying);
-      video.addEventListener("error", onError);
-      void mse.playChain(urls);
+      startPlayback();
     };
-    const applyStage = () => {
-      renderChrome();
-      if (chain !== null) {
-        startRecordingWindow();
-        return;
-      }
-      setState("idle");
-      stateEl.style.display = "none";
-    };
-    $id("pl-stop").addEventListener("click", () => {
-      teardown();
-      chain = null;
-      setState("idle");
-      renderChrome();
-    });
-    $id("pl-to-sync").addEventListener("click", () => {
-      if (chain !== null && chain.playlist.length > 0) {
-        ctx.emit("xmedia:sync-add", { slot: { path: chain.label, entries: chain.playlist } });
-      }
-      ctx.activate("sync");
-    });
-    $id("pl-to-live").addEventListener("click", () => ctx.activate("live"));
-    $id("pl-vision-diag").addEventListener("click", () => {
+    $id("sy-layout-tabs").addEventListener("click", (e) => {
       var _a;
-      (_a = ctx.askCopilot) == null ? void 0 : _a.call(ctx, `请用 Cua 截图查看当前「录像回放」舞台画面，排查是否存在黑屏、解码失败或无法拖动问题：
-- 当前状态：${stateEl.textContent || "空闲"}
-- 当前录像链：${chain ? `${chain.label}（${chain.playlist.length} 段）` : "未加载"}`, true);
+      const btn = (_a = e.target) == null ? void 0 : _a.closest("button[data-layout-btn]");
+      if (!btn) return;
+      const v = Number(btn.dataset.layoutBtn);
+      if (v === 1 || v === 4 || v === 9) setLayout(v);
     });
+    $id("sy-toggle").addEventListener("click", togglePlay);
     scrub.addEventListener("input", () => {
       const v = Number(scrub.value);
-      if (Number.isFinite(v)) seekToChainMs(v);
+      if (!Number.isFinite(v)) return;
+      timeMs = v;
+      drive(v, playing);
+      paintTransport(v);
     });
-    $id("pl-rate").addEventListener("change", (e) => {
-      const r = parseFloat(e.target.value);
-      playbackRate = Number.isFinite(r) && r > 0 ? r : 1;
-      if (video !== null) video.playbackRate = playbackRate;
+    $id("sy-align").addEventListener("change", (e) => {
+      align = e.target.value === "wall" ? "wall" : "chain";
+      playing = false;
+      stopClock();
+      $id("sy-toggle").textContent = "播放";
+      $id("sy-toggle").classList.add("primary");
+      for (let i = 0; i < SYNC_MAX_SLOTS; i++) detachCell(i);
+      const r = range();
+      timeMs = r === null ? 0 : r.startMs;
+      reflow();
     });
-    const stepFrame = (deltaSec) => {
-      if (video === null) return;
-      if (!video.paused) video.pause();
-      const next = Math.max(0, (Number.isFinite(video.currentTime) ? video.currentTime : 0) + deltaSec);
-      video.currentTime = Number.isFinite(video.duration) ? Math.min(video.duration, next) : next;
-      paintChain();
+    $id("sy-clear").addEventListener("click", () => {
+      playing = false;
+      stopClock();
+      for (let i = 0; i < SYNC_MAX_SLOTS; i++) {
+        releaseLive(i);
+        slots[i] = null;
+      }
+      renderGrid();
+      reflow();
+    });
+    $id("sy-to-live").addEventListener("click", () => ctx.activate("live"));
+    $id("sy-vision-diag").addEventListener("click", () => {
+      var _a;
+      const activeCount = visibleSlots().length;
+      (_a = ctx.askCopilot) == null ? void 0 : _a.call(ctx, `请用 Cua 截图查看当前「录像检索与剪辑台」画面，检查各格视频是否正常出帧、有无黑屏或缓冲超时：
+- 当前已接入路数：${activeCount} 路（布局 ${layout} 窗，对齐模式：${align}）`, true);
+    });
+    const extMsg = (text, isError = false) => {
+      const node = $id("sy-ext-msg");
+      node.textContent = text;
+      node.style.color = isError ? "var(--xm-danger)" : "";
     };
-    $id("pl-step-back").addEventListener("click", () => stepFrame(-0.04));
-    $id("pl-step-fwd").addEventListener("click", () => stepFrame(0.04));
-    $id("pl-zoom-reset").addEventListener("click", () => panZoom == null ? void 0 : panZoom.reset());
+    const extPath = () => `ext-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    $id("sy-ext-add").addEventListener("click", async () => {
+      const raw = $id("sy-ext-url").value.trim();
+      if (raw === "") {
+        extMsg("请填流直链或已有路径名", true);
+        return;
+      }
+      let free = firstFreeSlot(slots, layout);
+      if (free < 0 && layout === 1) {
+        setLayout(4);
+        free = firstFreeSlot(slots, layout);
+      }
+      if (free < 0) {
+        extMsg("墙已满：先点某格右上角的 ✕ 腾出位置或切换 9 窗", true);
+        return;
+      }
+      const btn = $id("sy-ext-add");
+      btn.disabled = true;
+      let slot;
+      try {
+        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+          const path = ($id("sy-ext-path").value.trim() || extPath()).replace(/[^A-Za-z0-9_\-./]/g, "-").slice(0, 120);
+          const jobId = `extjob-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          const res = await call("xmedia.publish.start", { input: raw, path, jobId });
+          if (res && res.error) throw new Error(res.error.message ?? JSON.stringify(res.error));
+          slot = { live: true, entries: [], path, label: path, owned: true, jobId, ...res.viewers ? { viewers: res.viewers } : {} };
+          extMsg(`已接入 ${path} · 转推中`, false);
+        } else {
+          const path = raw.replace(/^\/+/, "").slice(0, 120);
+          if (path === "") throw new Error("路径名无效");
+          slot = { live: true, entries: [], path, label: path, owned: false };
+          extMsg(`已加入已有路径 ${path}`, false);
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        extMsg(`接入失败：${msg.slice(0, 160)}`, true);
+        btn.disabled = false;
+        return;
+      }
+      btn.disabled = false;
+      $id("sy-ext-url").value = "";
+      $id("sy-ext-path").value = "";
+      assign(free, slot);
+      if (!playing) startPlayback();
+    });
+    ctx.on("xmedia:player-layout", (p) => {
+      if ((p == null ? void 0 : p.layout) === 1 || (p == null ? void 0 : p.layout) === 4 || (p == null ? void 0 : p.layout) === 9) setLayout(p.layout);
+    });
+    ctx.on("xmedia:play-chain", ({ path, entries, index, label }) => {
+      const valid = entries.filter((e) => e.url !== "");
+      const sliced = index && index > 0 ? valid.slice(index) : valid;
+      if (layout !== 1) setLayout(1);
+      timeMs = 0;
+      markInMs = null;
+      markOutMs = null;
+      paintMarkRange();
+      assign(0, { path, entries: sliced, label: label ?? path });
+      startPlayback();
+    });
+    ctx.on("xmedia:sync-add", ({ slot }) => {
+      if (layout === 1 && slots[0] !== null) setLayout(4);
+      const free = firstFreeSlot(slots, layout);
+      assign(free >= 0 ? free : 0, slot);
+    });
+    $id("sy-rate").addEventListener("change", (e) => {
+      const rate = Number(e.target.value);
+      playbackRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
+      drive(timeMs, playing);
+    });
+    const stepFrame = (deltaMs) => {
+      const r = range();
+      if (r === null || r.liveOnly === true) return;
+      if (playing) {
+        playing = false;
+        stopClock();
+        $id("sy-toggle").textContent = "播放";
+        $id("sy-toggle").classList.add("primary");
+      }
+      timeMs = Math.min(r.endMs, Math.max(r.startMs, timeMs + deltaMs));
+      paintTransport(timeMs);
+      drive(timeMs, false);
+    };
+    $id("sy-step-back").addEventListener("click", () => stepFrame(-FRAME_STEP_MS));
+    $id("sy-step-fwd").addEventListener("click", () => stepFrame(FRAME_STEP_MS));
+    const fmtMarkMs = (ms) => {
+      const r = range();
+      return (r == null ? void 0 : r.wall) ? fmtClock(new Date(ms).toISOString()) : fmtDur(ms / 1e3);
+    };
+    const paintMarkRange = () => {
+      const rangeEl = $id("sy-mark-range");
+      const saveBtn = $id("sy-mark-save");
+      if (markInMs === null && markOutMs === null) {
+        rangeEl.textContent = "未设入出点";
+        saveBtn.disabled = true;
+        return;
+      }
+      const inTxt = markInMs !== null ? fmtMarkMs(markInMs) : "—";
+      const outTxt = markOutMs !== null ? fmtMarkMs(markOutMs) : "—";
+      const valid = markInMs !== null && markOutMs !== null && markOutMs > markInMs;
+      rangeEl.textContent = `IN ${inTxt} → OUT ${outTxt}${valid ? ` (${fmtDur((markOutMs - markInMs) / 1e3)})` : ""}`;
+      saveBtn.disabled = !valid;
+    };
+    const syExportPreset = () => {
+      const v = $id("sy-export-preset").value;
+      return v === "archive_1080p" || v === "social_9x16" ? v : "lossless";
+    };
+    $id("sy-export-selected").addEventListener("click", () => {
+      const checkedIds = Array.from(el.querySelectorAll("input[data-sy-chk]:checked")).map((c) => c.dataset.syChk).filter((x) => Boolean(x));
+      const all = loadClipMarkers();
+      const picked = checkedIds.length > 0 ? all.filter((m) => checkedIds.includes(m.id)) : all.slice(0, 1);
+      void runClipExportFlow({
+        call,
+        markers: picked,
+        preset: syExportPreset(),
+        statusEl: $id("sy-export-status"),
+        activate: ctx.activate
+      });
+    });
+    const renderMarkers = () => {
+      const container = $id("sy-markers-list");
+      const markers = loadClipMarkers();
+      container.innerHTML = "";
+      if (markers.length === 0) {
+        container.innerHTML = '<p class="hint">暂无打点片段。播放时按 I / O 标记入出点并保存。</p>';
+        return;
+      }
+      const wrap = document.createElement("div");
+      wrap.className = "xm-table-wrap";
+      const table = document.createElement("table");
+      table.className = "jobs";
+      const thead = document.createElement("thead");
+      thead.innerHTML = '<tr><th style="width:28px">选</th><th>路径</th><th>入点 → 出点</th><th>时长</th><th>标签 / 备注</th><th style="text-align:right">操作</th></tr>';
+      table.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      for (const mk of markers.slice(0, 30)) {
+        const tr = document.createElement("tr");
+        const tdChk = document.createElement("td");
+        tdChk.style.padding = "4px";
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.dataset.syChk = mk.id;
+        tdChk.appendChild(chk);
+        const tdPath = document.createElement("td");
+        tdPath.style.cssText = "padding:4px 6px; font-family:var(--xm-mono)";
+        tdPath.textContent = mk.path;
+        const tdRange = document.createElement("td");
+        tdRange.style.cssText = "padding:4px 6px; font-family:var(--xm-mono)";
+        tdRange.textContent = `${mk.startIso ? fmtClock(mk.startIso) : fmtDur(mk.startMs / 1e3)} → ${fmtDur(mk.endMs / 1e3)}`;
+        const tdDur = document.createElement("td");
+        tdDur.style.cssText = "padding:4px 6px; font-family:var(--xm-mono)";
+        tdDur.textContent = fmtDur(mk.durationSec);
+        const tdTag = document.createElement("td");
+        tdTag.style.padding = "4px 6px";
+        tdTag.textContent = mk.note ? `[${mk.tag}] ${mk.note}` : `[${mk.tag}]`;
+        const tdAct = document.createElement("td");
+        tdAct.style.cssText = "padding:4px 6px; text-align:right; white-space:nowrap";
+        const jumpBtn = document.createElement("button");
+        jumpBtn.className = "btn";
+        jumpBtn.textContent = "定位";
+        jumpBtn.style.marginRight = "4px";
+        jumpBtn.addEventListener("click", () => {
+          const r = range();
+          if (r === null || r.liveOnly === true) return;
+          timeMs = Math.min(r.endMs, Math.max(r.startMs, mk.startMs));
+          paintTransport(timeMs);
+          drive(timeMs, playing);
+        });
+        const expBtn = document.createElement("button");
+        expBtn.className = "btn";
+        expBtn.textContent = "导出";
+        expBtn.style.marginRight = "4px";
+        expBtn.addEventListener("click", () => {
+          void runClipExportFlow({
+            call,
+            markers: [mk],
+            preset: syExportPreset(),
+            statusEl: $id("sy-export-status"),
+            activate: ctx.activate
+          });
+        });
+        const bcBtn = document.createElement("button");
+        bcBtn.className = "btn";
+        bcBtn.textContent = "📡 推入播出通道";
+        bcBtn.style.marginRight = "4px";
+        bcBtn.addEventListener("click", () => {
+          void pushPlaybackToLive({
+            call,
+            marker: mk,
+            targetPath: "pgm-replay",
+            statusEl: $id("sy-export-status"),
+            activate: ctx.activate,
+            emit: ctx.emit
+          });
+        });
+        const delBtn = document.createElement("button");
+        delBtn.className = "btn";
+        delBtn.textContent = "删除";
+        delBtn.style.color = "var(--xm-danger)";
+        delBtn.addEventListener("click", () => {
+          removeClipMarker(mk.id);
+          renderMarkers();
+        });
+        tdAct.append(jumpBtn, expBtn, bcBtn, delBtn);
+        tr.append(tdChk, tdPath, tdRange, tdDur, tdTag, tdAct);
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      container.appendChild(wrap);
+    };
     const setMarkIn = () => {
-      if (chain === null) return;
-      markInMs = currentPosMs();
+      const r = range();
+      if (r === null || r.liveOnly === true) return;
+      markInMs = timeMs;
+      if (markOutMs !== null && markOutMs <= markInMs) markOutMs = null;
       paintMarkRange();
     };
     const setMarkOut = () => {
-      if (chain === null) return;
-      markOutMs = currentPosMs();
+      const r = range();
+      if (r === null || r.liveOnly === true) return;
+      markOutMs = timeMs;
+      if (markInMs !== null && markOutMs <= markInMs) markInMs = Math.max(r.startMs, markOutMs - 1e3);
       paintMarkRange();
     };
-    $id("pl-mark-in").addEventListener("click", setMarkIn);
-    $id("pl-mark-out").addEventListener("click", setMarkOut);
-    $id("pl-mark-save").addEventListener("click", () => {
-      if (chain === null) return;
-      const startMs = markInMs ?? Math.max(0, currentPosMs() - 5e3);
-      const endMs = markOutMs ?? currentPosMs();
-      const lo = Math.min(startMs, endMs);
-      const hi = Math.max(startMs, endMs);
-      const durationSec = Math.max(0.5, (hi - lo) / 1e3);
-      const loc = chainLocate(chain.playlist, lo);
-      const entry = chain.playlist[loc.index];
+    $id("sy-mark-in").addEventListener("click", setMarkIn);
+    $id("sy-mark-out").addEventListener("click", setMarkOut);
+    $id("sy-mark-save").addEventListener("click", () => {
+      if (markInMs === null || markOutMs === null || markOutMs <= markInMs) return;
+      const recSlots = visibleSlots().filter((s) => s.live !== true);
+      const pathLabel = recSlots.length > 0 ? recSlots.map((s) => s.path).join("+") : "sync-wall";
+      const r = range();
       let startIso;
-      if (entry == null ? void 0 : entry.startIso) {
-        const base = Date.parse(entry.startIso);
-        if (Number.isFinite(base)) startIso = new Date(base + loc.relMs).toISOString();
+      if (r == null ? void 0 : r.wall) {
+        startIso = new Date(markInMs).toISOString();
+      } else if (recSlots[0]) {
+        const loc = locateInChain(recSlots[0], markInMs / 1e3);
+        const entry = loc ? recSlots[0].entries[loc.entryIndex] : void 0;
+        if ((entry == null ? void 0 : entry.startIso) && loc && loc.rel !== null) {
+          const base = Date.parse(entry.startIso);
+          if (Number.isFinite(base)) startIso = new Date(base + loc.rel * 1e3).toISOString();
+        }
       }
-      const tag = $id("pl-mark-tag").value.trim();
+      const noteEl = $id("sy-mark-note");
+      const tagEl = $id("sy-mark-tag");
       addClipMarker({
-        path: chain.label,
-        startMs: lo,
-        endMs: hi,
+        path: pathLabel,
+        startMs: markInMs,
+        endMs: markOutMs,
         ...startIso ? { startIso } : {},
-        durationSec,
-        tag,
-        note: ""
+        durationSec: Math.max(0.04, (markOutMs - markInMs) / 1e3),
+        tag: tagEl.value || "精彩瞬间",
+        note: noteEl.value.trim()
       });
-      $id("pl-mark-tag").value = "";
+      noteEl.value = "";
       markInMs = null;
       markOutMs = null;
       paintMarkRange();
       renderMarkers();
     });
-    const exportPreset = () => {
-      const v = $id("pl-export-preset").value;
-      return v === "archive_1080p" || v === "social_9x16" ? v : "lossless";
-    };
-    $id("pl-export-selected").addEventListener("click", () => {
-      const checkedIds = Array.from(el.querySelectorAll("input[data-mk-chk]:checked")).map((c) => c.dataset.mkChk).filter((x) => Boolean(x));
-      const all = loadClipMarkers();
-      const picked = checkedIds.length > 0 ? all.filter((m) => checkedIds.includes(m.id)) : all.slice(0, 1);
-      void runClipExportFlow({
-        call: ctx.call,
-        markers: picked,
-        preset: exportPreset(),
-        statusEl: $id("pl-export-status"),
-        activate: ctx.activate
-      });
-    });
-    $id("pl-markers-list").addEventListener("click", (event) => {
-      const target = event.target;
-      const jumpBtn = target == null ? void 0 : target.closest("button[data-mk-jump]");
-      if (jumpBtn && jumpBtn.dataset.mkJump) {
-        const m = loadClipMarkers().find((x) => x.id === jumpBtn.dataset.mkJump);
-        if (m) seekToChainMs(m.startMs);
-        return;
-      }
-      const expBtn = target == null ? void 0 : target.closest("button[data-mk-export]");
-      if (expBtn && expBtn.dataset.mkExport) {
-        const m = loadClipMarkers().find((x) => x.id === expBtn.dataset.mkExport);
-        if (m) {
-          void runClipExportFlow({
-            call: ctx.call,
-            markers: [m],
-            preset: exportPreset(),
-            statusEl: $id("pl-export-status"),
-            activate: ctx.activate
-          });
-        }
-        return;
-      }
-      const bcBtn = target == null ? void 0 : target.closest("button[data-mk-broadcast]");
-      if (bcBtn && bcBtn.dataset.mkBroadcast) {
-        const m = loadClipMarkers().find((x) => x.id === bcBtn.dataset.mkBroadcast);
-        if (m) {
-          void pushPlaybackToLive({
-            call: ctx.call,
-            marker: m,
-            targetPath: "pgm-replay",
-            statusEl: $id("pl-export-status"),
-            activate: ctx.activate,
-            emit: ctx.emit
-          });
-        }
-        return;
-      }
-      const delBtn = target == null ? void 0 : target.closest("button[data-mk-del]");
-      if (delBtn && delBtn.dataset.mkDel) {
-        removeClipMarker(delBtn.dataset.mkDel);
-        renderMarkers();
-      }
-    });
-    document.addEventListener("keydown", (e) => {
+    window.addEventListener("keydown", (e) => {
       var _a;
-      if (((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) !== "player" || isTypingTarget(e.target)) return;
-      if (e.key === "i" || e.key === "I") {
-        setMarkIn();
+      if (((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) !== "player" || isTypingTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === ",") {
         e.preventDefault();
-      } else if (e.key === "o" || e.key === "O") {
-        setMarkOut();
-        e.preventDefault();
-      } else if (e.key === ",") {
-        stepFrame(-0.04);
-        e.preventDefault();
+        stepFrame(-FRAME_STEP_MS);
       } else if (e.key === ".") {
-        stepFrame(0.04);
         e.preventDefault();
+        stepFrame(FRAME_STEP_MS);
+      } else if (e.key === "i" || e.key === "I") {
+        e.preventDefault();
+        setMarkIn();
+      } else if (e.key === "o" || e.key === "O") {
+        e.preventDefault();
+        setMarkOut();
       }
-    });
-    ctx.on("xmedia:play-chain", ({ path, entries, index, label }) => {
-      chain = { playlist: entries.filter((e) => e.url !== ""), index: index ?? 0, label: label ?? path };
-      markInMs = null;
-      markOutMs = null;
-      paintMarkRange();
-      applyStage();
     });
     ctx.on("xmedia:recordings-cleared", () => {
-      teardown();
-      chain = null;
-      setState("idle");
-      renderChrome();
+      playing = false;
+      stopClock();
+      for (let i = 0; i < SYNC_MAX_SLOTS; i++) {
+        const s = slots[i];
+        if (s !== null && s !== void 0 && s.live !== true) slots[i] = null;
+        detachCell(i);
+      }
+      renderGrid();
+      reflow();
     });
-    renderChrome();
+    paintMarkRange();
     renderMarkers();
+    renderGrid();
+    reflow();
   }
 };
 export {

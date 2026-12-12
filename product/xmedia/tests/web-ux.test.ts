@@ -13,6 +13,7 @@ import {
   summarizePublishJobs,
   type PublishJobLike,
 } from '../apps/web/src/plugins/lib/monitor-helpers.ts'
+import { fmtTimecode } from '../apps/web/src/plugins/lib/sync-math.ts'
 
 describe('live error diagnosis & one-click fixes', () => {
   it('translates SourceOpenFailed into MediaMTX restart action', () => {
@@ -176,5 +177,14 @@ describe('monitor workbench presets & job pool helpers', () => {
     expect(formatDurationSec(1234)).toBe('1.2s')
     expect(formatDurationSec(undefined)).toBe('0.0s')
     expect(formatDurationSec(-50)).toBe('0.0s')
+  })
+})
+
+describe('shared media-slot helpers', () => {
+  it('formats SMPTE-style timecode accurately at 25fps and custom fps', () => {
+    expect(fmtTimecode(0)).toBe('00:00:00.00')
+    expect(fmtTimecode(65.2)).toBe('00:01:05.05')
+    expect(fmtTimecode(3661.5, 30)).toBe('01:01:01.15')
+    expect(fmtTimecode(-10)).toBe('00:00:00.00')
   })
 })

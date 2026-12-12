@@ -32,9 +32,9 @@ const WORKBENCHES: WorkbenchDef[] = [
   },
   {
     id: 'wb-playback',
-    title: '录像与同步回放',
+    title: '录像检索与剪辑',
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
-    panelIds: ['player', 'sync'],
+    panelIds: ['player'],
   },
   {
     id: 'wb-create',
@@ -303,6 +303,7 @@ function renderNav(): void {
 
 const PANEL_ALIASES: Record<string, { target: string; event: string; payload?: unknown }> = {
   bake: { target: 'monitor', event: 'xmedia:monitor-tab', payload: { tab: 'bake' } },
+  sync: { target: 'player', event: 'xmedia:player-layout', payload: { layout: 4 } },
 }
 
 function activate(id: string): void {

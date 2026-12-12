@@ -9,7 +9,7 @@ export default defineConfig({
     {
       name: 'external-whep',
       resolveId(source) {
-        if (source === '../whep.js') {
+        if (source === '../whep.js' || source === '../../whep.js') {
           return { id: '../whep.js', external: true }
         }
         return null
@@ -37,7 +37,6 @@ export default defineConfig({
         'plugins/monitor': resolve(__dirname, 'src/plugins/monitor.ts'),
         'plugins/stream': resolve(__dirname, 'src/plugins/stream.ts'),
         'plugins/player': resolve(__dirname, 'src/plugins/player.ts'),
-        'plugins/sync': resolve(__dirname, 'src/plugins/sync.ts'),
         'plugins/config': resolve(__dirname, 'src/plugins/config.ts'),
         'plugins/studio': resolve(__dirname, 'src/plugins/studio.ts'),
         'plugins/market': resolve(__dirname, 'src/plugins/market.ts'),

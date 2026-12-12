@@ -149,6 +149,18 @@ function instantReplayTargetMs(entries, lookbackSec, nowEpochMs = Date.now()) {
   }
   return Math.max(0, totalMs - lookbackSec * 1e3);
 }
+function fmtTimecode(sec, fps = 25) {
+  const safe = Number.isFinite(sec) && sec > 0 ? sec : 0;
+  const base = Number.isFinite(fps) && fps > 0 ? Math.round(fps) : 25;
+  const totalFrames = Math.floor(safe * base);
+  const ff = totalFrames % base;
+  const totalSec = Math.floor(totalFrames / base);
+  const ss = totalSec % 60;
+  const mm = Math.floor(totalSec / 60) % 60;
+  const hh = Math.floor(totalSec / 3600);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(hh)}:${pad(mm)}:${pad(ss)}.${pad(ff)}`;
+}
 export {
   SYNC_MAX_SLOTS,
   SYNC_PAYLOAD_VERSION,
@@ -157,6 +169,7 @@ export {
   encodeSyncPayload,
   epochMsToChainPos,
   firstFreeSlot,
+  fmtTimecode,
   instantReplayTargetMs,
   locateInChain,
   locateInSlot,

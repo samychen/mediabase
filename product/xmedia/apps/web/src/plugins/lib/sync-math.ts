@@ -211,3 +211,17 @@ export function instantReplayTargetMs(
   }
   return Math.max(0, totalMs - lookbackSec * 1000)
 }
+
+/** Format seconds into broadcast SMPTE-like timecode HH:MM:SS.FF (25fps nominal). */
+export function fmtTimecode(sec: number, fps = 25): string {
+  const safe = Number.isFinite(sec) && sec > 0 ? sec : 0
+  const base = Number.isFinite(fps) && fps > 0 ? Math.round(fps) : 25
+  const totalFrames = Math.floor(safe * base)
+  const ff = totalFrames % base
+  const totalSec = Math.floor(totalFrames / base)
+  const ss = totalSec % 60
+  const mm = Math.floor(totalSec / 60) % 60
+  const hh = Math.floor(totalSec / 3600)
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${pad(hh)}:${pad(mm)}:${pad(ss)}.${pad(ff)}`
+}

@@ -315,8 +315,8 @@ async function pushPlaybackToLive(opts) {
 }
 export {
   addClipMarker as a,
-  removeClipMarker as b,
-  attachPanZoom as c,
+  attachPanZoom as b,
+  removeClipMarker as c,
   escHtml as e,
   isTypingTarget as i,
   loadClipMarkers as l,
