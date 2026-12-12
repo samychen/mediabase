@@ -3,7 +3,14 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { deriveOutputPath, diagnoseLiveError } from '../apps/web/src/plugins/lib/live-diagnose.ts'
 import { resolveCanvasColor } from '../apps/web/src/plugins/lib/mini-chart.ts'
-import { filterConfigGroups, groupConfig } from '../apps/web/src/plugins/lib/conf.ts'
+import {
+  buildRollbackPatch,
+  configDiffEntries,
+  filterConfigGroups,
+  groupConfig,
+  pushConfigSnapshot,
+  seedDraft,
+} from '../apps/web/src/plugins/lib/conf.ts'
 import {
   BAKE_PRESETS,
   TRANSCODE_PRESETS,
@@ -14,6 +21,7 @@ import {
   type PublishJobLike,
 } from '../apps/web/src/plugins/lib/monitor-helpers.ts'
 import { fmtTimecode } from '../apps/web/src/plugins/lib/sync-math.ts'
+import { BitrateTracker, evaluatePathHealth } from '../apps/web/src/plugins/lib/stream-health.ts'
 
 describe('live error diagnosis & one-click fixes', () => {
   it('translates SourceOpenFailed into MediaMTX restart action', () => {
@@ -186,5 +194,48 @@ describe('shared media-slot helpers', () => {
     expect(fmtTimecode(65.2)).toBe('00:01:05.05')
     expect(fmtTimecode(3661.5, 30)).toBe('01:01:01.15')
     expect(fmtTimecode(-10)).toBe('00:00:00.00')
+  })
+})
+
+describe('stream health & bitrate jitter tracker', () => {
+  it('evaluates idle, ok, warn, and crit health states from jitter and drops', () => {
+    const tracker = new BitrateTracker(4)
+    expect(evaluatePathHealth({ ready: false }, tracker.stats('cam1')).level).toBe('idle')
+
+    tracker.push('cam1', 4_000_000)
+    tracker.push('cam1', 4_100_000)
+    const ok = evaluatePathHealth({ ready: true, inboundBps: 4_100_000, tracksCount: 2 }, tracker.stats('cam1'))
+    expect(ok.level).toBe('ok')
+    expect(ok.jitterPct).toBeLessThan(10)
+
+    tracker.push('cam1', 5_200_000)
+    const warn = evaluatePathHealth({ ready: true, inboundBps: 5_200_000 }, tracker.stats('cam1'))
+    expect(warn.level).toBe('warn')
+
+    const crit = evaluatePathHealth({ ready: true, inboundBps: 5_200_000, droppedFrames: 8 }, tracker.stats('cam1'))
+    expect(crit.level).toBe('crit')
+  })
+})
+
+describe('config diff preview & rollback snapshots', () => {
+  it('computes sorted diff entries and exact inverse rollback patch', () => {
+    const orig = { rtspAddress: ':8554', metrics: false, readTimeout: '10s', nested: { a: 1 } }
+    const draft = seedDraft(orig)
+    draft.rtspAddress = ':8555'
+    draft.metrics = true
+
+    const entries = configDiffEntries(orig, draft)
+    expect(entries).toEqual([
+      { key: 'metrics', before: false, after: true },
+      { key: 'rtspAddress', before: ':8554', after: ':8555' },
+    ])
+
+    const rollback = buildRollbackPatch(orig, { metrics: true, rtspAddress: ':8555' })
+    expect(rollback).toEqual({ metrics: false, rtspAddress: ':8554' })
+
+    const h1 = pushConfigSnapshot([], { id: 's1', savedAt: '2026-12-12T00:00:00Z', changedKeys: ['metrics'], rollbackPatch: rollback }, 2)
+    const h2 = pushConfigSnapshot(h1, { id: 's2', savedAt: '2026-12-12T00:01:00Z', changedKeys: ['rtspAddress'], rollbackPatch: rollback }, 2)
+    const h3 = pushConfigSnapshot(h2, { id: 's3', savedAt: '2026-12-12T00:02:00Z', changedKeys: ['readTimeout'], rollbackPatch: rollback }, 2)
+    expect(h3.map((s) => s.id)).toEqual(['s3', 's2'])
   })
 })

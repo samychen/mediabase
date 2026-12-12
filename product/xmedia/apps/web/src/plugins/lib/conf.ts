@@ -115,3 +115,56 @@ export function filterConfigGroups(groups: ConfigGroup[], query: string): Config
   }
   return matched
 }
+
+export interface ConfigDiffEntry {
+  key: string
+  before: unknown
+  after: boolean | number | string
+}
+
+export interface ConfigSnapshot {
+  id: string
+  savedAt: string
+  changedKeys: string[]
+  rollbackPatch: Record<string, boolean | number | string>
+}
+
+export function configDiffEntries(
+  config: Record<string, unknown>,
+  draft: ConfigDraft,
+): ConfigDiffEntry[] {
+  const diff = configDiff(config, draft)
+  return Object.keys(diff)
+    .sort()
+    .map((key) => ({
+      key,
+      before: config[key],
+      after: diff[key]!,
+    }))
+}
+
+export function buildRollbackPatch(
+  previousConfig: Record<string, unknown>,
+  appliedDiff: Record<string, boolean | number | string>,
+): Record<string, boolean | number | string> {
+  const rollback: Record<string, boolean | number | string> = {}
+  for (const key of Object.keys(appliedDiff)) {
+    if (!(key in previousConfig)) continue
+    const orig = previousConfig[key]
+    if (typeof orig === 'boolean' || typeof orig === 'number' || typeof orig === 'string') {
+      rollback[key] = orig
+    } else if (orig === null) {
+      rollback[key] = ''
+    }
+  }
+  return rollback
+}
+
+export function pushConfigSnapshot(
+  history: readonly ConfigSnapshot[],
+  snapshot: ConfigSnapshot,
+  maxItems = 10,
+): ConfigSnapshot[] {
+  const cap = Math.max(1, Math.floor(maxItems))
+  return [snapshot, ...history].slice(0, cap)
+}

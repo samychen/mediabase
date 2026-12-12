@@ -1,7 +1,97 @@
+var __defProp = Object.defineProperty;
+var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 import { t as tracksSummary, c as fmtBytes, b as fmtDur, f as fmtDay, a as fmtClock } from "../assets/_lib-Bu1zt2Zh.js";
 import { M as MiniChart } from "../assets/mini-chart-CfyW60J7.js";
 import { p as pushPlaybackToLive, e as escHtml } from "../assets/replay-tools-C0Y7udJE.js";
 import { encodeSyncPayload } from "./lib/sync-math.js";
+class BitrateTracker {
+  constructor(maxSamples = 8) {
+    __publicField(this, "maxSamples");
+    __publicField(this, "history", /* @__PURE__ */ new Map());
+    this.maxSamples = Math.max(2, Math.floor(maxSamples));
+  }
+  push(path, bps) {
+    const safe = Number.isFinite(bps) && bps > 0 ? bps : 0;
+    const arr = this.history.get(path) ?? [];
+    arr.push(safe);
+    if (arr.length > this.maxSamples) arr.shift();
+    this.history.set(path, arr);
+    return this.stats(path);
+  }
+  stats(path) {
+    const arr = this.history.get(path) ?? [];
+    if (arr.length === 0) return { avgBps: 0, jitterPct: 0, samples: 0 };
+    let sum = 0;
+    let min = Infinity;
+    let max = -Infinity;
+    for (const v of arr) {
+      sum += v;
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    const avgBps = sum / arr.length;
+    const jitterPct = avgBps > 0 && arr.length >= 2 ? Math.round((max - min) / avgBps * 1e3) / 10 : 0;
+    return { avgBps: Math.round(avgBps), jitterPct, samples: arr.length };
+  }
+  prune(livePaths) {
+    for (const key of Array.from(this.history.keys())) {
+      if (!livePaths.has(key)) this.history.delete(key);
+    }
+  }
+}
+function evaluatePathHealth(input, stats) {
+  if (!input.ready) {
+    return {
+      level: "idle",
+      label: "离线",
+      jitterPct: 0,
+      avgBps: 0,
+      detail: "无活跃发布者或首帧未到达"
+    };
+  }
+  const drops = typeof input.droppedFrames === "number" && input.droppedFrames > 0 ? input.droppedFrames : 0;
+  const bps = typeof input.inboundBps === "number" && input.inboundBps > 0 ? input.inboundBps : 0;
+  if (drops > 5 || stats.jitterPct >= 45 || stats.samples >= 3 && bps === 0 && stats.avgBps === 0) {
+    const reasons = [];
+    if (drops > 5) reasons.push(`丢帧 ${drops}`);
+    if (stats.jitterPct >= 45) reasons.push(`码率抖动 ${stats.jitterPct}%`);
+    if (bps === 0 && stats.avgBps === 0) reasons.push("无入流数据");
+    return {
+      level: "crit",
+      label: "告警",
+      jitterPct: stats.jitterPct,
+      avgBps: stats.avgBps,
+      detail: reasons.join(" · ") || "流异常"
+    };
+  }
+  if (drops > 0 || stats.jitterPct >= 20) {
+    const reasons = [];
+    if (stats.jitterPct >= 20) reasons.push(`抖动 ${stats.jitterPct}%`);
+    if (drops > 0) reasons.push(`丢帧 ${drops}`);
+    return {
+      level: "warn",
+      label: "抖动",
+      jitterPct: stats.jitterPct,
+      avgBps: stats.avgBps,
+      detail: reasons.join(" · ")
+    };
+  }
+  const tracksLabel = typeof input.tracksCount === "number" && input.tracksCount > 0 ? `${input.tracksCount} 轨` : "正常";
+  return {
+    level: "ok",
+    label: "健康",
+    jitterPct: stats.jitterPct,
+    avgBps: stats.avgBps,
+    detail: stats.samples >= 2 ? `抖动 ${stats.jitterPct}% · ${tracksLabel}` : `采样中 · ${tracksLabel}`
+  };
+}
+function healthBadgeClass(level) {
+  if (level === "ok") return "done";
+  if (level === "warn") return "pause";
+  if (level === "crit") return "fail";
+  return "cancel";
+}
 const $id = (root, id) => root.querySelector("#" + id);
 const fmtBitrate = (bps) => {
   if (bps >= 1e9) return (bps / 1e9).toFixed(2) + " Gbps";
@@ -30,128 +120,162 @@ const plugin = {
   mount(el, ctx) {
     const { call, show } = ctx;
     const alerts = loadAlerts();
+    const bitrateTracker = new BitrateTracker(8);
     let charts = {};
     let sessionDetailTimer = null;
     let selectedPath = null;
     let currentEntries = [];
+    let activeTab = "paths";
     const renderHTML = () => `
       <header class="view-head">
         <h1>流服务控制台</h1>
-        <p>MediaMTX v3 统一管理：路径/会话/指标/录制/告警/批量操作。凭据留宿主侧，媒体流浏览器直连。</p>
+        <p>MediaMTX v3 统一管理：路径健康与拉流接入、实时会话、循环录制与收录编组、节目延时与告警规则。</p>
       </header>
 
-      <div class="panel">
-        <h2>服务器与实时指标大盘</h2>
-        <div class="row" style="margin-bottom:8px;gap:8px;align-items:center;flex-wrap:wrap">
+      <div class="panel" style="padding-bottom:12px">
+        <div class="row" style="margin-bottom:10px;gap:8px;align-items:center;flex-wrap:wrap">
           <span id="mtx-badge" class="badge pause" title="MediaMTX 流服务状态">流服务检测中…</span>
           <button id="mtx-start" class="btn primary" style="display:none">启动流服务</button>
           <button id="mtx-check" class="btn">检测状态</button>
           <button id="stream-refresh" class="btn">刷新全部</button>
           <span id="mtx-detail" class="label"></span>
         </div>
-
-        <div id="metric-cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px"></div>
-        <div id="charts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-bottom:12px"></div>
-
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px">
-          <pre id="stream-info" style="margin:0;max-height:200px;overflow:auto">读取中…</pre>
-          <pre id="stream-endpoints" style="margin:0;max-height:200px;overflow:auto"></pre>
-        </div>
+        <div id="metric-cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px"></div>
       </div>
 
-      <div class="panel">
-        <h2>接入拉流源 &amp; 远程 SRT 回传</h2>
-        <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
-          <input id="add-name" size="14" placeholder="路径名 (cam3)">
-          <input id="add-source" class="grow" placeholder="外部流 URL，如 rtsp://摄像头、rtmp://推流端、srt://回传源、http://flv/hls" style="font-family:var(--xm-mono)">
-          <label class="label"><input type="checkbox" id="add-record"> 录制</label>
-          <button id="add-submit" class="btn primary">接入</button>
-        </div>
-        <p class="hint" id="add-msg" style="color: var(--xm-muted)"></p>
-        <div class="row" style="gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--xm-border,#222632);flex-wrap:wrap;align-items:center">
-          <span class="label">SRT 远程回传</span>
-          <code id="srt-pub-preview" style="font-size:11.5px;color:var(--xm-muted);word-break:break-all">srt://127.0.0.1:8890?streamid=publish:cam3&amp;pkt_size=1316</code>
-          <button id="srt-copy-pub" class="btn" type="button" style="font-size:11.5px">复制 SRT 推流</button>
-          <button id="srt-copy-read" class="btn" type="button" style="font-size:11.5px">复制 SRT 拉流</button>
-        </div>
-        <p class="hint" style="margin-top:6px">让 MediaMTX 主动拉取外部流源（IP 摄像头、其他推流端、CDN 回源），或直接将上方 SRT 推流 URL 发给远程编码器/OBS（Caller 模式）低延迟回传，MediaMTX 会自动创建对应路径。</p>
+      <div class="xm-subtabs" role="tablist" aria-label="流服务控制台视图">
+        <button type="button" class="xm-subtab active" role="tab" aria-selected="true" data-stream-tab="paths">路径总览 <span id="tab-count-paths" class="label"></span></button>
+        <button type="button" class="xm-subtab" role="tab" aria-selected="false" data-stream-tab="sessions">实时会话 <span id="tab-count-sessions" class="label"></span></button>
+        <button type="button" class="xm-subtab" role="tab" aria-selected="false" data-stream-tab="recordings">录像管理</button>
+        <button type="button" class="xm-subtab" role="tab" aria-selected="false" data-stream-tab="alerts">告警与延时 <span id="tab-count-alerts" class="label"></span></button>
       </div>
 
-      <div class="panel">
-        <div class="row" style="margin-bottom: 8px;gap:8px;align-items:center;flex-wrap:wrap">
-          <button id="paths-refresh" class="btn">刷新</button>
-          <span class="label">每 5s 自动刷新</span>
-          <div style="flex:1 1 200px"><input id="path-search" type="search" placeholder="搜索路径名/源/状态…" style="width:100%;padding:6px 10px"></div>
-          <select id="path-filter" class="btn" style="min-width:120px"><option value="">全部状态</option><option value="ready">就绪</option><option value="not-ready">未就绪</option><option value="has-source">有源</option><option value="no-source">无源(发布点)</option></select>
-        </div>
-
-        <div id="batch-bar" style="display:none;margin-bottom:8px;padding:8px;background:var(--xm-accent-soft);border-radius:8px;gap:8px;align-items:center">
-          <span class="label" id="batch-count">已选择 0 项</span>
-          <button id="batch-record-on" class="btn primary" style="font-size:12px">开启录制</button>
-          <button id="batch-record-off" class="btn" style="font-size:12px">关闭录制</button>
-          <button id="batch-delete" class="btn" style="font-size:12px;color:var(--xm-danger);border-color:var(--xm-danger)">删除所选</button>
-        </div>
-
-        <div class="xm-table-wrap">
-          <table class="jobs" id="stream-table">
-            <thead>
-              <tr>
-                <th style="width:36px"><input type="checkbox" id="select-all-paths"></th>
-                <th>路径</th><th>就绪</th><th>源类型</th><th>源地址</th><th>轨道</th><th>观看者</th><th>录制</th><th>码率/分辨率</th><th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="stream-body"><tr><td colspan="10">读取中…</td></tr></tbody>
-          </table>
-        </div>
-        <p class="hint">「就绪」=有发布者在线且首帧已到达；「观看」切到「实时预览」直连该路径。删除会把该拉流源配置下线（其发布/观看随之中断）。</p>
-      </div>
-
-      <div class="panel">
-        <h2>会话 <span id="session-detail-title" class="label" style="font-weight:400"></span></h2>
-        <div id="session-detail" style="display:none">
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:10px">
-            <pre id="sess-info" style="margin:0;padding:10px;background:var(--xm-panel-soft);border-radius:8px;max-height:200px;overflow:auto"></pre>
-            <div id="sess-charts" style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px"></div>
+      <section class="xm-subpane active" data-stream-pane="paths">
+        <div class="panel">
+          <h2>接入拉流源 &amp; 远程 SRT 回传</h2>
+          <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
+            <input id="add-name" size="14" placeholder="路径名 (cam3)">
+            <input id="add-source" class="grow" placeholder="外部流 URL，如 rtsp://摄像头、rtmp://推流端、srt://回传源、http://flv/hls" style="font-family:var(--xm-mono)">
+            <label class="label"><input type="checkbox" id="add-record"> 录制</label>
+            <button id="add-submit" class="btn primary">接入</button>
           </div>
-          <button id="sess-back" class="btn" style="margin-bottom:8px">返回会话列表</button>
+          <p class="hint" id="add-msg" style="color: var(--xm-muted)"></p>
+          <div class="row" style="gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--xm-border,#222632);flex-wrap:wrap;align-items:center">
+            <span class="label">SRT 远程回传</span>
+            <code id="srt-pub-preview" style="font-size:11.5px;color:var(--xm-muted);word-break:break-all">srt://127.0.0.1:8890?streamid=publish:cam3&amp;pkt_size=1316</code>
+            <button id="srt-copy-pub" class="btn" type="button" style="font-size:11.5px">复制 SRT 推流</button>
+            <button id="srt-copy-read" class="btn" type="button" style="font-size:11.5px">复制 SRT 拉流</button>
+          </div>
         </div>
-        <div id="session-list">
+
+        <div class="panel">
+          <div class="row" style="margin-bottom: 8px;gap:8px;align-items:center;flex-wrap:wrap">
+            <button id="paths-refresh" class="btn">刷新</button>
+            <span class="label">每 4s 自动刷新</span>
+            <div style="flex:1 1 200px"><input id="path-search" type="search" placeholder="搜索路径名/源/状态…" style="width:100%;padding:6px 10px"></div>
+            <select id="path-filter" class="btn" style="min-width:120px"><option value="">全部状态</option><option value="ready">就绪</option><option value="not-ready">未就绪</option><option value="has-source">有源</option><option value="no-source">无源(发布点)</option></select>
+          </div>
+
+          <div id="batch-bar" style="display:none;margin-bottom:8px;padding:8px;background:var(--xm-accent-soft);border-radius:8px;gap:8px;align-items:center">
+            <span class="label" id="batch-count">已选择 0 项</span>
+            <button id="batch-record-on" class="btn primary" style="font-size:12px">开启录制</button>
+            <button id="batch-record-off" class="btn" style="font-size:12px">关闭录制</button>
+            <button id="batch-delete" class="btn" style="font-size:12px;color:var(--xm-danger);border-color:var(--xm-danger)">删除所选</button>
+          </div>
+
           <div class="xm-table-wrap">
-            <table class="jobs" id="sess-table">
-              <thead><tr><th>类型</th><th>角色</th><th>远端</th><th>路径</th><th>建立于</th><th>字节</th><th>时长</th><th>操作</th></tr></thead>
-              <tbody id="sess-body"><tr><td colspan="8">读取中…</td></tr></tbody>
+            <table class="jobs" id="stream-table">
+              <thead>
+                <tr>
+                  <th style="width:36px"><input type="checkbox" id="select-all-paths"></th>
+                  <th>路径</th><th>就绪</th><th>健康度</th><th>源类型</th><th>源地址</th><th>轨道</th><th>观看</th><th>录制</th><th>码率 / 分辨率</th><th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="stream-body"><tr><td colspan="11">读取中…</td></tr></tbody>
             </table>
           </div>
-          <p class="hint">类型徽章：<strong>推流</strong>=发布者（每路各一个 rtmp/rtsp 会话），<strong>观看</strong>=播放者（WHEP/webrtc/hls 连接）。"2 个 rtmp + 1 个 webrtc"=两路推流 + 一个观看者。全部 8 种协议均可踢出。点击行查看会话详情。</p>
+          <p class="hint">「健康度」基于滑动窗口码率抖动与丢帧自动计算；「观看」切到实时预览直连该路径。</p>
         </div>
-      </div>
 
-      <div class="panel">
-        <h2>录制回放与管理</h2>
-        <div class="row" style="margin-bottom: 8px;gap:8px;flex-wrap:wrap;align-items:center">
-          <span class="label">循环保留</span>
-          <select id="rec-delete-after" class="btn" style="min-width:120px">
-            <option value="1h">1 小时</option>
-            <option value="6h">6 小时</option>
-            <option value="24h" selected>24 小时</option>
-            <option value="168h">7 天</option>
-            <option value="0s">不自动清理</option>
-          </select>
-          <button id="rec-policy-save" class="btn">应用</button>
-          <span id="rec-disk-stats" class="label" style="margin-left:auto">磁盘占用：读取中…</span>
-        </div>
-        <div style="margin-bottom:10px;padding:10px;border:1px solid var(--xm-border);border-radius:8px;background:var(--xm-panel-soft)">
-          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
-            <span class="label" style="font-weight:600">多通道收录编组</span>
-            <input id="ingest-group-name" size="14" placeholder="编组名 (如 赛事三机位)">
-            <input id="ingest-group-paths" class="grow" placeholder="路径名，逗号分隔（留空则使用上方已勾选路径）" style="font-family:var(--xm-mono)">
-            <button id="ingest-group-save" class="btn primary" type="button">保存编组</button>
+        <details class="panel" open>
+          <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">实时趋势曲线与服务连接信息</summary>
+          <div style="margin-top:12px">
+            <div id="charts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:12px"></div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px">
+              <pre id="stream-info" style="margin:0;max-height:180px;overflow:auto">读取中…</pre>
+              <pre id="stream-endpoints" style="margin:0;max-height:180px;overflow:auto"></pre>
+            </div>
           </div>
-          <div id="ingest-group-list" class="hint">暂无收录编组</div>
+        </details>
+      </section>
+
+      <section class="xm-subpane" data-stream-pane="sessions">
+        <div class="panel">
+          <h2>活跃会话 <span id="session-detail-title" class="label" style="font-weight:400"></span></h2>
+          <div id="session-detail" style="display:none">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:10px">
+              <pre id="sess-info" style="margin:0;padding:10px;background:var(--xm-panel-soft);border-radius:8px;max-height:240px;overflow:auto"></pre>
+              <div id="sess-charts" style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px"></div>
+            </div>
+            <button id="sess-back" class="btn" style="margin-bottom:8px">返回会话列表</button>
+          </div>
+          <div id="session-list">
+            <div class="xm-table-wrap">
+              <table class="jobs" id="sess-table">
+                <thead><tr><th>类型</th><th>角色</th><th>远端</th><th>路径</th><th>建立于</th><th>字节</th><th>时长</th><th>操作</th></tr></thead>
+                <tbody id="sess-body"><tr><td colspan="8">读取中…</td></tr></tbody>
+              </table>
+            </div>
+            <p class="hint"><strong>推流</strong>=发布者（rtmp/rtsp/srt），<strong>观看</strong>=播放者（WHEP/webrtc/hls）。全部 8 种协议均可踢出，点击行查看会话详情。</p>
+          </div>
         </div>
-        <div style="margin-bottom:10px;padding:10px;border:1px solid var(--xm-border);border-radius:8px;background:var(--xm-panel-soft)">
-          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
-            <span class="label" style="font-weight:600">节目延时播出（Program Delay）</span>
+      </section>
+
+      <section class="xm-subpane" data-stream-pane="recordings">
+        <div class="panel">
+          <h2>录制策略与多通道收录编组</h2>
+          <div class="row" style="margin-bottom: 10px;gap:8px;flex-wrap:wrap;align-items:center">
+            <span class="label">循环保留</span>
+            <select id="rec-delete-after" class="btn" style="min-width:120px">
+              <option value="1h">1 小时</option>
+              <option value="6h">6 小时</option>
+              <option value="24h" selected>24 小时</option>
+              <option value="168h">7 天</option>
+              <option value="0s">不自动清理</option>
+            </select>
+            <button id="rec-policy-save" class="btn">应用</button>
+            <span id="rec-disk-stats" class="label" style="margin-left:auto">磁盘占用：读取中…</span>
+          </div>
+          <div style="padding:10px;border:1px solid var(--xm-border);border-radius:8px;background:var(--xm-panel-soft)">
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
+              <span class="label" style="font-weight:600">多通道收录编组</span>
+              <input id="ingest-group-name" size="14" placeholder="编组名 (如 赛事三机位)">
+              <input id="ingest-group-paths" class="grow" placeholder="路径名，逗号分隔（留空则使用「路径总览」已勾选路径）" style="font-family:var(--xm-mono)">
+              <button id="ingest-group-save" class="btn primary" type="button">保存编组</button>
+            </div>
+            <div id="ingest-group-list" class="hint">暂无收录编组</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>录像段浏览器</h2>
+          <div class="row" style="margin-bottom: 8px;gap:8px;flex-wrap:wrap">
+            <select id="rec-path" style="flex:1 1 260px;min-width:0"><option value="">— 选择有录像的路径 —</option></select>
+            <button id="rec-refresh" class="btn">刷新</button>
+            <button id="rec-clear" class="btn" title="删除所有路径下的全部录像段，不可恢复">清空全部录像</button>
+            <button id="export-csv" class="btn">导出 CSV</button>
+            <button id="export-json" class="btn">导出 JSON</button>
+          </div>
+          <div id="rec-clear-msg" class="hint" style="display:none; color: var(--xm-danger)"></div>
+          <div id="rec-days"></div>
+          <p class="hint">「从此播放」将所选窗口串链交给「录像检索与剪辑」；「加入同步」直入多机位同步网格。</p>
+        </div>
+      </section>
+
+      <section class="xm-subpane" data-stream-pane="alerts">
+        <div class="panel">
+          <h2>节目延时播出（Program Delay）</h2>
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
             <input id="delay-source" size="12" placeholder="源路径 (如 cam1)" style="font-family:var(--xm-mono)">
             <input id="delay-target" size="14" placeholder="目标路径 (默认 -delay)" style="font-family:var(--xm-mono)">
             <select id="delay-sec" class="btn" title="节目延时秒数">
@@ -165,22 +289,12 @@ const plugin = {
           </div>
           <div id="delay-list" class="hint">暂无运行中的节目延时任务</div>
         </div>
-        <div class="row" style="margin-bottom: 8px;gap:8px;flex-wrap:wrap">
-          <select id="rec-path" style="flex:1 1 260px;min-width:0"><option value="">— 选择有录像的路径 —</option></select>
-          <button id="rec-refresh" class="btn">刷新</button>
-          <button id="rec-clear" class="btn" title="删除所有路径下的全部录像段，不可恢复">清空全部录像</button>
-          <button id="export-csv" class="btn">导出 CSV</button>
-          <button id="export-json" class="btn">导出 JSON</button>
-        </div>
-        <div id="rec-clear-msg" class="hint" style="display:none; color: var(--xm-danger)"></div>
-        <div id="rec-days"></div>
-        <p class="hint">「从此播放」把该窗口连同其后的窗口串成一条链交给「录像回放」自动跨窗前进；「加入同步」把同一条链放上同步回放墙的第一个空格。</p>
-      </div>
 
-      <details class="panel">
-        <summary class="label" style="cursor:pointer;font-size:13px;font-weight:600">🚨 告警规则（码率突变/掉线/高延迟/观看者激增）</summary>
-        <div style="margin-top:12px">
-          <div class="row" style="margin-bottom:8px;gap:8px"><button id="alert-add" class="btn primary" type="button">新建规则</button></div>
+        <div class="panel">
+          <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+            <h2 style="margin:0">告警规则（码率突变 / 掉线 / 高延迟 / 观看者激增）</h2>
+            <button id="alert-add" class="btn primary" type="button">新建规则</button>
+          </div>
           <form id="alert-form" style="display:none;padding:12px;margin-bottom:10px;border:1px solid var(--xm-border);border-radius:8px;background:var(--xm-panel-soft)">
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:8px">
               <div><label class="label" for="af-name">规则名称</label><input id="af-name" required placeholder="例如：入流码率骤降" style="width:100%"></div>
@@ -200,9 +314,30 @@ const plugin = {
           </form>
           <div id="alert-list"></div>
         </div>
-      </details>
+      </section>
     `;
     el.innerHTML = renderHTML();
+    const switchSubTab = (tab) => {
+      activeTab = tab;
+      el.querySelectorAll("[data-stream-tab]").forEach((btn) => {
+        const isAct = btn.dataset.streamTab === tab;
+        btn.classList.toggle("active", isAct);
+        btn.setAttribute("aria-selected", String(isAct));
+      });
+      el.querySelectorAll("[data-stream-pane]").forEach((pane) => {
+        pane.classList.toggle("active", pane.dataset.streamPane === tab);
+      });
+      if (tab === "paths") requestAnimationFrame(resizeAllCharts);
+    };
+    el.querySelectorAll("[data-stream-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const t = btn.dataset.streamTab;
+        if (t) switchSubTab(t);
+      });
+    });
+    ctx.on("xmedia:stream-tab", ({ tab }) => {
+      if (tab) switchSubTab(tab);
+    });
     let mtxOnline = false;
     const renderMtx = (s) => {
       const badge = $id(el, "mtx-badge");
@@ -324,28 +459,38 @@ ${rows.join("\n")}` : "";
       else if (pathFilter === "no-source") filtered = filtered.filter((p) => !p.source || p.source === "");
       const body = $id(el, "stream-body");
       if (filtered.length === 0) {
-        body.innerHTML = '<tr><td colspan="10">无匹配路径</td></tr>';
+        body.innerHTML = '<tr><td colspan="11">无匹配路径</td></tr>';
         updateBatchButtons();
         return;
       }
-      body.innerHTML = filtered.map((p) => `
-        <tr data-path="${p.name}">
-          <td><input type="checkbox" class="path-check" data-path="${p.name}" ${selectedPaths.has(p.name) ? "checked" : ""}></td>
-          <td class="path">${p.name}</td>
+      body.innerHTML = filtered.map((p) => {
+        const stats = bitrateTracker.stats(p.name);
+        const health = evaluatePathHealth({
+          ready: p.ready === true,
+          inboundBps: p.inboundBps ?? 0,
+          droppedFrames: p.droppedFrames ?? 0,
+          tracksCount: Array.isArray(p.tracks) ? p.tracks.length : 0
+        }, stats);
+        return `
+        <tr data-path="${escHtml(p.name)}">
+          <td><input type="checkbox" class="path-check" data-path="${escHtml(p.name)}" ${selectedPaths.has(p.name) ? "checked" : ""}></td>
+          <td class="path">${escHtml(p.name)}</td>
           <td><span class="badge ${p.ready ? "done" : "pause"}">${p.ready ? "就绪" : "未就绪"}</span></td>
-          <td>${p.sourceType ?? "—"}</td>
-          <td class="path" style="max-width:240px">${p.source ?? "—"}</td>
+          <td><span class="badge ${healthBadgeClass(health.level)}" title="${escHtml(health.detail)}">${health.label}</span><div class="label" style="font-size:10.5px;margin-top:2px">${escHtml(health.detail)}</div></td>
+          <td>${escHtml(p.sourceType ?? "—")}</td>
+          <td class="path" style="max-width:220px">${escHtml(p.source ?? "—")}</td>
           <td>${tracksSummary(p.tracks)}</td>
           <td>${p.readers ?? 0}</td>
           <td>${p.record ? '<span class="badge done">开</span>' : '<span class="badge cancel">关</span>'}</td>
           <td class="path">${fmtBitrate(p.inboundBps ?? 0)}/${fmtBitrate(p.outboundBps ?? 0)} · ${p.width ? `${p.width}×${p.height ?? ""}` : "—"}</td>
           <td>
-            ${p.ready ? `<button class="btn" data-watch="${p.name}" title="在实时预览中观看">观看</button>` : ""}
-            <button class="btn" data-patch="${p.name}" title="修改配置">改配</button>
-            <button class="btn" data-del="${p.name}">删除</button>
+            ${p.ready ? `<button class="btn" data-watch="${escHtml(p.name)}" title="在实时预览中观看">观看</button>` : ""}
+            <button class="btn" data-patch="${escHtml(p.name)}" title="修改配置">改配</button>
+            <button class="btn" data-del="${escHtml(p.name)}">删除</button>
           </td>
         </tr>
-      `).join("");
+      `;
+      }).join("");
       updateBatchButtons();
     };
     const renderPaths = (paths) => {
@@ -363,12 +508,15 @@ ${rows.join("\n")}` : "";
           if (outB >= prev.outBytes) outBps = Math.round((outB - prev.outBytes) * 8 / dtSec);
         }
         prevPathSample.set(p.name, { inBytes: inB, outBytes: outB, ts: now });
+        if (p.ready) bitrateTracker.push(p.name, inBps);
         return { ...p, inboundBps: inBps, outboundBps: outBps };
       });
       const liveNames = new Set(allPaths.map((p) => p.name));
+      bitrateTracker.prune(liveNames);
       for (const name of Array.from(selectedPaths)) {
         if (!liveNames.has(name)) selectedPaths.delete(name);
       }
+      $id(el, "tab-count-paths").textContent = allPaths.length > 0 ? `(${allPaths.length})` : "";
       applyPathFilters();
     };
     const refreshPaths = async () => {
@@ -379,13 +527,14 @@ ${rows.join("\n")}` : "";
         renderPaths((value == null ? void 0 : value.paths) ?? []);
         return allPaths;
       } catch (e) {
-        $id(el, "stream-body").innerHTML = `<tr><td colspan="10">MediaMTX API 不可达: ${String(e)}</td></tr>`;
+        $id(el, "stream-body").innerHTML = `<tr><td colspan="11">MediaMTX API 不可达: ${escHtml(String(e))}</td></tr>`;
         return [];
       }
     };
     let allSessions = [];
     const renderSessions = (sessions) => {
       allSessions = Array.isArray(sessions) ? sessions : [];
+      $id(el, "tab-count-sessions").textContent = allSessions.length > 0 ? `(${allSessions.length})` : "";
       const body = $id(el, "sess-body");
       if (allSessions.length === 0) {
         body.innerHTML = '<tr><td colspan="8">没有活跃会话</td></tr>';
@@ -399,15 +548,15 @@ ${rows.join("\n")}` : "";
       };
       body.innerHTML = allSessions.map((s) => {
         const r = role(s);
-        return `<tr data-session="${s.id}">
-          <td><span class="badge run">${s.kind}</span></td>
+        return `<tr data-session="${escHtml(s.id)}">
+          <td><span class="badge run">${escHtml(s.kind)}</span></td>
           <td><span class="badge ${r.cls}">${r.text}</span></td>
-          <td class="path">${s.remoteAddr ?? "—"}</td>
-          <td class="path">${s.path ?? "—"}</td>
-          <td>${(s.created ?? "—").replace("T", " ").slice(0, 19)}</td>
+          <td class="path">${escHtml(s.remoteAddr ?? "—")}</td>
+          <td class="path">${escHtml(s.path ?? "—")}</td>
+          <td>${escHtml((s.created ?? "—").replace("T", " ").slice(0, 19))}</td>
           <td>${s.bytes == null ? "—" : fmtBytes(s.bytes)}</td>
           <td>${s.duration !== void 0 ? fmtDur(s.duration) : "—"}</td>
-          <td>${s.kickable ? `<button class="btn" data-kick-kind="${s.kind}" data-kick-id="${s.id}">踢出</button>` : "—"}</td>
+          <td>${s.kickable ? `<button class="btn" data-kick-kind="${escHtml(s.kind)}" data-kick-id="${escHtml(s.id)}">踢出</button>` : "—"}</td>
         </tr>`;
       }).join("");
     };
@@ -417,7 +566,7 @@ ${rows.join("\n")}` : "";
         renderSessions((value == null ? void 0 : value.sessions) ?? []);
         return (value == null ? void 0 : value.sessions) ?? [];
       } catch (e) {
-        $id(el, "sess-body").innerHTML = `<tr><td colspan="8">MediaMTX API 不可达: ${String(e)}</td></tr>`;
+        $id(el, "sess-body").innerHTML = `<tr><td colspan="8">MediaMTX API 不可达: ${escHtml(String(e))}</td></tr>`;
         return [];
       }
     };
@@ -432,21 +581,21 @@ ${rows.join("\n")}` : "";
         { label: "活跃会话", value: m.totalSessions ?? 0, unit: "", color: "var(--xm-warn)" }
       ];
       wrap.innerHTML = cards.map((c) => `
-        <div style="padding:12px;background:var(--xm-panel);border:1px solid var(--xm-border);border-radius:10px;text-align:center">
-          <div class="label" style="margin-bottom:4px">${c.label}</div>
-          <div style="font-size:20px;font-weight:700;color:${c.color};font-family:var(--xm-mono)">${c.value}<span class="label" style="font-size:11px;font-weight:400">${c.unit}</span></div>
+        <div style="padding:10px 12px;background:var(--xm-panel-soft);border:1px solid var(--xm-border);border-radius:8px;text-align:center">
+          <div class="label" style="margin-bottom:3px">${c.label}</div>
+          <div style="font-size:18px;font-weight:700;color:${c.color};font-family:var(--xm-mono)">${c.value}<span class="label" style="font-size:11px;font-weight:400">${c.unit}</span></div>
         </div>
       `).join("");
     };
     const initCharts = () => {
       const wrap = $id(el, "charts");
       wrap.innerHTML = `
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">总入流带宽</div><canvas id="chart-in" style="width:100%;height:70px"></canvas><div class="label" id="chart-in-val">—</div></div>
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">总出流带宽</div><canvas id="chart-out" style="width:100%;height:70px"></canvas><div class="label" id="chart-out-val">—</div></div>
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">就绪路径数</div><canvas id="chart-ready" style="width:100%;height:70px"></canvas><div class="label" id="chart-ready-val">—</div></div>
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">观看者总数</div><canvas id="chart-readers" style="width:100%;height:70px"></canvas><div class="label" id="chart-readers-val">—</div></div>
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">活跃会话数</div><canvas id="chart-sessions" style="width:100%;height:70px"></canvas><div class="label" id="chart-sessions-val">—</div></div>
-        <div class="panel" style="padding:12px"><div class="label" style="margin-bottom:6px">控制面响应 (ms)</div><canvas id="chart-latency" style="width:100%;height:70px"></canvas><div class="label" id="chart-latency-val">—</div></div>
+        <div class="panel" style="padding:10px;margin:0"><div class="label" style="margin-bottom:4px">总入流带宽</div><canvas id="chart-in" style="width:100%;height:64px"></canvas><div class="label" id="chart-in-val">—</div></div>
+        <div class="panel" style="padding:10px;margin:0"><div class="label" style="margin-bottom:4px">总出流带宽</div><canvas id="chart-out" style="width:100%;height:64px"></canvas><div class="label" id="chart-out-val">—</div></div>
+        <div class="panel" style="padding:10px;margin:0"><div class="label" style="margin-bottom:4px">就绪路径数</div><canvas id="chart-ready" style="width:100%;height:64px"></canvas><div class="label" id="chart-ready-val">—</div></div>
+        <div class="panel" style="padding:10px;margin:0"><div class="label" style="margin-bottom:4px">观看者总数</div><canvas id="chart-readers" style="width:100%;height:64px"></canvas><div class="label" id="chart-readers-val">—</div></div>
+        <div class="panel" style="padding:10px;margin:0"><div class="label" style="margin-bottom:4px">活跃会话数</div><canvas id="chart-sessions" style="width:100%;height:64px"></canvas><div class="label" id="chart-sessions-val">—</div></div>
+        <div class="panel" style="padding:10px;margin:0"><div class="label" style="margin-bottom:4px">控制面响应 (ms)</div><canvas id="chart-latency" style="width:100%;height:64px"></canvas><div class="label" id="chart-latency-val">—</div></div>
       `;
       charts = {
         in: new MiniChart($id(el, "chart-in"), { color: "#06b6d4" }),
@@ -530,7 +679,7 @@ ${rows.join("\n")}` : "";
     const renderRecPaths = (recordings) => {
       const sel = $id(el, "rec-path");
       const names = Array.isArray(recordings) ? recordings.map((r) => r.name) : [];
-      sel.innerHTML = '<option value="">— 选择有录像的路径 —</option>' + names.map((n) => `<option value="${n}">${n}</option>`).join("");
+      sel.innerHTML = '<option value="">— 选择有录像的路径 —</option>' + names.map((n) => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join("");
     };
     const renderRecEntries = (entries) => {
       currentEntries = Array.isArray(entries) ? entries : [];
@@ -578,7 +727,7 @@ ${rows.join("\n")}` : "";
         const value = await call("mediamtx.playback.list", { name });
         renderRecEntries((value == null ? void 0 : value.entries) ?? []);
       } catch (e) {
-        $id(el, "rec-days").innerHTML = `<p class="hint" style="color:var(--xm-danger)">回放窗口读取失败: ${String(e)}</p>`;
+        $id(el, "rec-days").innerHTML = `<p class="hint" style="color:var(--xm-danger)">回放窗口读取失败: ${escHtml(String(e))}</p>`;
       }
     };
     const refreshRecordingPolicy = async () => {
@@ -612,7 +761,7 @@ ${rows.join("\n")}` : "";
     const renderIngestGroups = (groups) => {
       const wrap = $id(el, "ingest-group-list");
       if (!Array.isArray(groups) || groups.length === 0) {
-        wrap.innerHTML = "暂无收录编组。勾选上方多条路径或手动输入路径后点击「保存编组」即可一键同录。";
+        wrap.innerHTML = "暂无收录编组。勾选多条路径或手动输入路径后点击「保存编组」即可一键同录。";
         return;
       }
       wrap.innerHTML = groups.map((g) => `
@@ -634,7 +783,15 @@ ${rows.join("\n")}` : "";
         $id(el, "ingest-group-list").textContent = "编组读取失败";
       }
     };
+    let activeDelayCount = 0;
+    const updateAlertsTabCount = () => {
+      const enabledRules = alerts.filter((a) => a.enabled).length;
+      const total = enabledRules + activeDelayCount;
+      $id(el, "tab-count-alerts").textContent = total > 0 ? `(${total})` : "";
+    };
     const renderDelays = (delays) => {
+      activeDelayCount = Array.isArray(delays) ? delays.filter((d) => d.state !== "stopped").length : 0;
+      updateAlertsTabCount();
       const wrap = $id(el, "delay-list");
       if (!Array.isArray(delays) || delays.length === 0) {
         wrap.innerHTML = "暂无运行中的节目延时任务。填写源路径与延时秒数后点击「启动延时播出」。";
@@ -792,6 +949,7 @@ ${rows.join("\n")}` : "";
       $id(el, "af-name").focus();
     };
     const renderAlerts = () => {
+      updateAlertsTabCount();
       const wrap = $id(el, "alert-list");
       if (alerts.length === 0) {
         wrap.innerHTML = '<p class="hint">暂无告警规则。点「新建规则」创建。</p>';
@@ -800,8 +958,8 @@ ${rows.join("\n")}` : "";
       wrap.innerHTML = alerts.map((a, i) => `
         <div style="padding:10px;border:1px solid var(--xm-border);border-radius:8px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
           <div>
-            <strong>${a.name}</strong> <span class="badge ${a.enabled ? "done" : "cancel"}">${a.enabled ? "启用" : "禁用"}</span>
-            <br><small style="color:var(--xm-muted)">${a.metric} ${a.op} ${a.threshold} ${a.unit} · 持续 ${a.duration}s · ${a.severity}</small>
+            <strong>${escHtml(a.name)}</strong> <span class="badge ${a.enabled ? "done" : "cancel"}">${a.enabled ? "启用" : "禁用"}</span>
+            <br><small style="color:var(--xm-muted)">${escHtml(a.metric)} ${escHtml(a.op)} ${a.threshold} ${escHtml(a.unit)} · 持续 ${a.duration}s · ${escHtml(a.severity)}</small>
           </div>
           <div style="display:flex;gap:6px">
             <button class="btn" data-alert-toggle="${i}" style="font-size:11px">${a.enabled ? "禁用" : "启用"}</button>
@@ -1123,7 +1281,7 @@ ${rows.join("\n")}` : "";
       const rawPaths = $id(el, "ingest-group-paths").value.trim();
       const paths = rawPaths !== "" ? rawPaths.split(/[,，\s]+/).map((s) => s.trim()).filter((s) => s !== "") : Array.from(selectedPaths);
       if (name === "" || paths.length === 0) {
-        show({ error: "请填写编组名，并输入路径或在上方勾选至少一条路径" });
+        show({ error: "请填写编组名，并输入路径或在「路径总览」勾选至少一条路径" });
         return;
       }
       const res = await call("mediamtx.ingest.groups.save", { name, paths });
@@ -1216,7 +1374,7 @@ ${rows.join("\n")}` : "";
     });
     ctx.on("xmedia:view-activated", ({ id }) => {
       if (id === "stream") {
-        requestAnimationFrame(resizeAllCharts);
+        if (activeTab === "paths") requestAnimationFrame(resizeAllCharts);
         void refreshAll();
       }
     });
