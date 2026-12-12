@@ -7,8 +7,10 @@
     "monitor.js",
     "stream.js",
     "player.js",
+    "mam.js",
     "config.js",
     "studio.js",
+    "livecg.js",
     "market.js"
   ]
 }

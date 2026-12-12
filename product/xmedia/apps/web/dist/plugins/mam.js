@@ -1,0 +1,543 @@
+import { e as escHtml } from "../assets/agent-md-C3TdGbiK.js";
+import { fmtTimecode } from "./lib/sync-math.js";
+import "../assets/_lib-Bu1zt2Zh.js";
+function filterMamClips(clips, criteria = {}) {
+  const q = (criteria.query ?? "").trim().toLowerCase();
+  const tag = (criteria.tag ?? "").trim().toLowerCase();
+  const minRating = criteria.minRating ?? 0;
+  const sortBy = criteria.sortBy ?? "newest";
+  const filtered = clips.filter((c) => {
+    if (c.rating < minRating) return false;
+    if (tag && !c.tags.some((t) => t.toLowerCase() === tag)) return false;
+    if (q) {
+      const hay = `${c.title} ${c.path} ${c.sourceStream} ${c.notes} ${c.tags.join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  return [...filtered].sort((a, b) => {
+    if (sortBy === "duration") return b.durationSec - a.durationSec;
+    if (sortBy === "rating") return b.rating - a.rating || b.createdAt.localeCompare(a.createdAt);
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+}
+function collectMamTags(clips) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const c of clips) {
+    for (const raw of c.tags) {
+      const t = raw.trim();
+      if (!t) continue;
+      counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+}
+function parseTagInput(raw) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const part of raw.split(/[,，\s]+/)) {
+    const t = part.trim();
+    if (!t) continue;
+    const key = t.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(t);
+  }
+  return out;
+}
+function deriveAspectExportPath(inputPath, aspect) {
+  const trimmed = inputPath.trim();
+  if (!trimmed) return "";
+  const suffix = aspect === "9:16" ? ".9x16.mp4" : aspect === "1:1" ? ".1x1.mp4" : ".16x9.mp4";
+  const dot = trimmed.lastIndexOf(".");
+  const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (dot > slash) return `${trimmed.slice(0, dot)}${suffix}`;
+  return `${trimmed}${suffix}`;
+}
+function buildVerticalCropFilter(aspect, focusX = 0.5, targetWidth, targetHeight) {
+  const fx = Math.min(1, Math.max(0, Number.isFinite(focusX) ? focusX : 0.5));
+  const fxStr = fx.toFixed(3);
+  if (aspect === "9:16") {
+    const w2 = 1080;
+    const h2 = 1920;
+    return `crop=ih*9/16:ih:(iw-ih*9/16)*${fxStr}:0,scale=${w2}:${h2}:flags=lanczos,setsar=1`;
+  }
+  if (aspect === "1:1") {
+    const w2 = 1080;
+    const h2 = 1080;
+    return `crop=min(iw\\,ih):min(iw\\,ih):(iw-min(iw\\,ih))*${fxStr}:(ih-min(iw\\,ih))/2,scale=${w2}:${h2}:flags=lanczos,setsar=1`;
+  }
+  const w = 1920;
+  const h = 1080;
+  return `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
+}
+function buildClipExportParams(clip, opts) {
+  const inSec = Math.max(0, opts.inSec ?? clip.startSec);
+  const rawOut = opts.outSec ?? clip.endSec;
+  const duration = rawOut > inSec ? Number((rawOut - inSec).toFixed(3)) : Math.max(1, clip.durationSec);
+  const output = (opts.outputPath ?? "").trim() || deriveAspectExportPath(clip.path, opts.aspect);
+  const vf = buildVerticalCropFilter(opts.aspect, opts.focusX ?? 0.5);
+  return {
+    jobId: `mam-export-${Date.now()}`,
+    input: clip.path,
+    output,
+    ss: Number(inSec.toFixed(3)),
+    t: duration,
+    videoFilter: vf,
+    videoCodec: "libx264",
+    audioCodec: "aac",
+    aspect: opts.aspect
+  };
+}
+function buildSyntheticWaveform(seed, buckets = 80) {
+  const count = Math.max(8, Math.min(512, Math.floor(buckets)));
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    h = Math.imul(h ^ i + 1, 1664525) + 1013904223;
+    const base = (h >>> 0) % 1e3 / 1e3;
+    const env = 0.25 + 0.75 * Math.sin(Math.PI * (i + 0.5) / count);
+    out.push(Number((0.12 + 0.88 * base * env).toFixed(3)));
+  }
+  return out;
+}
+const STORAGE_MAM = "xmedia:mam:clips:v1";
+const MAM_STYLES = `
+#view-mam .xm-mam-wrap { display:flex; flex-direction:column; gap:12px; }
+#view-mam .xm-mam-head { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
+#view-mam .xm-mam-bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+#view-mam .xm-mam-tags { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+#view-mam .xm-mam-tag { padding:4px 10px; border-radius:999px; font-size:11px; border:1px solid var(--xm-border); background:var(--xm-surface-2); color:var(--xm-text); cursor:pointer; }
+#view-mam .xm-mam-tag.active { background:var(--xm-accent); border-color:var(--xm-accent); color:#fff; font-weight:600; }
+
+#view-mam .xm-mam-layout { display:grid; grid-template-columns:1.15fr 1fr; gap:12px; align-items:start; }
+@media (max-width: 1020px) { #view-mam .xm-mam-layout { grid-template-columns:1fr; } }
+
+#view-mam .xm-mam-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:10px; }
+#view-mam .xm-mam-card { border-radius:10px; border:1px solid var(--xm-border); background:var(--xm-surface-2); overflow:hidden; cursor:pointer; transition:border-color .15s; display:flex; flex-direction:column; }
+#view-mam .xm-mam-card:hover, #view-mam .xm-mam-card.active { border-color:var(--xm-accent); box-shadow:0 0 0 1px rgba(59,130,246,.35); }
+#view-mam .xm-mam-thumb { position:relative; aspect-ratio:16/9; background:#05070c; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+#view-mam .xm-mam-thumb video { width:100%; height:100%; object-fit:cover; }
+#view-mam .xm-mam-dur { position:absolute; right:6px; bottom:6px; padding:2px 6px; border-radius:4px; background:rgba(0,0,0,.78); color:#fff; font-family:var(--xm-mono,monospace); font-size:10px; }
+#view-mam .xm-mam-body { padding:8px 10px; display:flex; flex-direction:column; gap:5px; }
+#view-mam .xm-mam-title { font-size:12px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#view-mam .xm-mam-meta { font-size:11px; color:var(--xm-muted); display:flex; justify-content:space-between; }
+
+#view-mam .xm-mam-player { width:100%; aspect-ratio:16/9; background:#05070c; border-radius:8px; display:block; }
+#view-mam .xm-mam-wave { width:100%; height:64px; border-radius:8px; border:1px solid var(--xm-border); background:#0b101b; cursor:pointer; display:block; margin-top:8px; }
+#view-mam .xm-mam-code { font-family:var(--xm-mono, monospace); font-size:11px; background:var(--xm-surface-2); border:1px solid var(--xm-border); border-radius:8px; padding:8px; word-break:break-all; margin-top:6px; }
+`;
+function loadClips() {
+  try {
+    const raw = localStorage.getItem(STORAGE_MAM);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+  }
+  return [
+    {
+      id: "demo-highlight-1",
+      title: "示例 · 精彩慢动作高光片段",
+      path: "/tmp/xmedia-clips/highlight-01.mp4",
+      sourceStream: "cam1",
+      startSec: 0,
+      endSec: 18,
+      durationSec: 18,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      tags: ["精彩瞬间", "慢动作", "9:16候选"],
+      rating: 5,
+      notes: "可通过上方「同步 MediaMTX 录像」自动载入真实录屏片段"
+    }
+  ];
+}
+const plugin = {
+  id: "mam",
+  title: "媒资剪辑库",
+  area: "sidebar",
+  group: "回放",
+  order: 32,
+  icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/><rect x="16" y="15" width="5" height="6" rx="1"/></svg>',
+  mount(el, ctx) {
+    var _a;
+    if (!document.getElementById("xm-mam-styles")) {
+      const style = document.createElement("style");
+      style.id = "xm-mam-styles";
+      style.textContent = MAM_STYLES;
+      document.head.appendChild(style);
+    }
+    let clips = loadClips();
+    let selectedId = ((_a = clips[0]) == null ? void 0 : _a.id) ?? "";
+    let query = "";
+    let activeTag = "";
+    let minRating = 0;
+    let sortBy = "newest";
+    let exportAspect = "9:16";
+    let focusX = 0.5;
+    let trimIn = 0;
+    let trimOut = 18;
+    const saveClips = () => {
+      try {
+        localStorage.setItem(STORAGE_MAM, JSON.stringify(clips));
+      } catch {
+      }
+    };
+    el.innerHTML = `
+      <div class="xm-mam-wrap">
+        <div class="panel xm-mam-head">
+          <div>
+            <h2 style="margin:0 0 4px">统一媒资剪辑库（MAM & Clip Library）</h2>
+            <div style="font-size:12px;color:var(--xm-muted)">集中管理录像与导出片段 · 波形定位 · 标签检索 · 9:16 / 1:1 竖屏智能裁切导出</div>
+          </div>
+          <div class="xm-mam-bar">
+            <button type="button" id="mam-sync-rec">↻ 同步 MediaMTX 录像</button>
+            <button type="button" id="mam-add-btn" class="secondary">+ 登记本地片段</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="xm-mam-bar">
+            <input id="mam-search" placeholder="搜索标题、路径、机位或标签…" style="flex:1;min-width:200px" />
+            <select id="mam-rating-filter">
+              <option value="0">全部评分</option>
+              <option value="4">4★ 及以上精选</option>
+              <option value="5">仅 5★ 高光</option>
+            </select>
+            <select id="mam-sort">
+              <option value="newest">按时间最新</option>
+              <option value="rating">按评分优先</option>
+              <option value="duration">按时长优先</option>
+            </select>
+            <span id="mam-count" style="font-size:12px;color:var(--xm-muted)">0 个片段</span>
+          </div>
+          <div class="xm-mam-tags" id="mam-tag-bar"></div>
+        </div>
+
+        <div class="xm-mam-layout">
+          <div class="xm-mam-grid" id="mam-grid"></div>
+
+          <div class="panel" id="mam-inspector">
+            <h3 style="margin:0 0 8px;font-size:14px" id="mam-ins-title">未选择片段</h3>
+            <video id="mam-video" class="xm-mam-player" controls preload="metadata"></video>
+            <canvas id="mam-wave" class="xm-mam-wave" width="520" height="64" title="点击波形快速定位"></canvas>
+            <div class="xm-mam-bar" style="margin-top:8px;font-size:12px">
+              <button type="button" id="mam-set-in" class="secondary">设入点 [In]</button>
+              <button type="button" id="mam-set-out" class="secondary">设出点 [Out]</button>
+              <span id="mam-trim-label" style="font-family:var(--xm-mono,monospace);color:var(--xm-muted)">00:00:00.00 - 00:00:18.00</span>
+            </div>
+
+            <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+              <div class="xm-mam-bar">
+                <input id="mam-edit-tags" placeholder="标签（逗号分隔，如 精彩瞬间, 三分）" style="flex:1" />
+                <select id="mam-edit-rating" style="width:92px">
+                  <option value="5">★★★★★</option>
+                  <option value="4">★★★★☆</option>
+                  <option value="3">★★★☆☆</option>
+                  <option value="2">★★☆☆☆</option>
+                  <option value="1">★☆☆☆☆</option>
+                </select>
+                <button type="button" id="mam-save-meta" class="secondary">保存标签</button>
+              </div>
+
+              <div style="border-top:1px solid var(--xm-border);padding-top:10px">
+                <div style="font-size:12px;font-weight:700;margin-bottom:6px">社媒竖屏 / 裁切导出（FFmpeg）</div>
+                <div class="xm-mam-bar">
+                  <select id="mam-aspect">
+                    <option value="9:16">9:16 竖屏 (1080×1920 抖音/Shorts)</option>
+                    <option value="1:1">1:1 方形 (1080×1080)</option>
+                    <option value="16:9">16:9 横屏 (1920×1080)</option>
+                  </select>
+                  <span style="font-size:11px;color:var(--xm-muted)">横向焦点</span>
+                  <input id="mam-focus" type="range" min="0" max="1" step="0.05" value="0.5" style="width:110px" />
+                  <span id="mam-focus-val" style="font-size:11px;font-family:var(--xm-mono,monospace)">50%</span>
+                </div>
+                <div class="xm-mam-bar" style="margin-top:8px">
+                  <input id="mam-out-path" style="flex:1" placeholder="导出路径" />
+                  <button type="button" id="mam-export-btn">▶ 裁切导出</button>
+                  <button type="button" id="mam-to-replay" class="secondary">⚡ 推入慢动作列表</button>
+                </div>
+                <div id="mam-vf-preview" class="xm-mam-code"></div>
+                <div id="mam-export-status" style="margin-top:6px;font-size:11px;color:var(--xm-muted)">选择画面比例与焦点位置后，点击「裁切导出」调用 FFmpeg 离线转码。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    const q = (sel) => el.querySelector(sel);
+    const videoEl = q("#mam-video");
+    const waveCanvas = q("#mam-wave");
+    const currentClip = () => clips.find((c) => c.id === selectedId) ?? clips[0];
+    const drawWaveform = (clip) => {
+      const ctx2d = waveCanvas.getContext("2d");
+      if (!ctx2d) return;
+      const w = waveCanvas.width;
+      const h = waveCanvas.height;
+      ctx2d.clearRect(0, 0, w, h);
+      ctx2d.fillStyle = "#0b101b";
+      ctx2d.fillRect(0, 0, w, h);
+      if (!clip) return;
+      const peaks = buildSyntheticWaveform(clip.id + clip.path, 96);
+      const dur = Math.max(0.1, clip.durationSec);
+      const inX = Math.min(dur, trimIn) / dur * w;
+      const outX = Math.min(dur, trimOut) / dur * w;
+      ctx2d.fillStyle = "rgba(59, 130, 246, 0.16)";
+      ctx2d.fillRect(inX, 0, Math.max(2, outX - inX), h);
+      const barW = w / peaks.length;
+      for (let i = 0; i < peaks.length; i += 1) {
+        const amp = peaks[i] ?? 0;
+        const bh = Math.max(4, amp * (h - 12));
+        const x = i * barW;
+        const inside = x >= inX && x <= outX;
+        ctx2d.fillStyle = inside ? "#38bdf8" : "#475569";
+        ctx2d.fillRect(x + 1, (h - bh) / 2, Math.max(1.5, barW - 2), bh);
+      }
+      const playX = Math.min(dur, videoEl.currentTime || 0) / dur * w;
+      ctx2d.fillStyle = "#ef4444";
+      ctx2d.fillRect(playX, 0, 2, h);
+    };
+    const updateExportPreview = (clip) => {
+      q("#mam-vf-preview").textContent = buildVerticalCropFilter(exportAspect, focusX);
+      if (clip) {
+        q("#mam-out-path").value = deriveAspectExportPath(clip.path, exportAspect);
+      }
+      q("#mam-trim-label").textContent = `${fmtTimecode(trimIn)} - ${fmtTimecode(trimOut)}`;
+    };
+    const renderInspector = () => {
+      const clip = currentClip();
+      if (!clip) {
+        q("#mam-ins-title").textContent = "未选择片段";
+        drawWaveform(void 0);
+        return;
+      }
+      selectedId = clip.id;
+      trimIn = clip.startSec;
+      trimOut = clip.endSec > clip.startSec ? clip.endSec : clip.durationSec;
+      q("#mam-ins-title").textContent = `${clip.title} (${clip.sourceStream})`;
+      if (clip.previewUrl) {
+        if (videoEl.src !== clip.previewUrl) videoEl.src = clip.previewUrl;
+      } else {
+        videoEl.removeAttribute("src");
+        videoEl.load();
+      }
+      q("#mam-edit-tags").value = clip.tags.join(", ");
+      q("#mam-edit-rating").value = String(clip.rating || 3);
+      updateExportPreview(clip);
+      drawWaveform(clip);
+    };
+    const renderList = () => {
+      const tagStats = collectMamTags(clips);
+      const tagBar = q("#mam-tag-bar");
+      tagBar.innerHTML = `<button type="button" class="xm-mam-tag ${activeTag === "" ? "active" : ""}" data-tag="">全部 (${clips.length})</button>` + tagStats.map(
+        (t) => `<button type="button" class="xm-mam-tag ${activeTag === t.tag ? "active" : ""}" data-tag="${escHtml(t.tag)}">#${escHtml(t.tag)} (${t.count})</button>`
+      ).join("");
+      tagBar.querySelectorAll("[data-tag]").forEach((b) => {
+        b.addEventListener("click", () => {
+          activeTag = b.dataset.tag ?? "";
+          renderList();
+        });
+      });
+      const filtered = filterMamClips(clips, { query, tag: activeTag, minRating, sortBy });
+      q("#mam-count").textContent = `${filtered.length} / ${clips.length} 个片段`;
+      const grid = q("#mam-grid");
+      if (filtered.length === 0) {
+        grid.innerHTML = '<div class="panel" style="font-size:12px;color:var(--xm-muted)">没有匹配筛选条件的媒资片段。</div>';
+        return;
+      }
+      grid.innerHTML = filtered.map(
+        (c) => `
+          <div class="xm-mam-card ${c.id === selectedId ? "active" : ""}" data-id="${escHtml(c.id)}">
+            <div class="xm-mam-thumb">
+              ${c.previewUrl ? `<video src="${escHtml(c.previewUrl)}" preload="metadata" muted></video>` : '<span style="font-size:11px;color:#64748b">🎬 本地/录像片段</span>'}
+              <span class="xm-mam-dur">${fmtTimecode(c.durationSec)}</span>
+            </div>
+            <div class="xm-mam-body">
+              <div class="xm-mam-title" title="${escHtml(c.title)}">${escHtml(c.title)}</div>
+              <div class="xm-mam-meta">
+                <span>${escHtml(c.sourceStream)}</span>
+                <span style="color:#f59e0b">${"★".repeat(Math.max(0, Math.min(5, c.rating)))}</span>
+              </div>
+              <div style="font-size:10px;color:var(--xm-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                ${c.tags.map((t) => `#${escHtml(t)}`).join(" ") || "无标签"}
+              </div>
+            </div>
+          </div>
+        `
+      ).join("");
+      grid.querySelectorAll(".xm-mam-card").forEach((card) => {
+        card.addEventListener("click", () => {
+          selectedId = card.dataset.id ?? "";
+          renderList();
+          renderInspector();
+        });
+      });
+    };
+    const syncRecordingsFromMtx = async () => {
+      const res = await ctx.call("mediamtx.recordings.list");
+      if (res.error || !Array.isArray(res.recordings)) {
+        q("#mam-export-status").textContent = "MediaMTX 离线或暂无录像，保留当前本地剪辑库";
+        return;
+      }
+      const existing = new Set(clips.map((c) => c.id));
+      let added = 0;
+      for (const rec of res.recordings) {
+        const name = rec.name ?? "stream";
+        for (const seg of rec.segments ?? []) {
+          const startIso = seg.start ?? (/* @__PURE__ */ new Date()).toISOString();
+          const id = `mtx-${name}-${startIso}`;
+          if (existing.has(id)) continue;
+          const dur = Math.max(1, Math.round(seg.duration ?? 30));
+          clips.unshift({
+            id,
+            title: `${name} · ${startIso.slice(11, 19)}`,
+            path: `./recordings/${name}/${startIso}.mp4`,
+            sourceStream: name,
+            startSec: 0,
+            endSec: dur,
+            durationSec: dur,
+            createdAt: startIso,
+            tags: ["录像", name],
+            rating: 3,
+            notes: "来自 MediaMTX 自动录制"
+          });
+          added += 1;
+        }
+      }
+      if (added > 0) {
+        saveClips();
+        selectedId = clips[0].id;
+      }
+      q("#mam-export-status").textContent = added > 0 ? `已从 MediaMTX 同步 ${added} 条录像片段` : "录像已是最新";
+      renderList();
+      renderInspector();
+    };
+    q("#mam-search").addEventListener("input", (e) => {
+      query = e.target.value;
+      renderList();
+    });
+    q("#mam-rating-filter").addEventListener("change", (e) => {
+      minRating = Number(e.target.value) || 0;
+      renderList();
+    });
+    q("#mam-sort").addEventListener("change", (e) => {
+      sortBy = e.target.value;
+      renderList();
+    });
+    q("#mam-sync-rec").addEventListener("click", () => {
+      void syncRecordingsFromMtx();
+    });
+    q("#mam-add-btn").addEventListener("click", () => {
+      const path = window.prompt("输入本地视频文件路径（如 /Users/demo/goal.mp4）：");
+      if (!path || !path.trim()) return;
+      const clean = path.trim();
+      const base = clean.split("/").pop() ?? clean;
+      const clip = {
+        id: `local-${Date.now()}`,
+        title: base,
+        path: clean,
+        sourceStream: "local",
+        startSec: 0,
+        endSec: 30,
+        durationSec: 30,
+        createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+        tags: ["本地素材"],
+        rating: 4,
+        notes: ""
+      };
+      clips = [clip, ...clips];
+      selectedId = clip.id;
+      saveClips();
+      renderList();
+      renderInspector();
+    });
+    waveCanvas.addEventListener("click", (ev) => {
+      const clip = currentClip();
+      if (!clip) return;
+      const rect = waveCanvas.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+      const sec = ratio * Math.max(0.1, clip.durationSec);
+      if (Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+        videoEl.currentTime = Math.min(videoEl.duration, sec);
+      }
+      drawWaveform(clip);
+    });
+    videoEl.addEventListener("timeupdate", () => drawWaveform(currentClip()));
+    q("#mam-set-in").addEventListener("click", () => {
+      const clip = currentClip();
+      if (!clip) return;
+      trimIn = Math.max(0, Math.min(trimOut - 0.5, videoEl.currentTime || 0));
+      clip.startSec = Number(trimIn.toFixed(2));
+      saveClips();
+      updateExportPreview(clip);
+      drawWaveform(clip);
+    });
+    q("#mam-set-out").addEventListener("click", () => {
+      const clip = currentClip();
+      if (!clip) return;
+      const cur = videoEl.currentTime || clip.durationSec;
+      trimOut = Math.max(trimIn + 0.5, cur);
+      clip.endSec = Number(trimOut.toFixed(2));
+      saveClips();
+      updateExportPreview(clip);
+      drawWaveform(clip);
+    });
+    q("#mam-save-meta").addEventListener("click", () => {
+      const clip = currentClip();
+      if (!clip) return;
+      clip.tags = parseTagInput(q("#mam-edit-tags").value);
+      clip.rating = Number(q("#mam-edit-rating").value) || 3;
+      saveClips();
+      renderList();
+      q("#mam-export-status").textContent = "✓ 已保存标签与评分";
+    });
+    q("#mam-aspect").addEventListener("change", (e) => {
+      exportAspect = e.target.value;
+      updateExportPreview(currentClip());
+    });
+    q("#mam-focus").addEventListener("input", (e) => {
+      focusX = Number(e.target.value);
+      q("#mam-focus-val").textContent = `${Math.round(focusX * 100)}%`;
+      updateExportPreview(currentClip());
+    });
+    q("#mam-export-btn").addEventListener("click", async () => {
+      const clip = currentClip();
+      if (!clip) return;
+      const outPath = q("#mam-out-path").value.trim();
+      const params = buildClipExportParams(clip, {
+        aspect: exportAspect,
+        focusX,
+        inSec: trimIn,
+        outSec: trimOut,
+        outputPath: outPath
+      });
+      const statusEl = q("#mam-export-status");
+      statusEl.textContent = `正在提交 ${exportAspect} 裁切转码任务…`;
+      const res = await ctx.call("xmedia.publish.start", params);
+      ctx.show(res);
+      statusEl.textContent = res.error ? `导出失败：${res.error.message ?? "请检查输入文件与 FFmpeg 引擎"}` : `✓ 已提交 ${exportAspect} 裁切导出任务 → ${String(params.output)}`;
+    });
+    q("#mam-to-replay").addEventListener("click", async () => {
+      const clip = currentClip();
+      if (!clip) return;
+      const res = await ctx.call("mediamtx.replay.playlist.add", {
+        title: clip.title,
+        path: clip.sourceStream,
+        startSec: trimIn,
+        endSec: trimOut,
+        speed: 0.5
+      });
+      ctx.show(res);
+      q("#mam-export-status").textContent = res.error ? `推入失败：${res.error.message ?? "慢动作通道未就绪"}` : `✓ 已将「${clip.title}」推入慢动作播单`;
+    });
+    renderList();
+    renderInspector();
+  }
+};
+export {
+  plugin as default
+};
