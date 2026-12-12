@@ -1,0 +1,1014 @@
+// 多机位导播切换台（Vision Mixer）+ 广播级音频调音台（Audio Mixer & EBU R128 LUFS）+ OBS WebSocket v5 联动。
+import type { UiPanelDef, XMediaContext } from '../types.js'
+import { escHtml } from './lib/agent-md.js'
+import { MediaSlot, type EndpointsWire } from './lib/media-slot.js'
+import {
+  OBS_OP,
+  TRANSITION_KINDS,
+  VISION_LAYOUTS,
+  buildObsIdentify,
+  buildObsRequest,
+  buildVisionFilterComplex,
+  computeObsAuthChallenge,
+  createInitialMixerState,
+  cutDirectlyToProgram,
+  cutToReplay,
+  parseObsMessage,
+  returnFromReplay,
+  selectPreview,
+  syncMixerSources,
+  takePreviewToProgram,
+  type RawPathWire,
+  type TransitionKind,
+  type VisionLayout,
+  type VisionMixerState,
+} from './lib/mixer-core.js'
+import {
+  FADER_MAX_DB,
+  FADER_MIN_DB,
+  LOUDNESS_STANDARDS,
+  LUFS_WORKLET_CODE,
+  MIN_DB,
+  classifyLoudnessZone,
+  computeMomentaryLufs,
+  computeRmsDb,
+  computeTruePeakDbtp,
+  createDefaultAudioStrips,
+  formatDb,
+  formatLufs,
+  gainDbToLinear,
+  resolveEffectiveChannelGain,
+  type AudioChannelStrip,
+  type LoudnessMetrics,
+  type LoudnessStandardId,
+} from './lib/audio-lufs.js'
+
+const MIXER_STYLES = `
+#view-mixer .xm-mx-wrap { display:flex; flex-direction:column; gap:12px; }
+#view-mixer .xm-mx-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; }
+#view-mixer .xm-mx-tally { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; }
+#view-mixer .xm-mx-pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; font-weight:600; font-family:var(--xm-mono, monospace); font-size:11px; border:1px solid var(--xm-border); background:var(--xm-surface-2); }
+#view-mixer .xm-mx-pill.pvw { border-color:rgba(34,197,94,.45); color:#22c55e; background:rgba(34,197,94,.08); }
+#view-mixer .xm-mx-pill.pgm { border-color:rgba(239,68,68,.55); color:#ef4444; background:rgba(239,68,68,.1); }
+#view-mixer .xm-mx-pill.replay { border-color:rgba(245,158,11,.55); color:#f59e0b; background:rgba(245,158,11,.12); }
+
+#view-mixer .xm-mx-tabs { display:inline-flex; gap:4px; padding:4px; border-radius:10px; background:var(--xm-surface-2); border:1px solid var(--xm-border); align-self:flex-start; }
+#view-mixer .xm-mx-tab { border:none; background:transparent; color:var(--xm-muted); padding:6px 14px; border-radius:7px; font-size:12px; font-weight:600; cursor:pointer; transition:all .15s; }
+#view-mixer .xm-mx-tab.active { background:var(--xm-accent); color:#fff; }
+
+#view-mixer .xm-mx-pane { display:none; flex-direction:column; gap:12px; }
+#view-mixer .xm-mx-pane.active { display:flex; }
+
+#view-mixer .xm-mx-monitors { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; }
+@media (max-width: 960px) { #view-mixer .xm-mx-monitors { grid-template-columns:1fr; } }
+
+#view-mixer .xm-mx-mon { position:relative; border-radius:12px; overflow:hidden; background:#090b10; border:2px solid var(--xm-border); display:flex; flex-direction:column; }
+#view-mixer .xm-mx-mon.pvw { border-color:#22c55e; box-shadow:0 0 0 1px rgba(34,197,94,.25); }
+#view-mixer .xm-mx-mon.pgm { border-color:#ef4444; box-shadow:0 0 0 1px rgba(239,68,68,.28); }
+#view-mixer .xm-mx-mon-bar { display:flex; align-items:center; justify-content:space-between; padding:6px 10px; background:rgba(15,18,26,.92); font-size:12px; color:#e5e7eb; border-bottom:1px solid rgba(255,255,255,.08); }
+#view-mixer .xm-mx-mon-tag { font-weight:700; letter-spacing:.04em; padding:2px 7px; border-radius:4px; font-size:11px; }
+#view-mixer .xm-mx-mon.pvw .xm-mx-mon-tag { background:#16a34a; color:#fff; }
+#view-mixer .xm-mx-mon.pgm .xm-mx-mon-tag { background:#dc2626; color:#fff; }
+#view-mixer .xm-mx-stage { position:relative; aspect-ratio:16/9; background:#05070c; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+#view-mixer .xm-mx-stage video { width:100%; height:100%; object-fit:contain; display:block; }
+#view-mixer .xm-mx-empty { color:#64748b; font-size:12px; text-align:center; padding:12px; }
+#view-mixer .xm-mx-pip-ghost { position:absolute; width:28%; aspect-ratio:16/9; border:2px dashed #38bdf8; background:rgba(56,189,248,.14); border-radius:4px; pointer-events:none; display:none; align-items:center; justify-content:center; font-size:10px; font-weight:700; color:#e0f2fe; }
+#view-mixer .xm-mx-pip-ghost.show { display:flex; }
+
+#view-mixer .xm-mx-ctrl { display:grid; grid-template-columns:1.2fr 1fr 1.2fr; gap:12px; align-items:center; }
+@media (max-width: 1080px) { #view-mixer .xm-mx-ctrl { grid-template-columns:1fr; } }
+#view-mixer .xm-mx-btn-row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+#view-mixer .xm-mx-cut { background:#dc2626; color:#fff; border-color:#dc2626; font-weight:700; min-width:96px; }
+#view-mixer .xm-mx-auto { background:#2563eb; color:#fff; border-color:#2563eb; font-weight:700; min-width:110px; }
+#view-mixer .xm-mx-tbar { display:flex; flex-direction:column; gap:4px; }
+#view-mixer .xm-mx-tbar input[type=range] { width:100%; accent-color:var(--xm-accent); }
+
+#view-mixer .xm-mx-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(195px, 1fr)); gap:10px; }
+#view-mixer .xm-mx-src { padding:10px 12px; border-radius:10px; border:1px solid var(--xm-border); background:var(--xm-surface-2); display:flex; flex-direction:column; gap:8px; cursor:pointer; transition:border-color .15s, transform .1s; }
+#view-mixer .xm-mx-src:hover { border-color:var(--xm-accent); }
+#view-mixer .xm-mx-src.is-pvw { border-color:#22c55e; box-shadow:inset 0 0 0 1px rgba(34,197,94,.4); }
+#view-mixer .xm-mx-src.is-pgm { border-color:#ef4444; box-shadow:inset 0 0 0 1px rgba(239,68,68,.5); }
+#view-mixer .xm-mx-src-top { display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:12px; font-weight:600; }
+#view-mixer .xm-mx-src-meta { font-size:11px; color:var(--xm-muted); display:flex; justify-content:space-between; }
+
+#view-mixer .xm-mx-layouts { display:flex; flex-wrap:wrap; gap:6px; }
+#view-mixer .xm-mx-layout-btn { padding:5px 10px; font-size:12px; border-radius:7px; border:1px solid var(--xm-border); background:var(--xm-surface-2); color:var(--xm-text); cursor:pointer; }
+#view-mixer .xm-mx-layout-btn.active { border-color:var(--xm-accent); background:rgba(59,130,246,.16); color:var(--xm-accent); font-weight:600; }
+#view-mixer .xm-mx-code { font-family:var(--xm-mono, monospace); font-size:11px; background:var(--xm-surface-2); border:1px solid var(--xm-border); border-radius:8px; padding:8px 10px; overflow-x:auto; white-space:pre-wrap; word-break:break-all; color:var(--xm-text); }
+
+/* Audio Mixer & LUFS */
+#view-mixer .xm-au-top { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:10px; }
+@media (max-width: 820px) { #view-mixer .xm-au-top { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+#view-mixer .xm-au-kpi { padding:10px 12px; border-radius:10px; border:1px solid var(--xm-border); background:var(--xm-surface-2); display:flex; flex-direction:column; gap:4px; }
+#view-mixer .xm-au-kpi-lbl { font-size:11px; color:var(--xm-muted); }
+#view-mixer .xm-au-kpi-val { font-family:var(--xm-mono, monospace); font-size:18px; font-weight:700; }
+#view-mixer .xm-au-zone-ok { color:#22c55e; }
+#view-mixer .xm-au-zone-hot { color:#f59e0b; }
+#view-mixer .xm-au-zone-clip { color:#ef4444; }
+#view-mixer .xm-au-zone-quiet { color:#64748b; }
+
+#view-mixer .xm-au-meter-bar { height:12px; border-radius:6px; background:var(--xm-surface-2); border:1px solid var(--xm-border); overflow:hidden; position:relative; }
+#view-mixer .xm-au-meter-fill { height:100%; width:0%; background:linear-gradient(90deg, #22c55e 0%, #84cc16 65%, #f59e0b 82%, #ef4444 96%); transition:width 80ms linear; }
+
+#view-mixer .xm-au-console { display:grid; grid-template-columns:repeat(auto-fill, minmax(152px, 1fr)); gap:10px; }
+#view-mixer .xm-au-strip { padding:10px; border-radius:10px; border:1px solid var(--xm-border); background:var(--xm-surface-2); display:flex; flex-direction:column; gap:8px; }
+#view-mixer .xm-au-strip.is-active { border-color:rgba(34,197,94,.5); }
+#view-mixer .xm-au-strip.is-muted { opacity:.72; }
+#view-mixer .xm-au-strip-head { display:flex; justify-content:space-between; align-items:center; gap:4px; font-size:12px; font-weight:600; }
+#view-mixer .xm-au-vbar { height:6px; border-radius:3px; background:rgba(148,163,184,.18); overflow:hidden; }
+#view-mixer .xm-au-vbar > i { display:block; height:100%; width:0%; background:#22c55e; transition:width 80ms linear; }
+#view-mixer .xm-au-flags { display:flex; gap:4px; }
+#view-mixer .xm-au-flag { flex:1; padding:4px 0; font-size:11px; font-weight:700; border-radius:6px; border:1px solid var(--xm-border); background:transparent; color:var(--xm-muted); cursor:pointer; }
+#view-mixer .xm-au-flag.on-mute { background:#dc2626; color:#fff; border-color:#dc2626; }
+#view-mixer .xm-au-flag.on-solo { background:#f59e0b; color:#111827; border-color:#f59e0b; }
+#view-mixer .xm-au-flag.on-afv { background:#16a34a; color:#fff; border-color:#16a34a; }
+
+/* OBS Sync */
+#view-mixer .xm-obs-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+#view-mixer .xm-obs-scenes { display:flex; flex-wrap:wrap; gap:8px; }
+#view-mixer .xm-obs-scene { padding:6px 12px; border-radius:8px; border:1px solid var(--xm-border); background:var(--xm-surface-2); cursor:pointer; font-size:12px; }
+#view-mixer .xm-obs-scene.pgm { border-color:#ef4444; color:#ef4444; font-weight:700; }
+#view-mixer .xm-obs-scene.pvw { border-color:#22c55e; color:#22c55e; font-weight:700; }
+`
+
+interface ObsState {
+  ws: WebSocket | null
+  connected: boolean
+  statusText: string
+  scenes: string[]
+  currentPgm: string
+  currentPvw: string
+  autoSync: boolean
+}
+
+const plugin: UiPanelDef = {
+  id: 'mixer',
+  title: '导播与调音台',
+  area: 'sidebar',
+  group: '媒体面',
+  order: 15,
+  icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="9" height="7" rx="1"/><rect x="13" y="3" width="9" height="7" rx="1"/><line x1="6" y1="14" x2="6" y2="21"/><line x1="12" y1="14" x2="12" y2="21"/><line x1="18" y1="14" x2="18" y2="21"/><circle cx="6" cy="17" r="1.5"/><circle cx="12" cy="19" r="1.5"/><circle cx="18" cy="15.5" r="1.5"/></svg>',
+  mount(el: HTMLElement, ctx: XMediaContext) {
+    if (!document.getElementById('xm-mixer-styles')) {
+      const style = document.createElement('style')
+      style.id = 'xm-mixer-styles'
+      style.textContent = MIXER_STYLES
+      document.head.appendChild(style)
+    }
+
+    el.innerHTML = `
+      <div class="xm-mx-wrap">
+        <div class="panel xm-mx-head">
+          <div>
+            <h2 style="margin:0 0 4px">导播与调音台</h2>
+            <div class="xm-mx-tally" id="mx-tally-strip"></div>
+          </div>
+          <div class="xm-mx-btn-row">
+            <button type="button" id="mx-replay-btn" class="secondary">⚡ 切入慢动作 (pgm-replay)</button>
+            <button type="button" id="mx-refresh-btn" class="secondary">↻ 刷新信号源</button>
+          </div>
+        </div>
+
+        <div class="xm-mx-tabs" role="tablist">
+          <button type="button" class="xm-mx-tab active" data-tab="vision">🎬 导播切换台</button>
+          <button type="button" class="xm-mx-tab" data-tab="audio">🎚 音频调音台 & LUFS</button>
+          <button type="button" class="xm-mx-tab" data-tab="obs">🔗 OBS 联动 & 输出</button>
+        </div>
+
+        <!-- TAB 1: Vision Mixer -->
+        <div class="xm-mx-pane active" id="mx-pane-vision">
+          <div class="xm-mx-monitors">
+            <div class="xm-mx-mon pvw">
+              <div class="xm-mx-mon-bar">
+                <span><span class="xm-mx-mon-tag">PVW 预监</span> <strong id="mx-pvw-name">—</strong></span>
+                <span id="mx-pvw-meta" style="font-family:var(--xm-mono,monospace);font-size:11px;color:#94a3b8">idle</span>
+              </div>
+              <div class="xm-mx-stage" id="mx-pvw-stage">
+                <div class="xm-mx-empty">点击下方机位卡加载到 PVW</div>
+              </div>
+            </div>
+            <div class="xm-mx-mon pgm">
+              <div class="xm-mx-mon-bar">
+                <span><span class="xm-mx-mon-tag">PGM 节目输出</span> <strong id="mx-pgm-name">—</strong></span>
+                <span id="mx-pgm-meta" style="font-family:var(--xm-mono,monospace);font-size:11px;color:#94a3b8">idle</span>
+              </div>
+              <div class="xm-mx-stage" id="mx-pgm-stage">
+                <div class="xm-mx-empty">暂无 PGM 直播信号</div>
+                <div class="xm-mx-pip-ghost" id="mx-pip-ghost">PiP · PVW</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel xm-mx-ctrl">
+            <div class="xm-mx-btn-row">
+              <button type="button" id="mx-cut-btn" class="xm-mx-cut">⚡ CUT 硬切</button>
+              <button type="button" id="mx-auto-btn" class="xm-mx-auto">▶ AUTO 转场</button>
+              <select id="mx-trans-kind" aria-label="转场效果"></select>
+              <input id="mx-trans-ms" type="number" min="100" max="3000" step="50" value="450" style="width:76px" title="转场时长 (ms)" />
+              <span style="font-size:11px;color:var(--xm-muted)">ms</span>
+            </div>
+            <div class="xm-mx-tbar">
+              <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--xm-muted)">
+                <span>T-Bar 手动推杆</span>
+                <span id="mx-tbar-val">0%</span>
+              </div>
+              <input id="mx-tbar" type="range" min="0" max="100" value="0" />
+            </div>
+            <div class="xm-mx-layouts" id="mx-layouts"></div>
+          </div>
+
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <h3 style="margin:0;font-size:14px">多机位信号矩阵（单击进 PVW · 双击直接切 PGM）</h3>
+              <span id="mx-src-count" style="font-size:12px;color:var(--xm-muted)">0 路信号</span>
+            </div>
+            <div class="xm-mx-grid" id="mx-source-grid"></div>
+          </div>
+
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+              <h3 style="margin:0;font-size:14px">FFmpeg 合成推流（输出至 MediaMTX）</h3>
+              <div class="xm-mx-btn-row">
+                <input id="mx-out-path" value="pgm-live" style="width:130px" placeholder="输出路径" />
+                <select id="mx-out-res">
+                  <option value="1920x1080">1080p (1920×1080)</option>
+                  <option value="1280x720">720p (1280×720)</option>
+                </select>
+                <button type="button" id="mx-pub-start">▶ 启动合成推流</button>
+                <button type="button" id="mx-pub-stop" class="secondary">■ 停止合成</button>
+              </div>
+            </div>
+            <div id="mx-filter-preview" class="xm-mx-code"></div>
+            <div id="mx-pub-status" style="margin-top:6px;font-size:12px;color:var(--xm-muted)">待机中 — 使用标准 FFmpeg overlay / hstack / xstack 滤镜链输出到 pgm-live</div>
+          </div>
+        </div>
+
+        <!-- TAB 2: Audio Mixer & LUFS -->
+        <div class="xm-mx-pane" id="mx-pane-audio">
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+              <div class="xm-mx-btn-row">
+                <h3 style="margin:0;font-size:14px">EBU R128 / ITU-R BS.1770 响度表</h3>
+                <select id="au-std-select"></select>
+                <span id="au-zone-badge" class="xm-mx-pill">静音 / 待机</span>
+              </div>
+              <div class="xm-mx-btn-row">
+                <button type="button" id="au-engine-btn">🎙 启动 Web Audio 监测</button>
+                <button type="button" id="au-reset-btn" class="secondary">↺ 重置积分响度</button>
+                <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px">
+                  <input type="checkbox" id="au-limiter-chk" checked /> 真峰值限幅 (-1 dBTP)
+                </label>
+              </div>
+            </div>
+
+            <div class="xm-au-top">
+              <div class="xm-au-kpi">
+                <span class="xm-au-kpi-lbl">瞬时响度 Momentary (400ms)</span>
+                <span class="xm-au-kpi-val" id="au-kpi-m">-∞ LUFS</span>
+              </div>
+              <div class="xm-au-kpi">
+                <span class="xm-au-kpi-lbl">短期响度 Short-Term (3s)</span>
+                <span class="xm-au-kpi-val" id="au-kpi-s">-∞ LUFS</span>
+              </div>
+              <div class="xm-au-kpi">
+                <span class="xm-au-kpi-lbl">积分响度 Integrated</span>
+                <span class="xm-au-kpi-val" id="au-kpi-i">-∞ LUFS</span>
+              </div>
+              <div class="xm-au-kpi">
+                <span class="xm-au-kpi-lbl">真峰值 True Peak</span>
+                <span class="xm-au-kpi-val" id="au-kpi-tp">-∞ dBTP</span>
+              </div>
+            </div>
+
+            <div style="margin-top:10px">
+              <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--xm-muted);margin-bottom:4px">
+                <span>Master Bus 立体声电平</span>
+                <span id="au-master-db">0.0 dB</span>
+              </div>
+              <div class="xm-au-meter-bar"><div class="xm-au-meter-fill" id="au-master-fill"></div></div>
+              <div style="margin-top:8px;display:flex;align-items:center;gap:10px">
+                <span style="font-size:12px;color:var(--xm-muted);min-width:74px">总控推子</span>
+                <input id="au-master-fader" type="range" min="${FADER_MIN_DB}" max="${FADER_MAX_DB}" step="0.5" value="0" style="flex:1" />
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <h3 style="margin:0;font-size:14px">多轨通道推子（支持 Mute / Solo / AFV 声画跟随）</h3>
+              <span style="font-size:11px;color:var(--xm-muted)">开启 AFV 后，仅当前 PGM 画面对应音轨发声</span>
+            </div>
+            <div class="xm-au-console" id="au-console"></div>
+          </div>
+        </div>
+
+        <!-- TAB 3: OBS WebSocket v5 Sync -->
+        <div class="xm-mx-pane" id="mx-pane-obs">
+          <div class="panel">
+            <h3 style="margin:0 0 8px;font-size:14px">OBS Studio WebSocket v5 双向联动</h3>
+            <div class="xm-obs-row">
+              <input id="obs-url" value="ws://127.0.0.1:4455" style="min-width:220px" placeholder="ws://127.0.0.1:4455" />
+              <input id="obs-pwd" type="password" placeholder="密码（若 OBS 未设密码可留空）" style="min-width:200px" />
+              <button type="button" id="obs-conn-btn">连接 OBS</button>
+              <button type="button" id="obs-disc-btn" class="secondary">断开</button>
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px">
+                <input type="checkbox" id="obs-autosync" checked /> 切台自动同步 OBS Studio Mode
+              </label>
+            </div>
+            <div id="obs-status" style="margin-top:8px;font-size:12px;color:var(--xm-muted)">未连接 — 在 OBS「工具 → WebSocket 服务器设置」启用 v5 接口（默认端口 4455）</div>
+          </div>
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <h3 style="margin:0;font-size:14px">OBS 场景列表（单击设预监 · 双击切输出）</h3>
+              <button type="button" id="obs-refresh-scenes" class="secondary">↻ 刷新场景</button>
+            </div>
+            <div id="obs-scenes" class="xm-obs-scenes">
+              <span style="font-size:12px;color:var(--xm-muted)">连接 OBS 后自动加载场景列表</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    `
+
+    // ── State & DOM refs ──────────────────────────────────────────────────
+    let state: VisionMixerState = createInitialMixerState([])
+    let endpoints: EndpointsWire = { hls: null, webrtc: null, playback: null }
+    let publishJobId: string | null = null
+    const pvwSlot = new MediaSlot()
+    const pgmSlot = new MediaSlot()
+    let attachedPvw = ''
+    let attachedPgm = ''
+
+    // Audio engine state
+    let standardId: LoudnessStandardId = 'ebu-r128'
+    let strips: AudioChannelStrip[] = createDefaultAudioStrips([])
+    let masterGainDb = 0
+    let audioCtx: AudioContext | null = null
+    let masterGainNode: GainNode | null = null
+    let limiterNode: DynamicsCompressorNode | null = null
+    let workletNode: AudioWorkletNode | null = null
+    let fallbackAnalyser: AnalyserNode | null = null
+    let mediaElSource: MediaElementAudioSourceNode | null = null
+    let connectedVideoEl: HTMLVideoElement | null = null
+    let fallbackRaf = 0
+    let workletBlobUrl: string | null = null
+    let metrics: LoudnessMetrics = {
+      momentaryLufs: MIN_DB,
+      shortTermLufs: MIN_DB,
+      integratedLufs: MIN_DB,
+      truePeakDbtp: MIN_DB,
+      zone: 'quiet',
+    }
+
+    // OBS state
+    const obs: ObsState = {
+      ws: null,
+      connected: false,
+      statusText: '未连接',
+      scenes: [],
+      currentPgm: '',
+      currentPvw: '',
+      autoSync: true,
+    }
+
+    const q = <T extends HTMLElement>(sel: string) => el.querySelector(sel) as T
+
+    // ── Sub-tab switching ─────────────────────────────────────────────────
+    el.querySelectorAll<HTMLButtonElement>('.xm-mx-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.tab
+        el.querySelectorAll('.xm-mx-tab').forEach((b) => b.classList.toggle('active', b === btn))
+        el.querySelectorAll('.xm-mx-pane').forEach((p) => {
+          p.classList.toggle('active', p.id === `mx-pane-${target}`)
+        })
+      })
+    })
+
+    // Populate selects
+    const transSel = q<HTMLSelectElement>('#mx-trans-kind')
+    transSel.innerHTML = TRANSITION_KINDS.map(
+      (t) => `<option value="${t.id}">${escHtml(t.label)}</option>`,
+    ).join('')
+    transSel.value = state.transition
+
+    const stdSel = q<HTMLSelectElement>('#au-std-select')
+    stdSel.innerHTML = Object.values(LOUDNESS_STANDARDS)
+      .map((s) => `<option value="${s.id}">${escHtml(s.label)}</option>`)
+      .join('')
+    stdSel.value = standardId
+
+    // ── Vision Mixer Rendering ────────────────────────────────────────────
+    const updatePipGhost = (): void => {
+      const ghost = q<HTMLDivElement>('#mx-pip-ghost')
+      const isPip = state.layout.startsWith('pip-')
+      ghost.classList.toggle('show', isPip)
+      if (!isPip) return
+      ghost.style.top = state.layout.endsWith('tr') || state.layout.endsWith('tl') ? '8%' : 'auto'
+      ghost.style.bottom = state.layout.endsWith('br') || state.layout.endsWith('bl') ? '8%' : 'auto'
+      ghost.style.left = state.layout.endsWith('bl') || state.layout.endsWith('tl') ? '6%' : 'auto'
+      ghost.style.right = state.layout.endsWith('br') || state.layout.endsWith('tr') ? '6%' : 'auto'
+      ghost.textContent = `PiP · ${state.pvwPath || 'PVW'}`
+    }
+
+    const updateFilterPreview = (): void => {
+      const [wStr, hStr] = q<HTMLSelectElement>('#mx-out-res').value.split('x')
+      const w = Number(wStr) || 1920
+      const h = Number(hStr) || 1080
+      const fc = buildVisionFilterComplex(state.layout, w, h, { pipScale: state.pipScale })
+      q<HTMLDivElement>('#mx-filter-preview').textContent = fc
+    }
+
+    const attachMonitor = (which: 'pvw' | 'pgm', path: string): void => {
+      const isPvw = which === 'pvw'
+      const stage = q<HTMLDivElement>(isPvw ? '#mx-pvw-stage' : '#mx-pgm-stage')
+      const metaEl = q<HTMLSpanElement>(isPvw ? '#mx-pvw-meta' : '#mx-pgm-meta')
+      const nameEl = q<HTMLElement>(isPvw ? '#mx-pvw-name' : '#mx-pgm-name')
+      const slot = isPvw ? pvwSlot : pgmSlot
+      nameEl.textContent = path || '—'
+
+      if (!path || (!endpoints.webrtc && !endpoints.hls)) {
+        slot.teardown()
+        if (isPvw) attachedPvw = ''
+        else attachedPgm = ''
+        metaEl.textContent = 'offline'
+        return
+      }
+      if ((isPvw && attachedPvw === path) || (!isPvw && attachedPgm === path)) return
+
+      const empty = stage.querySelector('.xm-mx-empty')
+      if (empty) empty.remove()
+      const ghost = stage.querySelector('.xm-mx-pip-ghost')
+
+      slot.attachLive(stage, ghost, path, endpoints, {
+        onTransport: (t) => {
+          metaEl.textContent = t.toUpperCase()
+        },
+        onFps: (fps) => {
+          metaEl.textContent = `${slot.transport.toUpperCase()} · ${fps} fps`
+        },
+        onError: (msg) => {
+          metaEl.textContent = msg.slice(0, 28)
+        },
+      })
+
+      if (slot.video) {
+        slot.video.muted = isPvw || !audioCtx
+        if (!isPvw && audioCtx) bindPgmVideoToAudio(slot.video)
+      }
+      if (isPvw) attachedPvw = path
+      else attachedPgm = path
+    }
+
+    const renderVision = (): void => {
+      const tally = q<HTMLDivElement>('#mx-tally-strip')
+      const layoutLabel = VISION_LAYOUTS.find((l) => l.id === state.layout)?.label ?? state.layout
+      tally.innerHTML = `
+        <span class="xm-mx-pill pvw">PVW: ${escHtml(state.pvwPath || '—')}</span>
+        <span class="xm-mx-pill pgm">PGM: ${escHtml(state.pgmPath || '—')}</span>
+        <span class="xm-mx-pill">布局: ${escHtml(layoutLabel)}</span>
+        ${state.inReplay ? '<span class="xm-mx-pill replay">⚡ 慢动作回放输出中</span>' : ''}
+      `
+
+      const replayBtn = q<HTMLButtonElement>('#mx-replay-btn')
+      replayBtn.textContent = state.inReplay
+        ? `↩ 切回主信号 (${state.prevPgmPath || 'cam1'})`
+        : '⚡ 切入慢动作 (pgm-replay)'
+
+      const layoutsEl = q<HTMLDivElement>('#mx-layouts')
+      layoutsEl.innerHTML = VISION_LAYOUTS.map(
+        (l) => `<button type="button" class="xm-mx-layout-btn ${l.id === state.layout ? 'active' : ''}" data-layout="${l.id}" title="${escHtml(l.description)}">${escHtml(l.label)}</button>`,
+      ).join('')
+      layoutsEl.querySelectorAll<HTMLButtonElement>('[data-layout]').forEach((b) => {
+        b.addEventListener('click', () => {
+          state = { ...state, layout: b.dataset.layout as VisionLayout }
+          renderVision()
+        })
+      })
+
+      const grid = q<HTMLDivElement>('#mx-source-grid')
+      q<HTMLSpanElement>('#mx-src-count').textContent = `${state.sources.length} 路信号`
+      if (state.sources.length === 0) {
+        grid.innerHTML = '<div style="font-size:12px;color:var(--xm-muted)">暂无活跃 MediaMTX 流路径。可先在「直播与推流台」启动推流，再点击「刷新信号源」。</div>'
+      } else {
+        grid.innerHTML = state.sources
+          .map((s) => {
+            const isPvw = s.path === state.pvwPath
+            const isPgm = s.path === state.pgmPath
+            const cls = isPgm ? 'is-pgm' : isPvw ? 'is-pvw' : ''
+            const badge = isPgm ? '🔴 PGM' : isPvw ? '🟢 PVW' : s.ready ? '● READY' : '○ IDLE'
+            return `
+              <div class="xm-mx-src ${cls}" data-path="${escHtml(s.path)}">
+                <div class="xm-mx-src-top">
+                  <span>${escHtml(s.label)}</span>
+                  <span style="font-size:11px">${badge}</span>
+                </div>
+                <div class="xm-mx-src-meta">
+                  <span>路径: ${escHtml(s.path)}</span>
+                  <span>读者: ${s.readers}</span>
+                </div>
+                <div class="xm-mx-btn-row">
+                  <button type="button" class="secondary" data-act="pvw" data-path="${escHtml(s.path)}" style="padding:3px 8px;font-size:11px">设 PVW</button>
+                  <button type="button" class="secondary" data-act="pgm" data-path="${escHtml(s.path)}" style="padding:3px 8px;font-size:11px">切 PGM</button>
+                </div>
+              </div>
+            `
+          })
+          .join('')
+
+        grid.querySelectorAll<HTMLElement>('.xm-mx-src').forEach((card) => {
+          const p = card.dataset.path ?? ''
+          card.addEventListener('click', (ev) => {
+            const target = ev.target as HTMLElement
+            const act = target.dataset.act
+            if (act === 'pgm') {
+              applyProgramSwitch(cutDirectlyToProgram(state, p))
+              return
+            }
+            state = selectPreview(state, p)
+            renderVision()
+            syncObsPreviewIfEnabled(p)
+          })
+          card.addEventListener('dblclick', () => {
+            applyProgramSwitch(cutDirectlyToProgram(state, p))
+          })
+        })
+      }
+
+      attachMonitor('pvw', state.pvwPath)
+      attachMonitor('pgm', state.pgmPath)
+      updatePipGhost()
+      updateFilterPreview()
+      applyAudioFollowVideo()
+    }
+
+    const applyProgramSwitch = (next: VisionMixerState): void => {
+      state = next
+      renderVision()
+      syncObsTransitionIfEnabled(state.pgmPath)
+    }
+
+    // ── Audio Mixer & EBU R128 Engine ─────────────────────────────────────
+    const updateLoudnessUi = (m: LoudnessMetrics): void => {
+      metrics = m
+      const zone = classifyLoudnessZone(m.shortTermLufs, m.truePeakDbtp, standardId)
+      metrics.zone = zone
+      q<HTMLElement>('#au-kpi-m').textContent = formatLufs(m.momentaryLufs)
+      q<HTMLElement>('#au-kpi-s').textContent = formatLufs(m.shortTermLufs)
+      q<HTMLElement>('#au-kpi-i').textContent = formatLufs(m.integratedLufs)
+      q<HTMLElement>('#au-kpi-tp').textContent =
+        m.truePeakDbtp <= -70 ? '-∞ dBTP' : `${m.truePeakDbtp.toFixed(1)} dBTP`
+
+      const badge = q<HTMLElement>('#au-zone-badge')
+      const zoneLabels: Record<LoudnessMetrics['zone'], string> = {
+        quiet: '偏低 / 待机',
+        ok: '✓ 符合广电规范',
+        hot: '⚠ 响度偏高',
+        clip: '✕ 峰值超标 (CLIP)',
+      }
+      badge.textContent = zoneLabels[zone]
+      badge.className = `xm-mx-pill xm-au-zone-${zone}`
+
+      const pct = Math.max(0, Math.min(100, ((m.momentaryLufs + 60) / 60) * 100))
+      q<HTMLDivElement>('#au-master-fill').style.width = `${pct.toFixed(1)}%`
+    }
+
+    const applyAudioFollowVideo = (): void => {
+      if (masterGainNode && audioCtx) {
+        masterGainNode.gain.setTargetAtTime(gainDbToLinear(masterGainDb), audioCtx.currentTime, 0.02)
+      }
+      renderAudioConsole()
+    }
+
+    const renderAudioConsole = (): void => {
+      const container = q<HTMLDivElement>('#au-console')
+      container.innerHTML = strips
+        .map((s) => {
+          const eff = resolveEffectiveChannelGain(s, strips, state.pgmPath)
+          const active = eff > 0
+          const cls = `${active ? 'is-active' : ''} ${s.muted ? 'is-muted' : ''}`
+          const barPct = active ? Math.max(6, Math.min(100, ((s.gainDb + 60) / 72) * 100)) : 0
+          return `
+            <div class="xm-au-strip ${cls}" data-id="${escHtml(s.id)}">
+              <div class="xm-au-strip-head">
+                <span title="${escHtml(s.sourcePath)}">${escHtml(s.label)}</span>
+                <span style="font-size:10px;color:${active ? '#22c55e' : 'var(--xm-muted)'}">${active ? 'ON' : 'OFF'}</span>
+              </div>
+              <div class="xm-au-vbar"><i style="width:${barPct.toFixed(0)}%"></i></div>
+              <div style="font-size:11px;display:flex;justify-content:space-between;color:var(--xm-muted)">
+                <span>增益</span>
+                <span style="font-family:var(--xm-mono,monospace)">${formatDb(s.gainDb)}</span>
+              </div>
+              <input type="range" data-ctl="gain" min="${FADER_MIN_DB}" max="${FADER_MAX_DB}" step="0.5" value="${s.gainDb}" />
+              <div style="font-size:11px;display:flex;justify-content:space-between;color:var(--xm-muted)">
+                <span>声像 Pan</span>
+                <span>${s.pan === 0 ? 'C' : s.pan < 0 ? `L${Math.round(Math.abs(s.pan) * 100)}` : `R${Math.round(s.pan * 100)}`}</span>
+              </div>
+              <input type="range" data-ctl="pan" min="-1" max="1" step="0.05" value="${s.pan}" />
+              <div class="xm-au-flags">
+                <button type="button" class="xm-au-flag ${s.muted ? 'on-mute' : ''}" data-flag="muted">M</button>
+                <button type="button" class="xm-au-flag ${s.solo ? 'on-solo' : ''}" data-flag="solo">S</button>
+                <button type="button" class="xm-au-flag ${s.afv ? 'on-afv' : ''}" data-flag="afv" title="Audio-Follow-Video">AFV</button>
+              </div>
+            </div>
+          `
+        })
+        .join('')
+
+      container.querySelectorAll<HTMLElement>('.xm-au-strip').forEach((card) => {
+        const id = card.dataset.id
+        const findStrip = () => strips.find((x) => x.id === id)
+        card.querySelector<HTMLInputElement>('[data-ctl="gain"]')?.addEventListener('input', (e) => {
+          const s = findStrip()
+          if (!s) return
+          s.gainDb = Number((e.target as HTMLInputElement).value)
+          renderAudioConsole()
+        })
+        card.querySelector<HTMLInputElement>('[data-ctl="pan"]')?.addEventListener('input', (e) => {
+          const s = findStrip()
+          if (!s) return
+          s.pan = Number((e.target as HTMLInputElement).value)
+          renderAudioConsole()
+        })
+        card.querySelectorAll<HTMLButtonElement>('[data-flag]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const s = findStrip()
+            if (!s) return
+            const flag = btn.dataset.flag as 'muted' | 'solo' | 'afv'
+            s[flag] = !s[flag]
+            renderAudioConsole()
+          })
+        })
+      })
+    }
+
+    const bindPgmVideoToAudio = (video: HTMLVideoElement): void => {
+      if (!audioCtx || !masterGainNode || connectedVideoEl === video) return
+      try {
+        video.crossOrigin = 'anonymous'
+        video.muted = false
+        mediaElSource = audioCtx.createMediaElementSource(video)
+        mediaElSource.connect(masterGainNode)
+        connectedVideoEl = video
+      } catch {
+        // Video element may already be bound or cross-origin restricted; keep metering resilient
+      }
+    }
+
+    const startAudioEngine = async (): Promise<void> => {
+      if (audioCtx) {
+        await audioCtx.resume()
+        if (pgmSlot.video) bindPgmVideoToAudio(pgmSlot.video)
+        return
+      }
+      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      audioCtx = new Ctx()
+      masterGainNode = audioCtx.createGain()
+      masterGainNode.gain.value = gainDbToLinear(masterGainDb)
+
+      limiterNode = audioCtx.createDynamicsCompressor()
+      limiterNode.threshold.value = -1
+      limiterNode.knee.value = 0
+      limiterNode.ratio.value = 20
+      limiterNode.attack.value = 0.001
+      limiterNode.release.value = 0.08
+
+      masterGainNode.connect(limiterNode)
+
+      const btn = q<HTMLButtonElement>('#au-engine-btn')
+      if (audioCtx.audioWorklet) {
+        try {
+          const blob = new Blob([LUFS_WORKLET_CODE], { type: 'application/javascript' })
+          workletBlobUrl = URL.createObjectURL(blob)
+          await audioCtx.audioWorklet.addModule(workletBlobUrl)
+          workletNode = new AudioWorkletNode(audioCtx, 'xmedia-lufs-processor')
+          workletNode.port.onmessage = (ev: MessageEvent<Partial<LoudnessMetrics>>) => {
+            const d = ev.data
+            updateLoudnessUi({
+              momentaryLufs: d.momentaryLufs ?? MIN_DB,
+              shortTermLufs: d.shortTermLufs ?? MIN_DB,
+              integratedLufs: d.integratedLufs ?? MIN_DB,
+              truePeakDbtp: d.truePeakDbtp ?? MIN_DB,
+              zone: 'quiet',
+            })
+          }
+          limiterNode.connect(workletNode)
+          workletNode.connect(audioCtx.destination)
+          btn.textContent = '● AudioWorklet 监测中'
+        } catch {
+          startFallbackAnalyser()
+          btn.textContent = '● Analyser 监测中'
+        }
+      } else {
+        startFallbackAnalyser()
+        btn.textContent = '● Analyser 监测中'
+      }
+
+      if (pgmSlot.video) bindPgmVideoToAudio(pgmSlot.video)
+    }
+
+    const startFallbackAnalyser = (): void => {
+      if (!audioCtx || !limiterNode) return
+      fallbackAnalyser = audioCtx.createAnalyser()
+      fallbackAnalyser.fftSize = 2048
+      limiterNode.connect(fallbackAnalyser)
+      fallbackAnalyser.connect(audioCtx.destination)
+      const buf = new Float32Array(fallbackAnalyser.fftSize)
+      const tick = () => {
+        if (!fallbackAnalyser) return
+        fallbackAnalyser.getFloatTimeDomainData(buf)
+        const mLufs = computeMomentaryLufs(buf)
+        const tp = computeTruePeakDbtp(buf)
+        const rms = computeRmsDb(buf)
+        updateLoudnessUi({
+          momentaryLufs: mLufs,
+          shortTermLufs: rms,
+          integratedLufs: rms,
+          truePeakDbtp: tp,
+          zone: 'quiet',
+        })
+        fallbackRaf = requestAnimationFrame(tick)
+      }
+      fallbackRaf = requestAnimationFrame(tick)
+    }
+
+    // ── OBS WebSocket v5 Client ───────────────────────────────────────────
+    const renderObsScenes = (): void => {
+      q<HTMLElement>('#obs-status').textContent = obs.statusText
+      const box = q<HTMLDivElement>('#obs-scenes')
+      if (!obs.connected) {
+        box.innerHTML = '<span style="font-size:12px;color:var(--xm-muted)">连接 OBS 后自动加载场景列表</span>'
+        return
+      }
+      if (obs.scenes.length === 0) {
+        box.innerHTML = '<span style="font-size:12px;color:var(--xm-muted)">OBS 中暂无场景</span>'
+        return
+      }
+      box.innerHTML = obs.scenes
+        .map((name) => {
+          const cls = name === obs.currentPgm ? 'pgm' : name === obs.currentPvw ? 'pvw' : ''
+          return `<button type="button" class="xm-obs-scene ${cls}" data-scene="${escHtml(name)}">${escHtml(name)}</button>`
+        })
+        .join('')
+      box.querySelectorAll<HTMLButtonElement>('[data-scene]').forEach((b) => {
+        const sceneName = b.dataset.scene ?? ''
+        b.addEventListener('click', () => {
+          sendObs(buildObsRequest('SetCurrentPreviewScene', { sceneName }))
+          obs.currentPvw = sceneName
+          renderObsScenes()
+        })
+        b.addEventListener('dblclick', () => {
+          sendObs(buildObsRequest('SetCurrentProgramScene', { sceneName }))
+          obs.currentPgm = sceneName
+          renderObsScenes()
+        })
+      })
+    }
+
+    const sendObs = (payload: unknown): void => {
+      if (obs.ws && obs.ws.readyState === WebSocket.OPEN) {
+        obs.ws.send(JSON.stringify(payload))
+      }
+    }
+
+    const syncObsPreviewIfEnabled = (path: string): void => {
+      if (!obs.connected || !obs.autoSync) return
+      if (obs.scenes.includes(path)) {
+        sendObs(buildObsRequest('SetCurrentPreviewScene', { sceneName: path }))
+      }
+    }
+
+    const syncObsTransitionIfEnabled = (path: string): void => {
+      if (!obs.connected || !obs.autoSync) return
+      if (obs.scenes.includes(path)) {
+        sendObs(buildObsRequest('SetCurrentProgramScene', { sceneName: path }))
+      } else {
+        sendObs(buildObsRequest('TriggerStudioModeTransition'))
+      }
+    }
+
+    const connectObs = (): void => {
+      disconnectObs()
+      const url = q<HTMLInputElement>('#obs-url').value.trim() || 'ws://127.0.0.1:4455'
+      const pwd = q<HTMLInputElement>('#obs-pwd').value
+      obs.statusText = `正在连接 ${url}…`
+      renderObsScenes()
+      try {
+        const ws = new WebSocket(url)
+        obs.ws = ws
+        ws.addEventListener('message', async (ev: MessageEvent<string>) => {
+          const msg = parseObsMessage(ev.data)
+          if (!msg) return
+          if (msg.op === OBS_OP.Hello) {
+            const authObj = msg.d['authentication'] as { challenge?: string; salt?: string } | undefined
+            if (authObj?.challenge && authObj?.salt) {
+              const token = await computeObsAuthChallenge(pwd, authObj.salt, authObj.challenge)
+              sendObs(buildObsIdentify(token))
+            } else {
+              sendObs(buildObsIdentify())
+            }
+          } else if (msg.op === OBS_OP.Identified) {
+            obs.connected = true
+            obs.statusText = `已连接 OBS WebSocket v5 (${url})`
+            sendObs(buildObsRequest('GetSceneList', undefined, 'get-scenes'))
+            renderObsScenes()
+          } else if (msg.op === OBS_OP.RequestResponse) {
+            if (msg.d['requestId'] === 'get-scenes') {
+              const data = (msg.d['responseData'] ?? {}) as {
+                scenes?: Array<{ sceneName?: string }>
+                currentProgramSceneName?: string
+                currentPreviewSceneName?: string
+              }
+              obs.scenes = (data.scenes ?? [])
+                .map((s) => s.sceneName ?? '')
+                .filter(Boolean)
+                .reverse()
+              obs.currentPgm = data.currentProgramSceneName ?? ''
+              obs.currentPvw = data.currentPreviewSceneName ?? ''
+              renderObsScenes()
+            }
+          }
+        })
+        ws.addEventListener('error', () => {
+          obs.connected = false
+          obs.statusText = `连接失败：请确认 OBS 已启动且 WebSocket v5 监听在 ${url}`
+          renderObsScenes()
+        })
+        ws.addEventListener('close', () => {
+          obs.connected = false
+          if (obs.ws === ws) obs.ws = null
+          obs.statusText = 'OBS 连接已断开'
+          renderObsScenes()
+        })
+      } catch (e) {
+        obs.statusText = `连接异常：${e instanceof Error ? e.message : String(e)}`
+        renderObsScenes()
+      }
+    }
+
+    const disconnectObs = (): void => {
+      if (obs.ws) {
+        try { obs.ws.close() } catch { /* ignore */ }
+        obs.ws = null
+      }
+      obs.connected = false
+      obs.statusText = '未连接'
+      renderObsScenes()
+    }
+
+    // ── Host RPC Discovery & FFmpeg Publish ───────────────────────────────
+    const refreshSources = async (): Promise<void> => {
+      const [epRes, pathRes] = await Promise.all([
+        ctx.call<{ endpoints?: EndpointsWire }>('mediamtx.endpoints'),
+        ctx.call<{ paths?: RawPathWire[] }>('mediamtx.paths.list'),
+      ])
+      if (!epRes.error && epRes.endpoints) endpoints = epRes.endpoints
+      const rawPaths = !pathRes.error && Array.isArray(pathRes.paths) ? pathRes.paths : []
+      state = state.sources.length === 0
+        ? createInitialMixerState(rawPaths, q<HTMLInputElement>('#mx-out-path').value.trim() || 'pgm-live')
+        : syncMixerSources(state, rawPaths)
+
+      if (rawPaths.length > 0 && strips.every((s) => !rawPaths.some((p) => p.name === s.sourcePath))) {
+        strips = createDefaultAudioStrips(rawPaths.map((p) => p.name))
+      }
+      renderVision()
+    }
+
+    const startCompositePublish = async (): Promise<void> => {
+      const outPath = q<HTMLInputElement>('#mx-out-path').value.trim() || 'pgm-live'
+      const [wStr, hStr] = q<HTMLSelectElement>('#mx-out-res').value.split('x')
+      const width = Number(wStr) || 1920
+      const height = Number(hStr) || 1080
+      const filterComplex = buildVisionFilterComplex(state.layout, width, height, { pipScale: state.pipScale })
+      const inputPath = state.pgmPath || 'cam1'
+      const jobId = `mixer-${Date.now()}`
+      const statusEl = q<HTMLDivElement>('#mx-pub-status')
+      statusEl.textContent = `正在启动合成推流 → ${outPath}…`
+
+      const res = await ctx.call<{ jobId?: string }>('xmedia.publish.start', {
+        jobId,
+        input: `rtsp://127.0.0.1:8554/${inputPath}`,
+        path: outPath,
+        filterComplex,
+        width,
+        height,
+        fps: 30,
+        videoCodec: 'libx264',
+        audioCodec: 'aac',
+      })
+      ctx.show(res)
+      if (res.error) {
+        statusEl.textContent = `启动失败：${res.error.message ?? '请确认 MediaMTX 与输入流已就绪'}`
+      } else {
+        publishJobId = res.jobId ?? jobId
+        statusEl.textContent = `● 正在推流至 ${outPath} (job: ${publishJobId})`
+      }
+    }
+
+    const stopCompositePublish = async (): Promise<void> => {
+      const statusEl = q<HTMLDivElement>('#mx-pub-status')
+      if (!publishJobId) {
+        statusEl.textContent = '当前没有运行中的合成推流任务'
+        return
+      }
+      const res = await ctx.call('xmedia.publish.stop', { jobId: publishJobId })
+      ctx.show(res)
+      publishJobId = null
+      statusEl.textContent = '合成推流已停止'
+    }
+
+    // ── Event bindings ────────────────────────────────────────────────────
+    q<HTMLButtonElement>('#mx-refresh-btn').addEventListener('click', () => { void refreshSources() })
+    q<HTMLButtonElement>('#mx-replay-btn').addEventListener('click', () => {
+      applyProgramSwitch(state.inReplay ? returnFromReplay(state) : cutToReplay(state, 'pgm-replay'))
+    })
+    q<HTMLButtonElement>('#mx-cut-btn').addEventListener('click', () => {
+      applyProgramSwitch(takePreviewToProgram(state))
+    })
+    q<HTMLButtonElement>('#mx-auto-btn').addEventListener('click', () => {
+      const ms = Math.max(100, Math.min(3000, Number(q<HTMLInputElement>('#mx-trans-ms').value) || 450))
+      const pgmStage = q<HTMLDivElement>('#mx-pgm-stage')
+      pgmStage.style.transition = `opacity ${ms}ms ease`
+      pgmStage.style.opacity = '0.25'
+      setTimeout(() => {
+        applyProgramSwitch(takePreviewToProgram(state))
+        pgmStage.style.opacity = '1'
+      }, Math.round(ms / 2))
+    })
+
+    const tbar = q<HTMLInputElement>('#mx-tbar')
+    const tbarVal = q<HTMLSpanElement>('#mx-tbar-val')
+    tbar.addEventListener('input', () => {
+      const v = Number(tbar.value)
+      tbarVal.textContent = `${v}%`
+      if (v >= 100) {
+        applyProgramSwitch(takePreviewToProgram(state))
+        tbar.value = '0'
+        tbarVal.textContent = '0%'
+      }
+    })
+
+    transSel.addEventListener('change', () => {
+      state = { ...state, transition: transSel.value as TransitionKind }
+    })
+    q<HTMLSelectElement>('#mx-out-res').addEventListener('change', updateFilterPreview)
+    q<HTMLButtonElement>('#mx-pub-start').addEventListener('click', () => { void startCompositePublish() })
+    q<HTMLButtonElement>('#mx-pub-stop').addEventListener('click', () => { void stopCompositePublish() })
+
+    // Audio events
+    stdSel.addEventListener('change', () => {
+      standardId = stdSel.value as LoudnessStandardId
+      updateLoudnessUi(metrics)
+    })
+    q<HTMLButtonElement>('#au-engine-btn').addEventListener('click', () => { void startAudioEngine() })
+    q<HTMLButtonElement>('#au-reset-btn').addEventListener('click', () => {
+      workletNode?.port.postMessage({ type: 'reset' })
+      updateLoudnessUi({ momentaryLufs: MIN_DB, shortTermLufs: MIN_DB, integratedLufs: MIN_DB, truePeakDbtp: MIN_DB, zone: 'quiet' })
+    })
+    q<HTMLInputElement>('#au-master-fader').addEventListener('input', (e) => {
+      masterGainDb = Number((e.target as HTMLInputElement).value)
+      q<HTMLElement>('#au-master-db').textContent = formatDb(masterGainDb)
+      applyAudioFollowVideo()
+    })
+    q<HTMLInputElement>('#au-limiter-chk').addEventListener('change', (e) => {
+      if (!limiterNode) return
+      const on = (e.target as HTMLInputElement).checked
+      limiterNode.threshold.value = on ? -1 : 0
+      limiterNode.ratio.value = on ? 20 : 1
+    })
+
+    // OBS events
+    q<HTMLButtonElement>('#obs-conn-btn').addEventListener('click', connectObs)
+    q<HTMLButtonElement>('#obs-disc-btn').addEventListener('click', disconnectObs)
+    q<HTMLButtonElement>('#obs-refresh-scenes').addEventListener('click', () => {
+      sendObs(buildObsRequest('GetSceneList', undefined, 'get-scenes'))
+    })
+    q<HTMLInputElement>('#obs-autosync').addEventListener('change', (e) => {
+      obs.autoSync = (e.target as HTMLInputElement).checked
+    })
+
+    // Initial render & discovery
+    renderVision()
+    renderAudioConsole()
+    void refreshSources()
+
+    const unsubView = ctx.on<{ id?: string }>('xmedia:view-activated', (p) => {
+      if (p?.id === 'mixer') void refreshSources()
+    })
+
+    // Store cleanup handle on element for unmount
+    ;(el as HTMLElement & { __mxCleanup?: () => void }).__mxCleanup = () => {
+      unsubView()
+      pvwSlot.teardown()
+      pgmSlot.teardown()
+      disconnectObs()
+      if (fallbackRaf) cancelAnimationFrame(fallbackRaf)
+      if (workletBlobUrl) URL.revokeObjectURL(workletBlobUrl)
+      if (audioCtx) void audioCtx.close()
+    }
+  },
+  unmount(el: HTMLElement) {
+    ;(el as HTMLElement & { __mxCleanup?: () => void }).__mxCleanup?.()
+  },
+}
+
+export default plugin
