@@ -2,8 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 //
-// xmedia-bake — the PRODUCT-OWNED offline HTML→MP4 bake CLI (HyperFrames
-// aligned), spawned by xmedia-bridge for `bake.start` jobs.
+// xmedia-bake — the PRODUCT-OWNED offline HTML→MP4 bake CLI, spawned by
+// xmedia-bridge for `bake.start` jobs.
 //
 // The pipeline wiring follows xmedia-kit's examples/html_bake.cc (CEF OSR with
 // the VirtualTime bake clock → GlElementComposer element-to-texture → GlScene
@@ -17,7 +17,7 @@
 //   * cooperative cancellation on SIGTERM (partial output + chunk files are
 //     removed, exit code 3),
 //   * explicit exit codes: 0 ok / 1 failure / 2 usage / 3 cancelled,
-//   * `--audio 0` to skip the audio leg (default on, HyperFrames contract).
+//   * `--audio 0` to skip the audio leg (default on).
 //
 // macOS CEF contract: Chromium relaunches this binary as --type=... child
 // processes, and the host must run inside a .app bundle (assembled by the kit's
@@ -472,7 +472,7 @@ int main(int argc, char** argv) {
     const auto frame = layer.last_frame();
     auto elements = layer.SnapshotElements().entries();
     if (args.hf_seconds) {
-      // HyperFrames unit contract: data-start/duration/end are SECONDS.
+      // Seconds unit contract: data-start/duration/end are in SECONDS.
       for (auto& e : elements) {
         e.start_ms *= 1000;
         e.duration_ms *= 1000;
@@ -619,7 +619,7 @@ int main(int argc, char** argv) {
       return kExitFailure;
     }
 
-    // Audio stream (HyperFrames audio contract): a deterministic mixdown of
+    // Audio stream: a deterministic mixdown of
     // the page's audio/media elements. `--audio 0` skips the leg entirely.
     int audio_stream = -1;
     FFmpegAudioEncoder aac_encoder;

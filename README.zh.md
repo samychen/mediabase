@@ -43,7 +43,7 @@ pnpm run verify:base   # 对已启动的 host 做中性冒烟
   - 已会 TypeScript / 基本 React → `docs/LEARNING-PATH.zh.md`
   - 以 C++ 为主、弱前端 → `docs/LEARNING-PATH.cpp.zh.md`
 - **把工具暴露给外部 agent**：`docs/MCP.zh.md` —— MCP Streamable HTTP 端点（`POST /mcp`）、stdio 桥、Claude/Cursor 接入
-- **仓内产品层实例**：`product/xmedia/`（C++20 转码/推流服务，已并入 MediaMTX 流服务管理与 HF Studio 创作工作台）、`product/highlight/`（视频高光引擎）—— 产品叠在基座上（各自的 `@scope` + 产品 bundle + 独立身份），基座零改动；见各自 `README.zh.md`
+- **仓内产品层实例**：`product/xmedia/`（C++20 转码/推流服务，已并入 MediaMTX 流服务管理与 Xmedia Studio 创作工作台）、`product/highlight/`（视频高光引擎）—— 产品叠在基座上（各自的 `@scope` + 产品 bundle + 独立身份），基座零改动；见各自 `README.zh.md`
 
 ## 仓库内产品层：xmedia
 
@@ -94,7 +94,7 @@ pnpm run verify:compose  # 组合门禁
 pnpm test                # MEDIABASE_NO_BROWSER=1 可跳过浏览器
 pnpm run package         # Electron（无引擎资源）
 
-# 产品层（product/xmedia，原生 C++ 后端 + MediaMTX 流服务 + HF Studio）
+# 产品层（product/xmedia，原生 C++ 后端 + MediaMTX 流服务 + Xmedia Studio）
 pnpm run host:xmedia         # 转码服务宿主 + 页面（:3092）
 pnpm run verify:xmedia       # 端到端冒烟（fake engine）
 

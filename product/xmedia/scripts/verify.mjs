@@ -638,11 +638,11 @@ try {
     }
   }
 
-  // ---- HF Studio web app (its own loopback server; the browser connects
+  // ---- Xmedia Studio web app (its own loopback server; the browser connects
   // directly — the host hands out the URL and never proxies studio bytes) ------
   {
     const studioUrl = (await rpc.call('xmedia.studio.url'))?.url
-    checks.expect('HF Studio 入口 URL 指向 loopback',
+    checks.expect('Xmedia Studio 入口 URL 指向 loopback',
       typeof studioUrl === 'string' && studioUrl.startsWith('http://127.0.0.1:'),
       JSON.stringify(studioUrl))
     const pyOk = spawnSync('python3', ['--version'], { stdio: 'ignore' }).status === 0
@@ -658,7 +658,7 @@ try {
         catch (e) { lastErr = e }
         if (projects?.status !== 200) await new Promise((r) => setTimeout(r, 250))
       }
-      checks.expect('HF Studio /api/projects 可达(浏览器直连边界)',
+      checks.expect('Xmedia Studio /api/projects 可达(浏览器直连边界)',
         projects?.status === 200,
         projects === null ? `fetch failed: ${lastErr?.message}` : `HTTP ${projects.status} at ${studioUrl}api/projects`)
     } else {
@@ -856,7 +856,7 @@ try {
     /source === ["']{2}/.test(pluginSrc['stream.js']) &&
     pluginSrc['stream.js'].includes('params = { name, record, source }') &&
     pluginSrc['stream.js'].includes('本地推流请用「实时预览」'))
-  checks.expect('studio 插件含 HF Studio 入口区', pluginSrc['studio.js'].includes('HF Studio 编辑器'))
+  checks.expect('studio 插件含 Xmedia Studio 入口区', pluginSrc['studio.js'].includes('Xmedia Studio 编辑器'))
   checks.expect('页面用 <video> 播放,不再有 MJPEG 帧订阅',
     pluginSrc['live.js'].includes('<video') && !all.includes('xmedia.frames'))
   checks.expect('页面不含 C++ 引擎自检区块与 snapshot 抓帧',

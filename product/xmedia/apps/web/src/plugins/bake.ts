@@ -32,7 +32,7 @@ const plugin: UiPanelDef = {
     el.innerHTML = `
       <header class="view-head">
         <h1>HTML 烘焙</h1>
-        <p>离线出片 · HyperFrames 对齐。页面经 CEF 离屏渲染 + GL 元素合成为 MP4，确定性 VirtualTime 时钟逐帧烘焙，输出可复现。
+        <p>离线出片 · 声明式 HTML 合成。页面经 CEF 离屏渲染 + GL 元素合成为 MP4，确定性 VirtualTime 时钟逐帧烘焙，输出可复现。
           需要 <strong>xmedia-bake</strong> 工具链（XMEDIA_BUILD_CEF=1 构建）；未构建时本区调用会得到明确的拒绝说明。
           成片经 <code>/api/xmedia.bake.&lt;jobId&gt;</code> 拉取路由回放。</p>
       </header>
@@ -57,7 +57,7 @@ const plugin: UiPanelDef = {
           <span class="label">宽</span><input id="bake-width" size="6" value="1280">
           <span class="label">高</span><input id="bake-height" size="6" value="720">
           <label class="label"><input type="checkbox" id="bake-audio" checked> 音频</label>
-          <label class="label"><input type="checkbox" id="bake-hf"> HF 秒制时序</label>
+          <label class="label"><input type="checkbox" id="bake-hf"> 秒制时序（秒为单位）</label>
         </div>
         <video id="bake-video" controls style="display:none; margin-top:12px"></video>
         <pre id="bake-state" style="margin-top: 12px">尚未启动烘焙任务</pre>

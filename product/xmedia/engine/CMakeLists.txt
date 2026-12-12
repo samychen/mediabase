@@ -131,7 +131,7 @@ if(XMEDIA_DEPS_LIBDIR)
       INSTALL_RPATH "${XMEDIA_DEPS_LIBDIR}")
 endif()
 
-# xmedia-bake — the offline HTML→MP4 bake CLI (HyperFrames aligned). It is a
+# xmedia-bake — the offline HTML→MP4 bake CLI. It is a
 # PRODUCT-owned executable that consumes the kit's CEF/GL/transcode layers as
 # library targets and is spawned by the bridge for `bake.start` jobs.
 #

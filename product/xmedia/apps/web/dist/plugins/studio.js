@@ -1,6 +1,6 @@
 const plugin = {
   id: "studio",
-  title: "HF Studio",
+  title: "Xmedia Studio",
   area: "sidebar",
   group: "工具",
   order: 40,
@@ -11,8 +11,8 @@ const plugin = {
     const query = rawToken !== null ? `?token=${encodeURIComponent(rawToken)}` : "";
     el.innerHTML = `
       <header class="view-head">
-        <h1>HF Studio 编辑器</h1>
-        <p>HyperFrames 对齐创作工作台：独立 Python 进程（stdlib HTTP 服务器，仅绑 127.0.0.1）。
+        <h1>Xmedia Studio 编辑器</h1>
+        <p>视频创作工作台：独立 Python 进程（stdlib HTTP 服务器，仅绑 127.0.0.1）。
           浏览器直连 Studio，<strong>宿主不代理其字节</strong>；导出经本产品的烘焙管线（xmedia-bake）。</p>
       </header>
 

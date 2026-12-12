@@ -48,7 +48,7 @@ product/     in-repo product layers built ON the base — self-contained trees w
              their own scope, bundles, apps, scripts and tests (never imported by
              @mediabase/*; the root workspace shares one install). Two shipped:
              xmedia (C++20 transcode service, with the MediaMTX bridge/plugins
-             and HF Studio merged in) and highlight (Python sidecar for highlight detection).
+             and Xmedia Studio merged in) and highlight (Python sidecar for highlight detection).
              Root scripts are per product: *:xmedia, *:highlight.
 ```
 

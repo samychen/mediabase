@@ -1,4 +1,4 @@
-// product/xmedia / scripts / sync-studio.mjs — vendor the HF Studio slice
+// product/xmedia / scripts / sync-studio.mjs — vendor the Xmedia Studio slice
 // from the xmedia-kit checkout into studio/ (server + UI + assets).
 //
 // WHY vendored (highlight's engine-copy precedent, rather than
@@ -243,7 +243,7 @@ function syncOnce() {
   }
   const commit = upstreamCommit()
   writeFileSync(SYNC_JSON, `${JSON.stringify({
-    comment: 'HF Studio 切片的同步副本——上游 kit 是唯一真源：改上游 → 重跑 sync-studio → 提交 diff。机械变换（T3 品牌捕获 CORE 接缝 / T2 机器路径守卫）见脚本头注释，--check 闸门盯漂移。',
+    comment: 'Xmedia Studio 切片的同步副本——上游 kit 是唯一真源：改上游 → 重跑 sync-studio → 提交 diff。机械变换（T3 品牌捕获 CORE 接缝 / T2 机器路径守卫）见脚本头注释，--check 闸门盯漂移。',
     upstream: kitSource,
     upstreamCommit: commit,
     syncedAt: new Date().toISOString(),

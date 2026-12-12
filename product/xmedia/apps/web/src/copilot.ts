@@ -81,7 +81,7 @@ const VIEW_TITLES: Record<string, string> = {
   sync: '同步回放',
   bake: 'HTML 烘焙',
   config: '流服务配置',
-  studio: 'HF Studio',
+  studio: 'Xmedia Studio',
   engine: '引擎与指标',
 }
 
@@ -1352,7 +1352,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
       const map: Record<string, string> = {
         实时转码推流: 'live', 实时预览: 'live', 转码监控: 'monitor', 流服务控制台: 'stream',
         录像回放: 'player', 同步回放: 'sync', 'HTML 烘焙': 'bake', HTML烘焙: 'bake',
-        流服务配置: 'config', 'HF Studio': 'studio', HFStudio: 'studio', 引擎与指标: 'engine',
+        流服务配置: 'config', 'Xmedia Studio': 'studio', XmediaStudio: 'studio', Studio: 'studio', 引擎与指标: 'engine',
       }
       const target = map[navMatch[1]!] ?? 'live'
       ctx.activate(target)

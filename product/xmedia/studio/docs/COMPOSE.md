@@ -96,32 +96,26 @@ python3 tools/xmedia.py storyboard problem-solution \
 - **HDR / Motion Blur / VFX chain（data-vfx-chain）**：评估暂不实现——
   shader transitions 已覆盖大部分视觉过渡；HDR 编码管线与 per-pixel
   效果链属于渲染核心扩展，待渲染确定性专项收尾后评估。
-- **HeyGen 生态绑定项**（Avatar presenter / HeyGen Video 1 / HeyGen
-  Voice / Share for review 云评审）：明确不做——依赖 HeyGen 账号体系
-  与云服务，与本仓库本地/开源定位冲突。替代路径：口型播报可接开源
-  TTS+口型方案；评审分享用产物文件 + 常规渠道。
+- **第三方云服务绑定项**（云端数字人播报 / 商业闭源音视频生成 / 云评审）：明确不做——依赖第三方账号体系与云服务，与本仓库本地/开源定位冲突。替代路径：口型播报可接开源 TTS+口型方案；评审分享用产物文件 + 常规渠道。
 
-**Studio app 文档站四页对齐评估**（2026-11-17，对齐
-同类视频创作 Studio 的 /first-video、/reference-video、
-/brand-kits 三页；读片/网站扫描等云侧能力依赖 HeyGen 账号体系，结论
-沿用上节"明确不做"）：
+**Studio 本地能力边界评估**（2026-11-17，覆盖项目引导、参考视频拆解与品牌套件三类场景；依赖外部账号体系的云侧能力沿用上节"明确不做"）：
 
-| Studio app 能力 | xmedia-kit 现状 | 差距 / 替代路径 |
+| Studio 能力项 | xmedia-kit 现状 | 差距 / 替代路径 |
 |---|---|---|
-| Studio app 桌面应用（Electron，描述→agent 建片→改） | `studio.py --serve` 本地浏览器 UI（Ask AI 对话 + 时间轴 + 预览，Playwright e2e 10 项） | 形态差异：浏览器版 vs 桌面版；CEF 壳可选 |
-| Studio app Home：项目管理（一句话 + Arc + 受众/音乐 → 建片）+ chat 主界面（agent 主导，Framey 引导） | **已支持**：`studio.py --serve --home`——项目管理页（一句话 + Arc 下拉[5 个商业叙事 Arc] + 受众/音乐 → `/api/project/create` → storyboard 骨架 → 项目目录 spec+contract → 项目列表 `/api/projects`，存 `~/.xmedia/projects/`）；已有项目时根路径直接 302 进最近编辑的项目（管理页仍可从 `/home` 或左栏「项目」进入；左栏「新建视频」用 `blank:true` 直接建空白工程留在编辑器）；chat 主界面化已升格：**对话面板常驻左栏第一面板**（默认 active，五面板 对话/场景/脚本/分镜/源码，fab 浮层移除，Ctrl/⌘+K 聚焦输入）；**agent 后端通用化**：`XMEDIA_AGENT_CMD`（JSON 数组/shell 串）接入任意 agent CLI（CodeBuddy/DeepSeek/aider 即插即用，XMEDIA_AGENT_NAME 显示名），CodeBuddy 已实测接入；**规则引擎 8 类高频指令**（副标题/场景色/转场/动画/插场景/模板场景/BGM 音量） | 部分：灵感 feed 不做（云社区） |
+| 桌面/浏览器工作台（描述→agent 建片→改） | `studio.py --serve` 本地浏览器 UI（Ask AI 对话 + 时间轴 + 预览，Playwright e2e 10 项） | 形态差异：浏览器版 vs 桌面版；CEF 壳可选 |
+| Studio Home：项目管理（一句话 + Arc + 受众/音乐 → 建片）+ chat 主界面（agent 主导） | **已支持**：`studio.py --serve --home`——项目管理页（一句话 + Arc 下拉[5 个商业叙事 Arc] + 受众/音乐 → `/api/project/create` → storyboard 骨架 → 项目目录 spec+contract → 项目列表 `/api/projects`，存 `~/.xmedia/projects/`）；已有项目时根路径直接 302 进最近编辑的项目（管理页仍可从 `/home` 或左栏「项目」进入；左栏「新建视频」用 `blank:true` 直接建空白工程留在编辑器）；chat 主界面化已升格：**对话面板常驻左栏第一面板**（默认 active，五面板 对话/场景/脚本/分镜/源码，fab 浮层移除，Ctrl/⌘+K 聚焦输入）；**agent 后端通用化**：`XMEDIA_AGENT_CMD`（JSON 数组/shell 串）接入任意 agent CLI（CodeBuddy/DeepSeek/aider 即插即用，XMEDIA_AGENT_NAME 显示名），CodeBuddy 已实测接入；**规则引擎 8 类高频指令**（副标题/场景色/转场/动画/插场景/模板场景/BGM 音量） | 部分：灵感 feed 不做（云社区） |
 | first-video：一句话→提问→storyboard 审批→成片 | **storyboard 已支持**：Studio 左栏「分镜」页签逐镜审阅——每镜**真实渲染帧**（/api/sb-frames：html_bake 低分辨率全段烘焙 → 场景中点抽帧，video 场景走连拍网格）+ 时机 + 文案，点画面选中联动 Inspector/时间轴/预览（不跳走），「改这镜」一键定位，卡上内联编辑文案/时长（应用走重组）；+ `launch` 四段式 + Ask AI 待应用队列 | 渲染前逐镜审阅闭环完成 |
-| Storyboard 工作流（prompting/design-systems）：叙事计划 → 逐帧落地 | **本地版已支持**：`xmedia storyboard <arc>`——商业叙事 Arc 模板库（launch / problem-solution / listicle / explainer / comparison），每帧带 HF 叙事词汇（type=persuasion=beat：hook/social_proof/cta · before-after/counterexample/callback · aha/resolve…）；`--message/--audience/--mood` 四要素产出骨架 spec + `spec.storyboard` 段（方向块：两色纪律/breather/负面清单——供 agent 模式读）；Studio 分镜卡显示叙事徽标 | HF 的 plan→build 由 agent 逐帧生成；本地版是确定性骨架（占位文案手工/agent 填），叙事纪律已**注入 agent prompt**（spec.storyboard.direction 存在时方向块进 agent 上下文，逐帧编辑必须遵守）；compose/validate 层为 warning 级校验（validate 两色/breather/负面清单机器可查子集） |
-| first-video 卡片：四部分 + 网站扫描（读字体/色/logo） | `launch --hook/--proof/--turn/--cta --url`（`--url` 尽力抓网站**文案**） | 网站品牌扫描（色板/字体/logo 文件）不做；brand 走手工 CLI |
+| Storyboard 工作流：叙事计划 → 逐帧落地 | **本地版已支持**：`xmedia storyboard <arc>`——商业叙事 Arc 模板库（launch / problem-solution / listicle / explainer / comparison），每帧带叙事节拍标签（type=persuasion=beat：hook/social_proof/cta · before-after/counterexample/callback · aha/resolve…）；`--message/--audience/--mood` 四要素产出骨架 spec + `spec.storyboard` 段（方向块：两色纪律/breather/负面清单——供 agent 模式读）；Studio 分镜卡显示叙事徽标 | 本地版以确定性骨架起步（占位文案手工/agent 填），叙事纪律已**注入 agent prompt**（spec.storyboard.direction 存在时方向块进 agent 上下文，逐帧编辑必须遵守）；compose/validate 层为 warning 级校验（validate 两色/breather/负面清单机器可查子集） |
+| first-video 卡片：四部分 + 网站抓取 | `launch --hook/--proof/--turn/--cta --url`（`--url` 尽力抓网站**文案**） | 网站品牌扫描（色板/字体/logo 文件）不做；brand 走手工 CLI |
 | reference-video：读参考视频→复刻节奏/字幕，换人换词换品牌 | **本地弱化版已支持**：`xmedia reference <视频>`——ffmpeg 场景检测切镜头（保留剪辑节奏，最短镜并入/超限合并）、逐镜缩略图对照表、同节奏 spec 骨架、可选 --asr 全局字幕段；Studio 内说「参考 <路径> 讲 X」同样触发（分析 → 同节奏骨架 → 主题填充）；预览工具条「对照」= 双屏同钟对照（参考视频与成品同播放头，偏差 > 0.25s 自动对齐，`/api/reference/video` 登记外部素材白名单 + asset 响应支持 Range/206）；不复刻视觉特效/换脸（云能力，见上节） |
 | brand-kits：品牌套件（色/字体/logo/文件，可从网站扫） | **logo 图片入包已支持**：`brand save --logo-image <文件>`（复制进品牌 assets）+ `brand scan` 自动下载 og:image + `brand apply`（`--logo-mode corner/backdrop`）注入每个无图场景（compose 场景级 `image` 字段，`scene-image-corner/backdrop` CSS）；字体族经 `--font-family` 写 `spec.fonts.body`；+ 网站扫描（色板/对比文字色） | 部分：无 workspace 团队共享 |
 | brand-kits：workspace 团队共享 | 不做（本地单人定位） | — |
 | 灵感 feed / remix 社区 | 不做（云社区） | — |
-| HeyGen presenter / Pro credits 读片计费 | 不做（上节"明确不做"） | — |
-| project 模型 + Undo | `project.json` + run Undo（20 轮） | ✓ 对齐 |
-| 模板 catalog | `templates/` 19 个场景模板（同款 slots 协议）+ **Studio「模板」tab**：卡片网格（名称/描述/slots/一键插入场景，走 Ask AI 规则引擎 → 重组 → 分镜真实帧刷新） | 数量少于 HF catalog（449 页索引） |
-| 媒体导入 / 字幕 | `importer` 零拷贝 + `asr` SRT 分段字幕 | ✓ 对齐 |
-| 导出（后台渲染 + 取消） | `/api/bake` + 取消，产物命名对齐 HF | ✓ 对齐 |
+| 第三方云端数字人 / 计费读片 | 不做（上节"明确不做"） | — |
+| project 模型 + Undo | `project.json` + run Undo（20 轮） | ✓ 已支持 |
+| 模板 catalog | `templates/` 19 个场景模板（slots 协议）+ **Studio「模板」tab**：卡片网格（名称/描述/slots/一键插入场景，走 Ask AI 规则引擎 → 重组 → 分镜真实帧刷新） | 持续扩充中 |
+| 媒体导入 / 字幕 | `importer` 零拷贝 + `asr` SRT 分段字幕 | ✓ 已支持 |
+| 导出（后台渲染 + 取消） | `/api/bake` + 取消，规范化产物命名 | ✓ 已支持 |
 
 **测试覆盖现状**（2026-11-18 盘点）：Home/sb-frames/双屏对照/内联编辑/叙事 Arc
 等新能力目前由**人工浏览器验证 + 提交信息记录**，尚无自动化断言——e2e
@@ -394,7 +388,7 @@ filmstrip 立刻不同。旁白拟合时长的片段（有 `narration`）拒绝�
 | 嵌套合成 + 变量 | spec `content` 手写 `data-composition-src` / `data-variable-values`（注入 runtime 页内挂载，子合成经 `__xmedia.getVariables()` 消费） |
 | 元数据导出 | 自动产出 `<out>.html_elements.json`（元素时序/矩形，毫秒域；调试与合成工具消费）。`video`/`audio` 元素额外带逐帧渲染态 `opacity`（自身 × 祖先）与 `clip`（祖先 `clip-path(inset)` 交集）——转场 / 入场动画就是靠它落到视频原生层上的 |
 | 契约自查 | `validate.py <html> [--json]`（composition 根/duration/clip/__timelines/GSAP/file:// 子资源告警——agent 无人值守的前置门） |
-| 原版契约兼容 | 生成器自动保证：`data-composition-id` 根 + clip `data-start/duration`(秒) + paused GSAP 注册 `window.__timelines` + 内联 GSAP（离线确定性）；驱动 = 注册表 `totalTime(秒+1e-3)` + 采集端 `data-time-unit="s"` 秒→毫秒归一（契约对齐） |
+| 合成契约规范 | 生成器自动保证：`data-composition-id` 根 + clip `data-start/duration`(秒) + paused GSAP 注册 `window.__timelines` + 内联 GSAP（离线确定性）；驱动 = 注册表 `totalTime(秒+1e-3)` + 采集端 `data-time-unit="s"` 秒→毫秒归一 |
 | 确定性音频混音 | 页面 `<audio>`/`<video>` 媒体元素（data-start/duration/volume/fade-in/out，video 另用 media-start 修剪源内起点）→ libav 解码 → AudioConverter 统一重采样 48k FLTP → media-start 修剪 → 增益/斜坡 → data-start 叠加 → AAC 192k |
 | SFX 音效 | 三级选择（场景 `sfx` 覆盖 → 文本关键词 → 类型默认）随场景起点叠加，默认音量 0.4；素材 = `assets/sfx/` 五个 ffmpeg 合成音效（whoosh/pop/ding/success/transition，零授权，生成命令见该目录 README）；关闭：`--no-sfx` 或 spec `"sfx": {"enabled": false}`；自定义目录 `sfx.dir`、音量 `sfx.volume` |
 | Studio 预览区（服务模式） | 原生画布等比缩放（不裁切）+ 适配 / 25%–300% 缩放 + 棋盘 / 网格 / 安全区 / 全屏 + 传输条（播放、逐帧、循环、倍率、帧级时间码）+ 预览点选联动，见下方 Studio 小节 |

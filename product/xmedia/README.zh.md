@@ -18,7 +18,7 @@
 | 层 | 职责 |
 |---|---|
 | `xmedia-bridge`（C++ 子进程） | 消费 xmedia-kit：`media::TranscodeJob` 编码/封装并推 RTMP；`bake.*` 派生一次性 `xmedia-bake` 子进程 |
-| `xmedia-bake`（C++ 子进程，可选） | 离线 HTML→MP4 烘焙（HyperFrames 对齐）：CEF OSR + GL 元素合成 + 编码封装 |
+| `xmedia-bake`（C++ 子进程，可选） | 离线 HTML→MP4 烘焙：CEF OSR + GL 元素合成 + 编码封装 |
 | `@xmedia/host-engine`（TS 能力包） | 进程监督、控制面命令、viewer URL、health、events、manifest、烘焙成片拉取路由 |
 | MediaMTX（第三方进程，MIT） | 接收 RTMP，向浏览器提供 WHEP(WebRTC) / HLS |
 | 浏览器 `<video>` | 直连 MediaMTX 播放，**媒体字节不经过 mediabase** |
@@ -109,9 +109,9 @@ paused, jobId}`。`paused` 是协作式暂停标志（worker 在下一个包边�
 - `realtime=1` 按输入时戳配速（直播必需），`0` 为离线尽快跑完。
 - 文件输出被取消时 `finalize_on_cancel=true`，仍留下可播放容器。
 
-### 3.2 bake.*（离线 HTML→MP4，HyperFrames 对齐）
+### 3.2 bake.*（离线 HTML→MP4 烘焙）
 
-`bake.start` 把一个 HyperFrames Studio 对齐契约的页面（`data-start/duration` 等属性驱动）
+`bake.start` 把一个声明式 HTML 合成页面（`data-start/duration` 等属性驱动）
 烘成 MP4：宿主校验旋钮后经 `bake.start` 交给 bridge，bridge **spawn 一次性 `xmedia-bake`
 子进程**（macOS 上是 CEF 契约要求的 `.app` bundle），子进程管线：
 CEF OSR（VirtualTime bake 时钟逐帧步进）→ 元素拆纹理（`data-*` 元素各自成为 GL 场景层）→
@@ -124,7 +124,7 @@ kit 按 `avcodec_find_encoder_by_name` 查找，要的是**编码器名**而非�
 - **取消**：`bake.cancel` → 子进程 SIGTERM（协作式：帧循环退出、自行删除半成品与分块文件、
   退出码 3）；8s 未退升级 SIGKILL，此时由 bridge 删除已知输出路径。
 - **旋钮**（`optionsJson`，宿主 zod 校验）：`seconds / fps / width / height / codec / clock
-  / chunks / data(window.update 注入) / hfSeconds(HF 秒制时序) / audio`。
+  / chunks / data(window.update 注入) / hfSeconds(秒制时序开关) / audio`。
   **时钟默认按页面来源选择**：本地页 `virtual_time`（VT 步进，确定性可复现）；
   **远程 URL 默认 `live`**——VirtualTime 会冻结 CEF 网络服务的定时器，远程页面
   TLS 握手永远完不成（实测 `SSL handshake failed / net_error -100` → 30s 无首帧），
@@ -142,9 +142,9 @@ kit 按 `avcodec_find_encoder_by_name` 查找，要的是**编码器名**而非�
 - **沙箱豁免**：bridge 自身可上 seccomp/Seatbelt，但 bake 子进程**不继承**——Chromium
   多进程模型与该类沙箱互斥（CEF 有自己的渲染进程沙箱），README 特此记录这一刻意决定。
 
-### 3.3 HF Studio 编辑器（独立 Python 进程，`@xmedia/host-studio`）
+### 3.3 Xmedia Studio 编辑器（独立 Python 进程，`@xmedia/host-studio`）
 
-上游 kit 的 HF Studio 应用（HyperFrames 对齐创作工作台：Home 项目管理 / agent 对话 /
+上游 kit 的 Xmedia Studio 应用（视频创作工作台：Home 项目管理 / agent 对话 /
 分镜叙事 Arc 模板 / 5 轨时间线 / 导出）以**第二个 sidecar** 接入：
 
 - **进程**：`python3 studio/tools/studio.py --serve --home --port 8120`（stdlib
@@ -644,7 +644,7 @@ ffprobe 解码断言；无工具链时断言诚实拒绝）→ （有 MediaMTX �
    配额、长稳 soak、崩溃后播放位置重建；macOS 的 Seatbelt 因废弃 API 不支持内联档案而不生效
    （如实回 `false`，仅 POSIX 资源上限兜底），真正的进程沙箱以 Linux seccomp 为准；
    烘焙子进程**不继承** bridge 沙箱（Chromium 多进程模型与 seccomp/Seatbelt 互斥，CEF 自带
-   渲染进程沙箱）——刻意豁免，见 3.2 节。HF Studio 编辑器已作为**第二个 sidecar** 接入
+   渲染进程沙箱）——刻意豁免，见 3.2 节。Xmedia Studio 编辑器已作为**第二个 sidecar** 接入
    （3.3 节）：vendored 切片 + 两处机械变换 + 漂移闸门；上游 `xmedia_mcp.py` MCP 门面
    与 `tools/web` 的 Vite 源树不在移植范围（前者与基座 agent/tools 重复，后者是构建期
    源码，产品消费其单文件构建产物 `studio_ui.html`）。
@@ -669,7 +669,7 @@ ffprobe 解码断言；无工具链时断言诚实拒绝）→ （有 MediaMTX �
 | 现象 | 检查 |
 |---|---|
 | `bake.start` 报 `bake binary not found` | 未构建烘焙工具链：`XMEDIA_BUILD_CEF=1 XMEDIA_KIT_SOURCE_DIR=… pnpm run build:xmedia:engine`（需要 CEF distro 与 GLFW）；或用 `XMEDIA_BAKE_BIN` 指向已有产物。烘焙旗标有粘性（换 SDK 源重建自动沿用），`XMEDIA_BUILD_CEF=0` 显式关闭 |
-| **烘焙远程 URL 失败 `no first frame in 30s`** | 机器必须**网络可达**该页面（本机实测 `hyperframes.heygen.com` 直连 exit 7 被阻断）。且注意：烘焙输入应是**契约页面**（`data-start/duration` 驱动）；远程 APP 页面（如 Studio 编辑器本体）只会被当作普通网页烘焙其界面。推荐把页面/工程落到本地后走 `file://`。失败时 `bake.status` 的 `error` 现在携带子进程的具体死因 |
+| **烘焙远程 URL 失败 `no first frame in 30s`** | 机器必须**网络可达**该页面。且注意：烘焙输入应是**声明式合成页面**（`data-start/duration` 驱动）；远程 APP 页面（如 Studio 编辑器本体）只会被当作普通网页烘焙其界面。推荐把页面/工程落到本地后走 `file://`。失败时 `bake.status` 的 `error` 现在携带子进程的具体死因 |
 | 烘焙失败报 `video encoder: "h264" not in this FFmpeg build` | 用了编解码名当编码器名。宿主默认已按平台注入（macOS `h264_videotoolbox` / 其他 `libx264`）；直跑 CLI 或显式传参时请给**编码器名**（kit 按 `avcodec_find_encoder_by_name` 查找） |
 | `bake.status` 停在 failed、`error` 为 `no first frame in 30s` | CEF 冷启动超预算或页面无法加载：先用浏览器/`curl` 确认页面可达；`file://` 页面的**脚本子资源必须内联**（OSR 对相对 file:// 脚本渲染黑屏）；第二次烘焙通常显著变快（CEF 暖缓存） |
 | 烘焙产物黑屏/上下颠倒 | 先跑 `data:text` 之外的真实页面样本；上下颠倒说明读回翻转被改动（引擎按"画面方向与浏览器一致"处理行序） |

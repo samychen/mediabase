@@ -1,4 +1,4 @@
-// @xmedia/host-studio — the capability that owns the HF Studio web app
+// @xmedia/host-studio — the capability that owns the Xmedia Studio web app
 // (the vendored Python stdlib server under product/xmedia/studio/).
 //
 // Boundary (the base's one layering rule, applied to this slice):
@@ -28,7 +28,7 @@ import type {} from '@mediabase/tools'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** HF Studio web-app facade (the supervised Python server). */
+    /** Xmedia Studio web-app facade (the supervised Python server). */
     'xmedia-studio': XmediaStudioService
   }
 }
@@ -199,11 +199,11 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
       stdio: ['ignore', 'ignore', 'pipe'],
     })
     child = spawned
-    log.info('hf-studio 已启动', { url: service.url(), pid: spawned.pid ?? null })
+    log.info('xmedia-studio 已启动', { url: service.url(), pid: spawned.pid ?? null })
     ctx.events.emit('xmedia.studio', { phase: 'start', url: service.url(), pid: spawned.pid ?? null })
     spawned.stderr?.on('data', (chunk: Buffer) => {
       const line = String(chunk).trimEnd()
-      if (line !== '') log.debug('[hf-studio]', { line })
+      if (line !== '') log.debug('[xmedia-studio]', { line })
     })
     spawned.on('exit', (code, signal) => {
       // A restart kills the old child and immediately starts a new one. The
@@ -211,7 +211,7 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
       // that made health report running=false right after a successful restart.
       if (child === spawned) child = null
       if (disposed) return
-      log.warn('hf-studio 进程退出', { code, signal })
+      log.warn('xmedia-studio 进程退出', { code, signal })
       ctx.events.emit('xmedia.studio', { phase: 'exit', code, signal })
       if (!config.autoRestart || restarts >= config.maxRestarts) return
       restarts += 1
@@ -257,19 +257,19 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
 
   disposers.push(ctx.api.register({
     name: 'xmedia.studio.state',
-    description: 'HF Studio 状态(运行/端口/浏览器入口 URL/重启计数)',
+    description: 'Xmedia Studio 状态(运行/端口/浏览器入口 URL/重启计数)',
     params: StateParamsS,
     handler: () => service.state(),
   }))
   disposers.push(ctx.api.register({
     name: 'xmedia.studio.url',
-    description: 'HF Studio 浏览器入口(宿主不代理任何 Studio 字节,浏览器直连)',
+    description: 'Xmedia Studio 浏览器入口(宿主不代理任何 Studio 字节,浏览器直连)',
     params: StateParamsS,
     handler: () => ({ url: service.url() }),
   }))
   disposers.push(ctx.api.register({
     name: 'xmedia.studio.restart',
-    description: '重启 HF Studio 服务器(SIGTERM + 监督策略拉起)',
+    description: '重启 Xmedia Studio 服务器(SIGTERM + 监督策略拉起)',
     mutates: true,
     params: StateParamsS,
     handler: () => service.restart(),
@@ -280,19 +280,19 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
   }
   tool({
     name: 'xmedia.studio.state',
-    description: '查询 HF Studio 状态与浏览器入口 URL',
+    description: '查询 Xmedia Studio 状态与浏览器入口 URL',
     params: StateParamsS,
     execute: () => service.state(),
   })
   tool({
     name: 'xmedia.studio.url',
-    description: '获取 HF Studio 浏览器入口 URL(项目/分镜/时间线/导出的编辑器)',
+    description: '获取 Xmedia Studio 浏览器入口 URL(项目/分镜/时间线/导出的编辑器)',
     params: StateParamsS,
     execute: () => ({ url: service.url() }),
   })
   tool({
     name: 'xmedia.studio.restart',
-    description: '重启 HF Studio 服务器',
+    description: '重启 Xmedia Studio 服务器',
     mutates: true,
     params: StateParamsS,
     execute: () => service.restart(),
@@ -300,8 +300,8 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
 
   disposers.push(ctx.capabilities.register({
     id: name,
-    title: 'HF Studio 编辑器',
-    description: 'HyperFrames 对齐的视频创作工作台(Home 项目管理 / agent 对话 / 分镜叙事 / 时间线 / 导出),作为独立 Python 进程运行在 loopback 端口;浏览器直连,宿主只做监督与入口分发',
+    title: 'Xmedia Studio 编辑器',
+    description: '视频创作工作台(Home 项目管理 / agent 对话 / 分镜叙事 / 时间线 / 导出),作为独立 Python 进程运行在 loopback 端口;浏览器直连,宿主只做监督与入口分发',
     services: [name],
     api: [...API_NAMES],
     tools: [...TOOL_NAMES],

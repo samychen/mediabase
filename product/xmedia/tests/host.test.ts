@@ -409,9 +409,9 @@ describe('the xmedia bake control plane', () => {
   })
 })
 
-// ---- world 1c: the HF Studio web app capability -------------------------------
+// ---- world 1c: the Xmedia Studio web app capability ---------------------------
 
-describe('the xmedia HF Studio capability', () => {
+describe('the xmedia Studio capability', () => {
   let host: BootedHost | null = null
 
   beforeAll(async () => {

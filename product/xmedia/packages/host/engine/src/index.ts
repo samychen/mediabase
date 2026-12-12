@@ -230,7 +230,7 @@ export interface XmediaBakeOptions {
   /** Page data injected through the window.update contract (stringified onto
    *  the wire; the bridge passes it to the bake child verbatim). */
   data?: Record<string, unknown> | undefined
-  /** HyperFrames unit contract: data-start/duration/end are SECONDS. */
+  /** Seconds unit contract: data-start/duration/end are in SECONDS. */
   hfSeconds?: boolean | undefined
   /** Mix the page's audio/media elements into an AAC track (default on). */
   audio?: boolean | undefined
@@ -618,7 +618,7 @@ const BakeStartParamsS = z.object({
     .description('烘焙时钟;默认按页面来源选择——本地页 virtual_time(VT 确定性),远程 URL live(VT 会冻结 CEF 网络栈,远程页永远加载不完)'),
   chunks: z.number().min(1).max(64).description('分块数;每块独立编码后无损拼接'),
   data: z.dict(z.any()).description('页面数据注入(window.update 契约;首帧后注入一次)'),
-  hfSeconds: z.boolean().description('HyperFrames 秒制时序(data-start/duration 单位为秒)'),
+  hfSeconds: z.boolean().description('秒制时序开关(data-start/duration 单位为秒)'),
   audio: z.boolean().description('混入页面音频元素为 AAC 轨;默认 true'),
 })
 const ComposeStartParamsS = z.object({
@@ -2749,7 +2749,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   // ---- control plane: offline bake (HTML → MP4) -------------------------------
   disposers.push(ctx.api.register({
     name: 'xmedia.bake.start',
-    description: '启动离线烘焙:HyperFrames 对齐页面经 CEF 离屏渲染合成为 MP4 成片(确定性时钟)',
+    description: '启动离线烘焙:声明式 HTML 页面经 CEF 离屏渲染合成为 MP4 成片(确定性时钟)',
     mutates: true,
     params: BakeStartParamsS,
     handler: (p) => bakeStart(p.htmlPath, p.output, {
@@ -2969,7 +2969,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   })
   tool({
     name: 'xmedia.bake.start',
-    description: '离线烘焙:HyperFrames 对齐 HTML 页面 → CEF 离屏渲染 → MP4 成片(输出为本地文件,完成后经 /api/xmedia.bake.<jobId> 拉取)',
+    description: '离线烘焙:声明式 HTML 页面 → CEF 离屏渲染 → MP4 成片(输出为本地文件,完成后经 /api/xmedia.bake.<jobId> 拉取)',
     mutates: true,
     params: BakeStartParamsS,
     execute: (a) => bakeStart(String(a.htmlPath), String(a.output), {
@@ -3098,7 +3098,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   disposers.push(ctx.capabilities.register({
     id: name,
     title: 'xmedia-kit 原生引擎',
-    description: 'C++20 媒体 SDK 作为独立进程;命令走 @mediabase/engine-client 线协议,编码码流直推 MediaMTX,浏览器直连 WHEP/HLS 播放;离线烘焙(HyperFrames 对齐 HTML→MP4)经 xmedia-bake 子进程执行,成片经拉取路由取回;实时透明包装合成(视频 + CEF OGraf/SPX-GC 图层)经 xmedia-composer 执行;离线剪辑与集锦导出(clip.*)支持无损快剪、1080p 归档与竖屏 9:16 转码;支持节目延时播出(delay.*)、多任务并发与进程沙箱',
+    description: 'C++20 媒体 SDK 作为独立进程;命令走 @mediabase/engine-client 线协议,编码码流直推 MediaMTX,浏览器直连 WHEP/HLS 播放;离线烘焙(HTML→MP4)经 xmedia-bake 子进程执行,成片经拉取路由取回;实时透明包装合成(视频 + CEF OGraf/SPX-GC 图层)经 xmedia-composer 执行;离线剪辑与集锦导出(clip.*)支持无损快剪、1080p 归档与竖屏 9:16 转码;支持节目延时播出(delay.*)、多任务并发与进程沙箱',
     services: ['xmedia'],
     api: [...API_NAMES],
     tools: [...TOOL_NAMES],

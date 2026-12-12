@@ -1,4 +1,4 @@
-// A Node stand-in for the HF Studio server (the vendored Python
+// A Node stand-in for the Xmedia Studio server (the vendored Python
 // hf_studio.py --serve). It speaks just enough of the Studio's surface for
 // the capability suite: `/` (the editor page) and `/api/projects` (the Home
 // management API). The real server is exercised by scripts/verify.mjs when
@@ -31,6 +31,6 @@ const server = createServer((req, res) => {
     return
   }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-  res.end('<!doctype html><html><body><h1>fake hf-studio</h1></body></html>')
+  res.end('<!doctype html><html><body><h1>fake xmedia-studio</h1></body></html>')
 })
 server.listen(port, '127.0.0.1')

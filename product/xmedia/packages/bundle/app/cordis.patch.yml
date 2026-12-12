@@ -51,7 +51,7 @@
         # Override per FFmpeg build, e.g. XMEDIA_LIVE_VCODEC=h264_vaapi.
         liveVideoCodec: !!js ctx.env.str('LIVE_VCODEC')
 
-# HF Studio web app (HyperFrames 对齐的视频创作工作台): an independent Python
+# Xmedia Studio web app (视频创作工作台): an independent Python
 # process serving its OWN editor UI + REST API on loopback — the browser talks
 # to it directly and the host never proxies studio bytes (same boundary shape
 # as MediaMTX above). The vendored server lives in studio/ (synced from the
