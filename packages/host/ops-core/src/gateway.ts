@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import net from 'node:net'
 import tls from 'node:tls'
 import { verifyClientCertificate, verifyToken } from './auth.js'
+import { MetricsRingBuffer, type NodeMetricSample } from './metrics.js'
 import {
   decodeJsonPayload,
   encodeJsonFrame,
@@ -38,6 +39,7 @@ export interface OpsGatewayOptions {
   handshakeTimeoutMs?: number
   heartbeatIntervalMs?: number
   heartbeatTimeoutMs?: number
+  maxMetricSamplesPerNode?: number
 }
 
 export interface OpsNodeSnapshot {
@@ -81,6 +83,7 @@ export class OpsGateway extends EventEmitter {
   private boundAddress: OpsGatewayAddress | null = null
   private sweepTimer: ReturnType<typeof setInterval> | null = null
   private readonly nodes = new Map<string, ActiveNodeRecord>()
+  readonly metrics: MetricsRingBuffer
 
   constructor(options: OpsGatewayOptions = {}) {
     super()
@@ -91,6 +94,11 @@ export class OpsGateway extends EventEmitter {
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15_000
     this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 45_000
+    this.metrics = new MetricsRingBuffer(
+      options.maxMetricSamplesPerNode !== undefined
+        ? { maxSamplesPerNode: options.maxMetricSamplesPerNode }
+        : {},
+    )
   }
 
   get address(): OpsGatewayAddress | null {
@@ -334,6 +342,19 @@ export class OpsGateway extends EventEmitter {
       })
 
       session.on('stream', (stream: MuxStream) => {
+        if (stream.channel === 'metrics') {
+          stream.on('data', (chunk: Buffer) => {
+            try {
+              const parsed = JSON.parse(chunk.toString('utf8')) as NodeMetricSample
+              // Bind nodeId to authenticated session identity to prevent spoofing.
+              const sample: NodeMetricSample = { ...parsed, nodeId: auth.nodeId }
+              this.metrics.push(sample)
+              this.emit('metrics', sample)
+            } catch {
+              // ignore malformed metric frames
+            }
+          })
+        }
         this.emit('stream', { nodeId: auth.nodeId, sessionId, stream })
       })
 

@@ -21,6 +21,10 @@ import {
   type AuthPayload,
   type MuxStream,
 } from '../../ops-core/src/protocol.js'
+import { MetricsCollector, type OpsMetricProbe } from './metrics.js'
+
+export { createProcessProbe, MetricsCollector, type MetricsCollectorOptions, type OpsMetricProbe } from './metrics.js'
+export { applyOtaUpdate, computeSha256File, type OtaUpdateRequest, type OtaUpdateResult } from './ota.js'
 
 export interface OpsAgentTlsOptions {
   enabled?: boolean
@@ -34,6 +38,13 @@ export interface OpsAgentTlsOptions {
   rejectUnauthorized?: boolean
 }
 
+export interface OpsAgentMetricsOptions {
+  enabled?: boolean
+  intervalMs?: number
+  mounts?: string[]
+  probes?: OpsMetricProbe[]
+}
+
 export interface OpsAgentOptions {
   host: string
   port: number
@@ -43,6 +54,7 @@ export interface OpsAgentOptions {
   labels?: Record<string, string>
   capabilities?: string[]
   tls?: OpsAgentTlsOptions
+  metrics?: OpsAgentMetricsOptions
   handshakeTimeoutMs?: number
   heartbeatIntervalMs?: number
   reconnectMinMs?: number
@@ -66,11 +78,16 @@ export class OpsAgent extends EventEmitter {
   private readonly reconnectMinMs: number
   private readonly reconnectMaxMs: number
   private readonly connectTransport: (() => Promise<net.Socket | tls.TLSSocket>) | undefined
+  private readonly metricsEnabled: boolean
+  private readonly metricsIntervalMs: number
+  private readonly metricsCollector: MetricsCollector
 
   private readonly channelHandlers = new Map<string, ChannelStreamHandler>()
   private session: MuxSession | null = null
   private sessionId: string | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private metricsTimer: ReturnType<typeof setInterval> | null = null
+  private metricsStream: MuxStream | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempt = 0
   private stopped = true
@@ -90,6 +107,13 @@ export class OpsAgent extends EventEmitter {
     this.reconnectMinMs = options.reconnectMinMs ?? 1_000
     this.reconnectMaxMs = options.reconnectMaxMs ?? 30_000
     this.connectTransport = options.connectTransport
+    this.metricsEnabled = options.metrics?.enabled ?? false
+    this.metricsIntervalMs = Math.max(200, options.metrics?.intervalMs ?? 5_000)
+    this.metricsCollector = new MetricsCollector({
+      nodeId: this.nodeId,
+      ...(options.metrics?.mounts ? { mounts: options.metrics.mounts } : {}),
+      ...(options.metrics?.probes ? { probes: options.metrics.probes } : {}),
+    })
   }
 
   get id(): string {
@@ -102,6 +126,10 @@ export class OpsAgent extends EventEmitter {
 
   get isConnected(): boolean {
     return this.session !== null && !this.session.isClosed
+  }
+
+  registerProbe(probe: OpsMetricProbe): () => void {
+    return this.metricsCollector.registerProbe(probe)
   }
 
   registerChannelHandler(channel: string, handler: ChannelStreamHandler): () => void {
@@ -134,6 +162,7 @@ export class OpsAgent extends EventEmitter {
       this.reconnectTimer = null
     }
     this.clearHeartbeat()
+    this.clearMetrics()
     if (this.session) {
       this.session.close()
       this.session = null
@@ -196,6 +225,7 @@ export class OpsAgent extends EventEmitter {
 
     session.on('close', () => {
       this.clearHeartbeat()
+      this.clearMetrics()
       if (this.session === session) {
         this.session = null
         this.sessionId = null
@@ -208,6 +238,9 @@ export class OpsAgent extends EventEmitter {
 
     const intervalMs = Math.max(500, Math.min(this.requestedHeartbeatMs, authResult.heartbeatIntervalMs))
     this.startHeartbeat(session, intervalMs)
+    if (this.metricsEnabled) {
+      this.startMetricsReporter(session)
+    }
     this.emit('connected', { sessionId: authResult.sessionId, heartbeatIntervalMs: intervalMs })
   }
 
@@ -364,6 +397,40 @@ export class OpsAgent extends EventEmitter {
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer)
       this.heartbeatTimer = null
+    }
+  }
+
+  private startMetricsReporter(session: MuxSession): void {
+    this.clearMetrics()
+    const stream = session.openStream('metrics')
+    this.metricsStream = stream
+    const pushOnce = () => {
+      if (session.isClosed || stream.isClosed) return
+      void this.metricsCollector
+        .collect()
+        .then((sample) => {
+          if (!session.isClosed && !stream.isClosed) {
+            stream.sendJson(sample)
+            this.emit('metrics-sent', sample)
+          }
+        })
+        .catch(() => {
+          // ignore transient probe errors
+        })
+    }
+    pushOnce()
+    this.metricsTimer = setInterval(pushOnce, this.metricsIntervalMs)
+    this.metricsTimer.unref()
+  }
+
+  private clearMetrics(): void {
+    if (this.metricsTimer) {
+      clearInterval(this.metricsTimer)
+      this.metricsTimer = null
+    }
+    if (this.metricsStream) {
+      this.metricsStream.close(false)
+      this.metricsStream = null
     }
   }
 

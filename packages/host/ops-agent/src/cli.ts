@@ -14,6 +14,10 @@ const agent = new OpsAgent({
   port,
   ...(nodeId ? { nodeId } : {}),
   ...(token ? { token } : {}),
+  metrics: {
+    enabled: process.env['OPS_METRICS'] !== '0',
+    intervalMs: Number(process.env['OPS_METRICS_INTERVAL_MS'] || 5000),
+  },
   tls: {
     enabled: useTls,
     ...(process.env['OPS_TLS_CA'] ? { caPath: process.env['OPS_TLS_CA'] } : {}),

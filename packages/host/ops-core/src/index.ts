@@ -14,6 +14,7 @@ import {
   type OpsGatewayTlsOptions,
   type OpsNodeSnapshot,
 } from './gateway.js'
+import type { NodeMetricSample } from './metrics.js'
 import type { MuxStream } from './protocol.js'
 
 export {
@@ -38,6 +39,15 @@ export {
   type WireFrame,
 } from './protocol.js'
 export { verifyClientCertificate, verifyToken, type ClientCertCheckResult } from './auth.js'
+export {
+  MetricsRingBuffer,
+  type CpuMetrics,
+  type DiskMetrics,
+  type MemoryMetrics,
+  type MetricsBufferOptions,
+  type NodeMetricSample,
+  type ProbeReading,
+} from './metrics.js'
 export {
   OpsGateway,
   type OpsGatewayAddress,
@@ -64,6 +74,8 @@ export interface OpsService {
   pingNode(nodeId: string, timeoutMs?: number): Promise<number>
   openNodeStream(nodeId: string, channel: string, metadata?: Record<string, unknown>): MuxStream
   disconnectNode(nodeId: string): boolean
+  latestMetrics(nodeId?: string): NodeMetricSample | Record<string, NodeMetricSample> | undefined
+  metricsHistory(nodeId: string, limit?: number): NodeMetricSample[]
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -203,6 +215,13 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     disconnectNode(nodeId: string): boolean {
       return gateway ? gateway.disconnectNode(nodeId) : false
     },
+    latestMetrics(nodeId?: string): NodeMetricSample | Record<string, NodeMetricSample> | undefined {
+      if (!gateway) return nodeId ? undefined : {}
+      return nodeId ? gateway.metrics.latest(nodeId) : gateway.metrics.latestAll()
+    },
+    metricsHistory(nodeId: string, limit = 60): NodeMetricSample[] {
+      return gateway ? gateway.metrics.history(nodeId, limit) : []
+    },
   }
 
   ctx.reflect.provide('ops', service)
@@ -256,6 +275,23 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
         disconnected: service.disconnectNode(p.nodeId),
       }),
     }),
+    ctx.api.register({
+      name: 'ops.metrics.latest',
+      description: '获取指定节点或全部节点的最新系统指标与产品探针快照',
+      params: z.object({
+        nodeId: z.string().description('可选节点 ID，不传则返回全部节点最新快照'),
+      }),
+      handler: (p) => service.latestMetrics(p.nodeId),
+    }),
+    ctx.api.register({
+      name: 'ops.metrics.history',
+      description: '获取指定节点的时序指标历史样本',
+      params: z.object({
+        nodeId: z.string().required().description('节点唯一标识'),
+        limit: z.number().default(60).description('返回最近样本条数'),
+      }),
+      handler: (p) => service.metricsHistory(p.nodeId, p.limit),
+    }),
     ctx.tools.register({
       name: 'ops.status',
       description: '查看 mediabase 运维网关（ops-core）当前状态与在线节点数',
@@ -270,14 +306,31 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       params: z.object({}),
       execute: () => service.listNodes(),
     }),
+    ctx.tools.register({
+      name: 'ops.metrics.latest',
+      description: '查询运维节点的最新 CPU、内存、磁盘与产品进程探针指标',
+      mutates: false,
+      params: z.object({
+        nodeId: z.string().description('可选节点 ID'),
+      }),
+      execute: (p) => service.latestMetrics(typeof p['nodeId'] === 'string' ? p['nodeId'] : undefined),
+    }),
   ]
 
   ctx.capabilities.register({
     id: 'ops-core',
     title: '基础框架运维网关',
-    description: '跨产品共享的 TLS/mTLS 节点长连接网关、多路复用信道与心跳监控能力',
+    description: '跨产品共享的 TLS/mTLS 节点长连接网关、多路复用信道、时序指标缓冲与心跳监控能力',
     services: ['ops'],
-    api: ['ops.status', 'ops.nodes.list', 'ops.nodes.get', 'ops.nodes.ping', 'ops.nodes.disconnect'],
+    api: [
+      'ops.status',
+      'ops.nodes.list',
+      'ops.nodes.get',
+      'ops.nodes.ping',
+      'ops.nodes.disconnect',
+      'ops.metrics.latest',
+      'ops.metrics.history',
+    ],
   })
 
   ctx.effect(
