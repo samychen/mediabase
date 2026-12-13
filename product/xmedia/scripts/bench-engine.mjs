@@ -11,8 +11,8 @@
 //   node product/xmedia/scripts/bench-engine.mjs --concurrency 4 --max-clip-slots 2
 
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { cpus, tmpdir, totalmem } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -36,42 +36,79 @@ const only4k = hasFlag('--4k-only')
 const modes = hwOnly ? [false] : swOnly ? [true] : [false, true]
 
 function resolveFfmpeg() {
-  for (const bin of [process.env.FFMPEG_BIN, '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg']) {
+  for (const bin of [process.env.FFMPEG_BIN, '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg', 'ffmpeg']) {
     if (!bin) continue
     try {
       execFileSync(bin, ['-version'], { stdio: 'ignore' })
       return bin
     } catch {}
   }
-  throw new Error('ffmpeg not found in PATH or /opt/homebrew/bin')
+  throw new Error('ffmpeg not found in PATH, /usr/bin, /usr/local/bin, or /opt/homebrew/bin')
 }
 
 function hostSummary() {
-  try {
-    const brand = execFileSync('sysctl', ['-n', 'machdep.cpu.brand_string'], { encoding: 'utf8' }).trim()
-    const ncpu = execFileSync('sysctl', ['-n', 'hw.ncpu'], { encoding: 'utf8' }).trim()
-    const memGB = Math.round(Number(execFileSync('sysctl', ['-n', 'hw.memsize'], { encoding: 'utf8' }).trim()) / (1024 ** 3))
-    return `${brand} (${ncpu} cores, ${memGB} GB RAM)`
-  } catch {
-    return `${process.platform}/${process.arch}`
+  if (process.platform === 'darwin') {
+    try {
+      const brand = execFileSync('sysctl', ['-n', 'machdep.cpu.brand_string'], { encoding: 'utf8' }).trim()
+      const ncpu = execFileSync('sysctl', ['-n', 'hw.ncpu'], { encoding: 'utf8' }).trim()
+      const memGB = Math.round(Number(execFileSync('sysctl', ['-n', 'hw.memsize'], { encoding: 'utf8' }).trim()) / (1024 ** 3))
+      return `${brand} (${ncpu} cores, ${memGB} GB RAM)`
+    } catch {}
   }
+  if (process.platform === 'linux') {
+    let model = cpus()[0]?.model?.trim() || `${process.platform}/${process.arch}`
+    try {
+      const cpuinfo = readFileSync('/proc/cpuinfo', 'utf8')
+      const m = cpuinfo.match(/^model name\s*:\s*(.+)$/m)
+      if (m?.[1]) model = m[1].trim()
+    } catch {}
+    const ncpu = cpus().length
+    const memGB = Math.round(totalmem() / (1024 ** 3))
+    let gpuNote = ''
+    try {
+      const gpu = execFileSync('nvidia-smi', ['--query-gpu=name', '--format=csv,noheader'], { encoding: 'utf8', timeout: 2000 }).trim().split('\n')[0]?.trim()
+      if (gpu) gpuNote = `, GPU: ${gpu}`
+    } catch {}
+    return `${model} (${ncpu} cores, ${memGB} GB RAM${gpuNote})`
+  }
+  return `${process.platform}/${process.arch}`
 }
 
 function parseTimeL(stderr) {
-  const real = stderr.match(/([\d.]+)\s+real/)?.[1]
-  const user = stderr.match(/([\d.]+)\s+user/)?.[1]
-  const sys = stderr.match(/([\d.]+)\s+sys/)?.[1]
-  const rss = stderr.match(/(\d+)\s+maximum resident set size/)?.[1]
+  // macOS `/usr/bin/time -l` format
+  const realMac = stderr.match(/([\d.]+)\s+real/)?.[1]
+  const userMac = stderr.match(/([\d.]+)\s+user/)?.[1]
+  const sysMac = stderr.match(/([\d.]+)\s+sys/)?.[1]
+  const rssBytesMac = stderr.match(/(\d+)\s+maximum resident set size/)?.[1]
+
+  // GNU `/usr/bin/time -v` format on Linux
+  const userGnu = stderr.match(/User time \(seconds\):\s*([\d.]+)/)?.[1]
+  const sysGnu = stderr.match(/System time \(seconds\):\s*([\d.]+)/)?.[1]
+  const rssKbGnu = stderr.match(/Maximum resident set size \(kbytes\):\s*(\d+)/)?.[1]
+
   const vtFailed = /(h264|hevc)_videotoolbox.*cannot create compression session|avcodec_open2 failed for "(h264|hevc)_videotoolbox"/.test(stderr)
+  const nvencFailed = /(h264|hevc)_nvenc.*failed|avcodec_open2 failed for "(h264|hevc)_nvenc"/.test(stderr)
+  const usedNvenc = /\[(h264|hevc)_nvenc @|using.*(h264|hevc)_nvenc/.test(stderr)
+  const usedQsv = /\[(h264|hevc)_qsv @|using.*(h264|hevc)_qsv/.test(stderr)
+  const usedVaapi = /\[(h264|hevc)_vaapi @|using.*(h264|hevc)_vaapi/.test(stderr)
   const hevcFallbackH264 = /falling back to 4K H\.264/.test(stderr)
   const usedLibx264 = /\[libx264 @/.test(stderr)
   const usedLibx265 = /\[libx265 @|x265 \[info\]/.test(stderr)
+  const peakRssMB = rssBytesMac
+    ? Number(rssBytesMac) / (1024 * 1024)
+    : rssKbGnu
+      ? Number(rssKbGnu) / 1024
+      : 0
   return {
-    realSec: real ? Number(real) : 0,
-    userSec: user ? Number(user) : 0,
-    sysSec: sys ? Number(sys) : 0,
-    peakRssMB: rss ? Number(rss) / (1024 * 1024) : 0,
+    realSec: realMac ? Number(realMac) : 0,
+    userSec: userMac ? Number(userMac) : (userGnu ? Number(userGnu) : 0),
+    sysSec: sysMac ? Number(sysMac) : (sysGnu ? Number(sysGnu) : 0),
+    peakRssMB,
     vtFailed,
+    nvencFailed,
+    usedNvenc,
+    usedQsv,
+    usedVaapi,
     hevcFallbackH264,
     usedLibx264,
     usedLibx265,
@@ -87,9 +124,12 @@ function runScenario({ name, mediaSec, jobs, pollVerb, stopAfterMs = 0, forceSw 
 
     const t0 = performance.now()
     const isDarwin = process.platform === 'darwin'
+    const hasGnuTime = process.platform === 'linux' && existsSync('/usr/bin/time')
     const child = isDarwin
       ? spawn('/usr/bin/time', ['-l', BRIDGE], { stdio: ['pipe', 'pipe', 'pipe'], env })
-      : spawn(BRIDGE, [], { stdio: ['pipe', 'pipe', 'pipe'], env })
+      : hasGnuTime
+        ? spawn('/usr/bin/time', ['-v', BRIDGE], { stdio: ['pipe', 'pipe', 'pipe'], env })
+        : spawn(BRIDGE, [], { stdio: ['pipe', 'pipe', 'pipe'], env })
 
     let stdout = ''
     let stderr = ''
@@ -111,9 +151,14 @@ function runScenario({ name, mediaSec, jobs, pollVerb, stopAfterMs = 0, forceSw 
         try { return acc + statSync(j.out).size } catch { return acc }
       }, 0)
       const swName = name.includes('HEVC') ? 'libx265' : 'libx264'
-      let encoderNote = forceSw ? `${swName} (forced)` : 'VT-hw'
+      const defaultHw = process.platform === 'darwin' ? 'VT-hw' : 'HW-auto'
+      let encoderNote = forceSw ? `${swName} (forced)` : defaultHw
       if (stats.hevcFallbackH264) encoderNote = 'libx264 (HEVC->H264 fallback)'
+      else if (!forceSw && stats.usedNvenc) encoderNote = name.includes('HEVC') ? 'hevc_nvenc' : 'h264_nvenc'
+      else if (!forceSw && stats.usedQsv) encoderNote = name.includes('HEVC') ? 'hevc_qsv' : 'h264_qsv'
+      else if (!forceSw && stats.usedVaapi) encoderNote = name.includes('HEVC') ? 'hevc_vaapi' : 'h264_vaapi'
       else if (!forceSw && stats.vtFailed) encoderNote = `${swName} (VT fallback)`
+      else if (!forceSw && stats.nvencFailed) encoderNote = `${swName} (NVENC fallback)`
       else if (!forceSw && stats.usedLibx265) encoderNote = 'libx265'
       else if (!forceSw && stats.usedLibx264) encoderNote = 'libx264'
       if (name.includes('copy')) encoderNote = 'stream-copy'

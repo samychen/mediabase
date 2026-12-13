@@ -415,6 +415,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
       processPaths.root === undefined ? '' : join(processPaths.root, 'mediamtx'),
       join(homedir(), '.local', 'bin', 'mediamtx'),
       '/usr/local/bin/mediamtx',
+      '/usr/bin/mediamtx',
       '/opt/homebrew/bin/mediamtx',
     ].filter((c) => c !== '')
     for (const c of candidates) if (existsSync(c)) return c

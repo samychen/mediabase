@@ -209,14 +209,27 @@ std::string DeriveProxyUrl(std::string_view output) {
 
 bool IsHevcCodec(std::string_view vcodec) {
   return vcodec == "libx265" || vcodec == "hevc" || vcodec == "h265" ||
-         vcodec == "hevc_videotoolbox";
+         vcodec == "hevc_videotoolbox" || vcodec == "hevc_nvenc" ||
+         vcodec == "hevc_vaapi" || vcodec == "hevc_qsv" || vcodec == "hevc_amf";
+}
+
+bool IsNvencCodec(std::string_view vcodec) {
+  return vcodec == "h264_nvenc" || vcodec == "hevc_nvenc";
+}
+
+bool IsExplicitHwCodec(std::string_view vcodec) {
+  return vcodec == "h264_videotoolbox" || vcodec == "hevc_videotoolbox" ||
+         vcodec == "h264_nvenc" || vcodec == "hevc_nvenc" ||
+         vcodec == "h264_vaapi" || vcodec == "hevc_vaapi" ||
+         vcodec == "h264_qsv" || vcodec == "hevc_qsv" ||
+         vcodec == "h264_amf" || vcodec == "hevc_amf";
 }
 
 bool ShouldPreferHardwareVideoEncode(std::string_view vcodec) {
   const char* force_sw = std::getenv("XMEDIA_FORCE_SW_ENCODE");
   if (force_sw && std::string_view(force_sw) == "1") return false;
   return vcodec == "libx264" || vcodec == "h264" || vcodec == "avc" ||
-         IsHevcCodec(vcodec);
+         IsHevcCodec(vcodec) || IsExplicitHwCodec(vcodec);
 }
 
 // Bounds concurrent offline ClipExport jobs (default 2 units, override via
@@ -871,19 +884,34 @@ class Bridge {
     xmedia::media::TranscodeParams params;
     params.output_path = output;
     params.output_format = format;
-    params.video_codec.codec = (vcodec == "libx265" || vcodec == "hevc_videotoolbox") ? "hevc" : vcodec;
+    if (vcodec == "libx265" || vcodec == "hevc_videotoolbox") {
+      params.video_codec.codec = "hevc";
+    } else {
+      params.video_codec.codec = vcodec;
+    }
     params.audio_codec.codec = acodec;
     params.realtime = realtime;
     if (ShouldPreferHardwareVideoEncode(vcodec)) {
       params.video_codec.prefer_hardware = true;
+#if defined(__APPLE__)
       params.video_codec.options.emplace_back("allow_sw", "1");
       if (IsNetworkUrl(output)) {
         params.video_codec.options.emplace_back("realtime", "1");
       }
+#endif
+    }
+    if (IsNvencCodec(vcodec)) {
+      params.video_codec.options.emplace_back("rc", "vbr");
+      params.video_codec.options.emplace_back("forced-idr", "1");
+      params.video_codec.options.emplace_back("spatial-aq", "1");
+      if (IsNetworkUrl(output)) {
+        params.video_codec.options.emplace_back("tune", "ll");
+        params.video_codec.options.emplace_back("zerolatency", "1");
+      }
     }
     if (IsNetworkUrl(output)) {
       params.video_codec.gop = 25;
-      if (vcodec == "libx264") {
+      if (vcodec == "libx264" || vcodec == "h264_nvenc" || vcodec == "h264_vaapi" || vcodec == "h264_qsv") {
         params.video_codec.options.emplace_back("profile", "baseline");
         params.video_codec.options.emplace_back("bf", "0");
       } else if (IsHevcCodec(vcodec)) {

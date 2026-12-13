@@ -83,7 +83,7 @@ const plugin: UiPanelDef = {
           </div>
           <div class="row" style="margin-top: 8px">
             <span class="label">视频编码</span>
-            <input id="job-vcodec" size="22" placeholder="留空 = copy；或 libx264 / h264_videotoolbox…">
+            <input id="job-vcodec" size="22" placeholder="留空 = copy；或 libx264 / h264_nvenc / h264_videotoolbox / h264_vaapi…">
             <span class="label">音频编码</span>
             <input id="job-acodec" size="22" placeholder="留空 = copy；或 aac">
             <button id="job-submit" class="btn primary" type="button">新建转码</button>

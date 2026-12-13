@@ -66,7 +66,9 @@
 #include "media/transcode/ffmpeg_video_encoder.h"
 #include "platform/glfw/glfw_gl_context.h"
 #include "include/cef_app.h"
+#if defined(__APPLE__)
 #include "include/wrapper/cef_library_loader.h"
+#endif
 #include "render/gl/gl_api.h"
 
 #if defined(XMEDIA_HAS_LOTTIE) && XMEDIA_HAS_LOTTIE
@@ -89,11 +91,15 @@ namespace ff = xmedia::media::ffmpeg;
 // which crashes and takes the whole bake down.
 namespace xmedia::cef {
 bool LoadFrameworkForHelperProcess() {
+#if defined(__APPLE__)
   static std::unique_ptr<CefScopedLibraryLoader> loader;
   if (!loader) {
     loader = std::make_unique<CefScopedLibraryLoader>();
   }
   return loader->LoadInHelper();
+#else
+  return true;
+#endif
 }
 }  // namespace xmedia::cef
 
@@ -284,17 +290,62 @@ int main(int argc, char** argv) {
   Progress("init", 5);
 
   // --- encoder + muxer params (chunk loops re-initialize their own copies).
-  FFmpegVideoEncoder::Params ep;
-  ep.codec_name = args.codec;
-  ep.width = drawable_w;
-  ep.height = drawable_h;
-  ep.fps_num = args.fps;
-  ep.fps_den = 1;
+  auto build_bake_encoder_params = [&](const std::string& codec_name) -> FFmpegVideoEncoder::Params {
+    FFmpegVideoEncoder::Params p;
+    p.codec_name = codec_name;
+    p.width = drawable_w;
+    p.height = drawable_h;
+    p.fps_num = args.fps;
+    p.fps_den = 1;
+    if (codec_name == "h264_nvenc" || codec_name == "hevc_nvenc") {
+      p.options["preset"] = "p4";
+      p.options["tune"] = "hq";
+      p.options["rc"] = "vbr";
+      p.options["spatial-aq"] = "1";
+    }
+    return p;
+  };
+  std::string active_codec = args.codec;
+  FFmpegVideoEncoder::Params ep = build_bake_encoder_params(active_codec);
   {
-    FFmpegVideoEncoder probe;
-    if (!probe.Initialize(ep)) {
-      std::fprintf(stderr, "xmedia-bake: encoder %s init failed\n", args.codec.c_str());
-      return kExitFailure;
+    const char* force_sw_env = std::getenv("XMEDIA_FORCE_SW_ENCODE");
+    const bool force_sw = force_sw_env && std::strcmp(force_sw_env, "1") == 0;
+    bool probed = false;
+#if defined(__linux__)
+    const bool wants_hevc = args.codec == "hevc" || args.codec == "libx265" || args.codec == "hevc_nvenc";
+    const bool wants_h264 = !wants_hevc && (args.codec == "libx264" || args.codec == "h264" || args.codec == "h264_nvenc");
+    if (!force_sw && (wants_h264 || wants_hevc)) {
+      const std::string nv = wants_hevc ? "hevc_nvenc" : "h264_nvenc";
+      FFmpegVideoEncoder::Params nv_ep = build_bake_encoder_params(nv);
+      FFmpegVideoEncoder nv_probe;
+      if (nv_probe.Initialize(nv_ep)) {
+        active_codec = nv;
+        ep = nv_ep;
+        probed = true;
+        std::fprintf(stderr, "[xmedia-bake] using Linux hardware encoder %s\n", nv.c_str());
+      }
+    }
+#endif
+    if (!probed) {
+      FFmpegVideoEncoder probe;
+      if (!probe.Initialize(ep)) {
+        std::string fb = (args.codec.rfind("hevc", 0) == 0) ? "libx265" : "libx264";
+        if (fb != active_codec) {
+          FFmpegVideoEncoder::Params fb_ep = build_bake_encoder_params(fb);
+          FFmpegVideoEncoder fb_probe;
+          if (fb_probe.Initialize(fb_ep)) {
+            std::fprintf(stderr, "[xmedia-bake] %s unavailable, falling back to %s\n",
+                         active_codec.c_str(), fb.c_str());
+            active_codec = fb;
+            ep = fb_ep;
+            probed = true;
+          }
+        }
+        if (!probed) {
+          std::fprintf(stderr, "xmedia-bake: encoder %s init failed\n", args.codec.c_str());
+          return kExitFailure;
+        }
+      }
     }
   }
   ff::VideoConverter converter;
@@ -601,7 +652,7 @@ int main(int argc, char** argv) {
       return kExitFailure;
     }
     FFmpegEncodeMuxer::VideoStreamParams csp;
-    csp.codec_name = args.codec;
+    csp.codec_name = active_codec;
     csp.width = drawable_w;
     csp.height = drawable_h;
     const AVRational ctb = chunk_encoder->time_base();

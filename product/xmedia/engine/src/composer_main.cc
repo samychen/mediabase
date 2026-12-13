@@ -77,7 +77,9 @@ extern "C" {
 }
 #include "platform/glfw/glfw_gl_context.h"
 #include "include/cef_app.h"
+#if defined(__APPLE__)
 #include "include/wrapper/cef_library_loader.h"
+#endif
 #include "render/gl/gl_api.h"
 
 #if !(defined(XMEDIA_HAS_CEF) && XMEDIA_HAS_CEF)
@@ -91,11 +93,15 @@ namespace ff = xmedia::media::ffmpeg;
 
 namespace xmedia::cef {
 bool LoadFrameworkForHelperProcess() {
+#if defined(__APPLE__)
   static std::unique_ptr<CefScopedLibraryLoader> loader;
   if (!loader) {
     loader = std::make_unique<CefScopedLibraryLoader>();
   }
   return loader->LoadInHelper();
+#else
+  return true;
+#endif
 }
 }  // namespace xmedia::cef
 
@@ -1052,6 +1058,26 @@ int main(int argc, char** argv) {
     cef_layer->SetHtmlData(args.data_json);
   }
 
+  auto is_nvenc = [](const std::string& c) {
+    return c == "h264_nvenc" || c == "hevc_nvenc";
+  };
+  auto is_qsv = [](const std::string& c) {
+    return c == "h264_qsv" || c == "hevc_qsv";
+  };
+  auto is_hw_codec = [&](const std::string& c) {
+    return is_nvenc(c) || is_qsv(c) || c == "h264_videotoolbox" ||
+           c == "hevc_videotoolbox" || c == "h264_vaapi" || c == "hevc_vaapi";
+  };
+  auto map_nvenc_preset = [](const std::string& p) -> std::string {
+    if (p.size() == 2 && p[0] == 'p' && p[1] >= '1' && p[1] <= '7') return p;
+    if (p == "ultrafast") return "p1";
+    if (p == "superfast") return "p2";
+    if (p == "veryfast") return "p3";
+    if (p == "faster" || p == "fast") return "p4";
+    if (p == "medium") return "p5";
+    return "p4";
+  };
+
   auto build_encoder_params = [&](const std::string& codec_name) -> FFmpegVideoEncoder::Params {
     FFmpegVideoEncoder::Params p;
     p.codec_name = codec_name;
@@ -1060,7 +1086,7 @@ int main(int argc, char** argv) {
     p.fps_num = args.fps;
     p.fps_den = 1;
     p.gop = args.gop;
-    if (codec_name == "libx264") {
+    if (codec_name == "libx264" || codec_name == "libx265") {
       p.preset = args.preset;
     }
     if (args.vbitrate_kbps > 0) {
@@ -1072,12 +1098,29 @@ int main(int argc, char** argv) {
       p.options["maxrate"] = std::to_string(max_kbps) + "k";
       p.options["bufsize"] = std::to_string(buf_kbps) + "k";
     }
+    const bool is_live = IsNetworkUrl(args.out);
     if (codec_name == "h264_videotoolbox") {
       p.options["profile"] = "baseline";
-      p.options["realtime"] = IsNetworkUrl(args.out) ? "1" : "0";
+      p.options["realtime"] = is_live ? "1" : "0";
       p.options["allow_sw"] = "1";
       p.options["bf"] = "0";
-    } else if (IsNetworkUrl(args.out) && codec_name == "libx264") {
+    } else if (is_nvenc(codec_name)) {
+      p.options["preset"] = map_nvenc_preset(args.preset);
+      p.options["rc"] = "vbr";
+      p.options["forced-idr"] = "1";
+      p.options["spatial-aq"] = "1";
+      if (is_live) {
+        p.options["tune"] = "ll";
+        p.options["zerolatency"] = "1";
+        p.options["bf"] = "0";
+        if (codec_name == "h264_nvenc") p.options["profile"] = "baseline";
+      } else {
+        p.options["tune"] = "hq";
+      }
+    } else if (is_qsv(codec_name)) {
+      p.options["preset"] = "veryfast";
+      if (is_live) p.options["bf"] = "0";
+    } else if (is_live && codec_name == "libx264") {
       p.options["profile"] = "baseline";
       p.options["bf"] = "0";
       p.options["tune"] = "zerolatency";
@@ -1088,12 +1131,26 @@ int main(int argc, char** argv) {
   FFmpegVideoEncoder encoder;
   std::string active_vcodec = args.vcodec;
   bool enc_ok = false;
-#if defined(__APPLE__)
   const char* force_sw_env = std::getenv("XMEDIA_FORCE_SW_ENCODE");
   const bool force_sw = force_sw_env && std::strcmp(force_sw_env, "1") == 0;
+  const bool want_hevc = args.vcodec == "hevc" || args.vcodec == "h265" ||
+                         args.vcodec == "libx265" || args.vcodec == "hevc_nvenc" ||
+                         args.vcodec == "hevc_qsv" || args.vcodec == "hevc_videotoolbox";
   const bool want_h264 = args.vcodec.empty() || args.vcodec == "libx264" ||
-                         args.vcodec == "h264" || args.vcodec == "h264_videotoolbox";
-  if (!force_sw && want_h264) {
+                         args.vcodec == "h264" || args.vcodec == "h264_videotoolbox" ||
+                         args.vcodec == "h264_nvenc" || args.vcodec == "h264_qsv";
+
+  if (!force_sw && is_hw_codec(args.vcodec)) {
+    if (encoder.Initialize(build_encoder_params(args.vcodec))) {
+      active_vcodec = args.vcodec;
+      enc_ok = true;
+      std::fprintf(stderr, "[xmedia-composer] using requested hardware encoder %s\n", active_vcodec.c_str());
+    } else {
+      std::fprintf(stderr, "[xmedia-composer] requested hardware encoder %s unavailable, probing fallback\n", args.vcodec.c_str());
+    }
+  }
+#if defined(__APPLE__)
+  if (!enc_ok && !force_sw && want_h264) {
     if (encoder.Initialize(build_encoder_params("h264_videotoolbox"))) {
       active_vcodec = "h264_videotoolbox";
       enc_ok = true;
@@ -1102,11 +1159,41 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "[xmedia-composer] h264_videotoolbox unavailable, falling back to libx264\n");
     }
   }
+#elif defined(__linux__)
+  if (!enc_ok && !force_sw && (want_h264 || want_hevc)) {
+    const char* hw_pref_env = std::getenv("XMEDIA_HW_ENCODER");
+    const std::string hw_pref = hw_pref_env ? hw_pref_env : "";
+    std::vector<std::string> linux_candidates;
+    if (!hw_pref.empty() && hw_pref != "auto" && hw_pref != "none" && hw_pref != "sw") {
+      if (hw_pref == "nvenc") linux_candidates.push_back(want_hevc ? "hevc_nvenc" : "h264_nvenc");
+      else if (hw_pref == "qsv") linux_candidates.push_back(want_hevc ? "hevc_qsv" : "h264_qsv");
+      else linux_candidates.push_back(hw_pref);
+    } else if (hw_pref != "none" && hw_pref != "sw") {
+      linux_candidates.push_back(want_hevc ? "hevc_nvenc" : "h264_nvenc");
+      linux_candidates.push_back(want_hevc ? "hevc_qsv" : "h264_qsv");
+    }
+    for (const auto& cand : linux_candidates) {
+      if (cand == args.vcodec) continue;
+      if (encoder.Initialize(build_encoder_params(cand))) {
+        active_vcodec = cand;
+        enc_ok = true;
+        std::fprintf(stderr, "[xmedia-composer] using Linux hardware encoder %s\n", active_vcodec.c_str());
+        break;
+      }
+    }
+    if (!enc_ok) {
+      std::fprintf(stderr, "[xmedia-composer] Linux hardware encoder unavailable, falling back to software\n");
+    }
+  }
 #endif
   if (!enc_ok) {
-    active_vcodec = (args.vcodec.empty() || args.vcodec == "h264_videotoolbox" || args.vcodec == "h264")
-                        ? "libx264"
-                        : args.vcodec;
+    if (want_hevc) {
+      active_vcodec = "libx265";
+    } else {
+      active_vcodec = (args.vcodec.empty() || is_hw_codec(args.vcodec) || args.vcodec == "h264")
+                          ? "libx264"
+                          : args.vcodec;
+    }
     enc_ok = encoder.Initialize(build_encoder_params(active_vcodec));
   }
   if (!enc_ok) {

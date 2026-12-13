@@ -43,6 +43,9 @@ export interface JobPoolSummary {
 export const TRANSCODE_PRESETS: readonly TranscodePreset[] = [
   { id: 'copy', label: '直通拷贝 (Copy)', hint: '无损封装，速度最快', videoCodec: '', audioCodec: '' },
   { id: 'h264-std', label: 'H.264 通用兼容', hint: 'libx264 + AAC', videoCodec: 'libx264', audioCodec: 'aac' },
+  { id: 'nvenc-h264', label: 'NVIDIA 硬编 H.264', hint: 'h264_nvenc + AAC (Linux/Windows GPU)', videoCodec: 'h264_nvenc', audioCodec: 'aac' },
+  { id: 'nvenc-hevc', label: 'NVIDIA 硬编 HEVC', hint: 'hevc_nvenc + AAC (Linux/Windows GPU)', videoCodec: 'hevc_nvenc', audioCodec: 'aac' },
+  { id: 'vaapi-h264', label: 'Linux VAAPI H.264', hint: 'h264_vaapi + AAC (Intel/AMD GPU)', videoCodec: 'h264_vaapi', audioCodec: 'aac' },
   { id: 'vt-h264', label: 'macOS 硬编 H.264', hint: 'h264_videotoolbox + AAC', videoCodec: 'h264_videotoolbox', audioCodec: 'aac' },
   { id: 'vt-hevc', label: 'macOS 硬编 HEVC', hint: 'hevc_videotoolbox + AAC', videoCodec: 'hevc_videotoolbox', audioCodec: 'aac' },
   { id: 'aac-copy-v', label: '视频直通 + 音频转 AAC', hint: '解决音频编码不兼容', videoCodec: '', audioCodec: 'aac' },

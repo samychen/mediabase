@@ -88,14 +88,15 @@ const plugin: UiPanelDef = {
         <div class="xm-st-topbar">
           <div class="xm-st-toprow">
             <div class="xm-st-input-group">
-              <input id="input" list="live-presets" placeholder="本地文件、https://… 或 FFmpeg 设备 URI (avfoundation/x11grab/gdigrab)" value="${escHtml(c.input)}">
+              <input id="input" list="live-presets" placeholder="本地文件、https://… 或 FFmpeg 设备 URI (v4l2/x11grab/avfoundation/gdigrab)" value="${escHtml(c.input)}">
               <button id="pick-file" class="btn" title="选择本地文件" style="white-space:nowrap">📁 选文件</button>
               <datalist id="live-presets">
                 <option value="/path/to/video.mp4">
                 <option value="https://example.com/live.m3u8">
                 <option value="rtsp://camera.local:554/stream">
-                <option value="avfoundation:0:0">
+                <option value="v4l2:/dev/video0">
                 <option value="x11grab::0:0">
+                <option value="avfoundation:0:0">
               </datalist>
             </div>
             <div class="xm-st-actions">

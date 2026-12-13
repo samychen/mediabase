@@ -23,10 +23,10 @@ extern "C" {
 namespace xmedia_bridge {
 
 // Lightweight RAII helper that attaches platform hardware video decoding
-// (VideoToolbox on macOS, VAAPI on Linux) to an AVCodecContext before
-// avcodec_open2(), with transparent fallback to CPU software decode when
-// hardware decode is unavailable, unsupported by the codec, or disabled via
-// XMEDIA_FORCE_SW_DECODE=1.
+// (VideoToolbox on macOS; CUDA/NVDEC -> VAAPI -> QSV on Linux) to an
+// AVCodecContext before avcodec_open2(), with transparent fallback to CPU
+// software decode when hardware decode is unavailable, unsupported by the
+// codec, or disabled via XMEDIA_FORCE_SW_DECODE=1.
 class HwVideoDecoder {
  public:
   HwVideoDecoder() = default;
@@ -40,6 +40,7 @@ class HwVideoDecoder {
       av_buffer_unref(&hw_device_ctx_);
     }
     hw_pix_fmt_ = AV_PIX_FMT_NONE;
+    device_type_ = AV_HWDEVICE_TYPE_NONE;
     active_ = false;
   }
 
@@ -52,43 +53,83 @@ class HwVideoDecoder {
     const char* force_sw = std::getenv("XMEDIA_FORCE_SW_DECODE");
     if (force_sw && std::string_view(force_sw) == "1") return false;
 
+    AVHWDeviceType candidates[4] = {
+        AV_HWDEVICE_TYPE_NONE, AV_HWDEVICE_TYPE_NONE,
+        AV_HWDEVICE_TYPE_NONE, AV_HWDEVICE_TYPE_NONE};
+    int candidate_count = 0;
+
 #if defined(__APPLE__)
-    constexpr AVHWDeviceType kTargetType = AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
+    candidates[candidate_count++] = AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
 #elif defined(__linux__)
-    constexpr AVHWDeviceType kTargetType = AV_HWDEVICE_TYPE_VAAPI;
+    const char* pref_env = std::getenv("XMEDIA_HW_DECODE");
+    const std::string_view pref = pref_env ? std::string_view(pref_env) : std::string_view();
+    if (pref == "none" || pref == "sw") {
+      return false;
+    } else if (pref == "cuda" || pref == "nvdec") {
+      candidates[candidate_count++] = AV_HWDEVICE_TYPE_CUDA;
+    } else if (pref == "vaapi") {
+      candidates[candidate_count++] = AV_HWDEVICE_TYPE_VAAPI;
+    } else if (pref == "qsv") {
+      candidates[candidate_count++] = AV_HWDEVICE_TYPE_QSV;
+    } else {
+      // Default Linux priority: NVIDIA NVDEC (CUDA) -> VAAPI -> Intel QSV.
+      candidates[candidate_count++] = AV_HWDEVICE_TYPE_CUDA;
+      candidates[candidate_count++] = AV_HWDEVICE_TYPE_VAAPI;
+      candidates[candidate_count++] = AV_HWDEVICE_TYPE_QSV;
+    }
 #else
     return false;
 #endif
 
-    AVPixelFormat matched_fmt = AV_PIX_FMT_NONE;
-    for (int i = 0;; ++i) {
-      const AVCodecHWConfig* cfg = avcodec_get_hw_config(dec, i);
-      if (!cfg) break;
-      if ((cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) &&
-          cfg->device_type == kTargetType) {
-        matched_fmt = cfg->pix_fmt;
-        break;
+    for (int c = 0; c < candidate_count; ++c) {
+      const AVHWDeviceType target_type = candidates[c];
+      if (target_type == AV_HWDEVICE_TYPE_NONE) continue;
+
+      AVPixelFormat matched_fmt = AV_PIX_FMT_NONE;
+      for (int i = 0;; ++i) {
+        const AVCodecHWConfig* cfg = avcodec_get_hw_config(dec, i);
+        if (!cfg) break;
+        if ((cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) &&
+            cfg->device_type == target_type) {
+          matched_fmt = cfg->pix_fmt;
+          break;
+        }
       }
-    }
-    if (matched_fmt == AV_PIX_FMT_NONE) return false;
+      if (matched_fmt == AV_PIX_FMT_NONE) continue;
 
-    AVBufferRef* dev = nullptr;
-    const int ret = av_hwdevice_ctx_create(&dev, kTargetType, nullptr, nullptr, 0);
-    if (ret < 0 || !dev) {
-      char buf[AV_ERROR_MAX_STRING_SIZE] = {0};
-      av_strerror(ret, buf, sizeof(buf));
-      LOG(INFO) << "[" << tag << "] hardware decode unavailable (" << buf
-                << "), using software decode";
-      return false;
+      const char* device_arg = nullptr;
+      if (target_type == AV_HWDEVICE_TYPE_VAAPI) {
+        const char* vaapi_dev = std::getenv("XMEDIA_VAAPI_DEVICE");
+        if (vaapi_dev && *vaapi_dev) device_arg = vaapi_dev;
+      } else if (target_type == AV_HWDEVICE_TYPE_CUDA) {
+        const char* cuda_dev = std::getenv("XMEDIA_CUDA_DEVICE");
+        if (cuda_dev && *cuda_dev) device_arg = cuda_dev;
+      }
+
+      AVBufferRef* dev = nullptr;
+      const int ret = av_hwdevice_ctx_create(&dev, target_type, device_arg, nullptr, 0);
+      if (ret < 0 || !dev) {
+        char buf[AV_ERROR_MAX_STRING_SIZE] = {0};
+        av_strerror(ret, buf, sizeof(buf));
+        const char* type_name = av_hwdevice_get_type_name(target_type);
+        LOG(INFO) << "[" << tag << "] hardware decode (" << (type_name ? type_name : "unknown")
+                  << ") unavailable (" << buf << ")";
+        continue;
+      }
+
+      hw_device_ctx_ = dev;
+      hw_pix_fmt_ = matched_fmt;
+      device_type_ = target_type;
+      ctx->hw_device_ctx = av_buffer_ref(hw_device_ctx_);
+      ctx->opaque = this;
+      ctx->get_format = &HwVideoDecoder::SelectHwFormat;
+      active_ = true;
+      const char* type_name = av_hwdevice_get_type_name(target_type);
+      LOG(INFO) << "[" << tag << "] hardware decode active: " << (type_name ? type_name : "hw");
+      return true;
     }
 
-    hw_device_ctx_ = dev;
-    hw_pix_fmt_ = matched_fmt;
-    ctx->hw_device_ctx = av_buffer_ref(hw_device_ctx_);
-    ctx->opaque = this;
-    ctx->get_format = &HwVideoDecoder::SelectHwFormat;
-    active_ = true;
-    return true;
+    return false;
   }
 
   // If |decoded| is a hardware surface matching this decoder's hw_pix_fmt,
@@ -110,6 +151,10 @@ class HwVideoDecoder {
   }
 
   bool active() const { return active_; }
+  AVHWDeviceType device_type() const { return device_type_; }
+  const char* device_type_name() const {
+    return device_type_ == AV_HWDEVICE_TYPE_NONE ? "none" : av_hwdevice_get_type_name(device_type_);
+  }
 
  private:
   static AVPixelFormat SelectHwFormat(AVCodecContext* ctx,
@@ -125,6 +170,7 @@ class HwVideoDecoder {
 
   AVBufferRef* hw_device_ctx_ = nullptr;
   AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
+  AVHWDeviceType device_type_ = AV_HWDEVICE_TYPE_NONE;
   bool active_ = false;
 };
 

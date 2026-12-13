@@ -1757,7 +1757,7 @@ function renderCustomMode(c) {
   const cu = c.custom;
   return `
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px">
-      <div><label class="label">视频编码器</label><select id="vcodec" class="btn" style="width:100%"><option value="libx264" ${cu.videoCodec === "libx264" ? "selected" : ""}>libx264 (CPU)</option><option value="h264_videotoolbox" ${cu.videoCodec === "h264_videotoolbox" ? "selected" : ""}>h264_videotoolbox (macOS 硬编)</option><option value="hevc" ${cu.videoCodec === "hevc" ? "selected" : ""}>hevc (HEVC 硬编优先)</option><option value="h264_nvenc" ${cu.videoCodec === "h264_nvenc" ? "selected" : ""}>h264_nvenc (NVIDIA)</option><option value="h264_qsv" ${cu.videoCodec === "h264_qsv" ? "selected" : ""}>h264_qsv (Intel)</option><option value="h264_amf" ${cu.videoCodec === "h264_amf" ? "selected" : ""}>h264_amf (AMD)</option><option value="libx265" ${cu.videoCodec === "libx265" ? "selected" : ""}>libx265 (HEVC)</option><option value="copy" ${cu.videoCodec === "copy" ? "selected" : ""}>copy (直通)</option></select></div>
+      <div><label class="label">视频编码器</label><select id="vcodec" class="btn" style="width:100%"><option value="libx264" ${cu.videoCodec === "libx264" ? "selected" : ""}>libx264 (CPU)</option><option value="h264_nvenc" ${cu.videoCodec === "h264_nvenc" ? "selected" : ""}>h264_nvenc (NVIDIA 硬编)</option><option value="hevc_nvenc" ${cu.videoCodec === "hevc_nvenc" ? "selected" : ""}>hevc_nvenc (NVIDIA HEVC 硬编)</option><option value="h264_vaapi" ${cu.videoCodec === "h264_vaapi" ? "selected" : ""}>h264_vaapi (Linux VAAPI)</option><option value="hevc_vaapi" ${cu.videoCodec === "hevc_vaapi" ? "selected" : ""}>hevc_vaapi (Linux VAAPI HEVC)</option><option value="h264_qsv" ${cu.videoCodec === "h264_qsv" ? "selected" : ""}>h264_qsv (Intel QSV)</option><option value="hevc_qsv" ${cu.videoCodec === "hevc_qsv" ? "selected" : ""}>hevc_qsv (Intel QSV HEVC)</option><option value="h264_videotoolbox" ${cu.videoCodec === "h264_videotoolbox" ? "selected" : ""}>h264_videotoolbox (macOS 硬编)</option><option value="hevc" ${cu.videoCodec === "hevc" ? "selected" : ""}>hevc (HEVC 硬编优先)</option><option value="h264_amf" ${cu.videoCodec === "h264_amf" ? "selected" : ""}>h264_amf (AMD)</option><option value="libx265" ${cu.videoCodec === "libx265" ? "selected" : ""}>libx265 (HEVC CPU)</option><option value="copy" ${cu.videoCodec === "copy" ? "selected" : ""}>copy (直通)</option></select></div>
       <div><label class="label">音频编码器</label><select id="acodec" class="btn" style="width:100%"><option value="aac" ${cu.audioCodec === "aac" ? "selected" : ""}>aac</option><option value="libmp3lame" ${cu.audioCodec === "libmp3lame" ? "selected" : ""}>mp3</option><option value="copy" ${cu.audioCodec === "copy" ? "selected" : ""}>copy</option><option value="none" ${cu.audioCodec === "none" ? "selected" : ""}>无音频</option></select></div>
       <div><label class="label">视频码率</label><input id="vbitrate" type="number" class="grow" min="0" max="50000" step="100" value="${cu.videoBitrate}" placeholder="Kbps, 0=VBR"></div>
       <div><label class="label">音频码率</label><input id="abitrate" type="number" class="grow" min="0" max="512" step="8" value="${cu.audioBitrate}" placeholder="Kbps"></div>
@@ -1933,14 +1933,15 @@ const plugin = {
         <div class="xm-st-topbar">
           <div class="xm-st-toprow">
             <div class="xm-st-input-group">
-              <input id="input" list="live-presets" placeholder="本地文件、https://… 或 FFmpeg 设备 URI (avfoundation/x11grab/gdigrab)" value="${escHtml(c.input)}">
+              <input id="input" list="live-presets" placeholder="本地文件、https://… 或 FFmpeg 设备 URI (v4l2/x11grab/avfoundation/gdigrab)" value="${escHtml(c.input)}">
               <button id="pick-file" class="btn" title="选择本地文件" style="white-space:nowrap">📁 选文件</button>
               <datalist id="live-presets">
                 <option value="/path/to/video.mp4">
                 <option value="https://example.com/live.m3u8">
                 <option value="rtsp://camera.local:554/stream">
-                <option value="avfoundation:0:0">
+                <option value="v4l2:/dev/video0">
                 <option value="x11grab::0:0">
+                <option value="avfoundation:0:0">
               </datalist>
             </div>
             <div class="xm-st-actions">

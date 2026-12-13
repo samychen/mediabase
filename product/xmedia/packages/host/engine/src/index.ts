@@ -57,12 +57,28 @@ import type {} from '@mediabase/tools'
 import { VERB } from './protocol'
 import { Metrics, type MetricsSnapshot } from './metrics'
 import {
+  probeHwAccel,
+  selectOptimalVideoCodec,
+  type HwAccelCapabilities,
+} from './hwaccel'
+import {
   DEFAULT_ESPORTS_OVERLAY_DATA,
   OVERLAY_TEMPLATES,
   mergeEsportsOverlayData,
   renderOgrafHostHtml,
   type EsportsOverlayData,
 } from './overlay-templates'
+
+export {
+  detectHwAccelFromProbe,
+  parseFfmpegEncoders,
+  probeHwAccel,
+  resetHwAccelCache,
+  selectOptimalVideoCodec,
+  type HwAccelCapabilities,
+  type HwAccelProbeInput,
+  type HwAccelVendor,
+} from './hwaccel'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -94,6 +110,12 @@ export interface XmediaEngineState {
    * it would exercise stale code (e.g. a fixed muxer that is not loaded yet).
    */
   binaryStale: boolean
+  /** Host OS platform (darwin / linux / win32). */
+  platform: NodeJS.Platform
+  /** Host CPU architecture (arm64 / x64). */
+  arch: string
+  /** Detected hardware video acceleration capabilities (NVENC / QSV / VAAPI / VideoToolbox). */
+  hwaccel: HwAccelCapabilities
 }
 
 /** Snapshot of one async TranscodeJob maintained by the C++ bridge. */
@@ -1360,7 +1382,9 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     // consistently at ~60-68s (reproduced 3x), which surfaces to the user as
     // "推流十秒多就断了". libx264 ran the same source past that point with no
     // error. VideoToolbox stays opt-in via XMEDIA_LIVE_VCODEC / videoCodec.
-    const defaultLiveCodec = config.liveVideoCodec || 'libx264'
+    const hw = probeHwAccel()
+    const defaultLiveCodec = config.liveVideoCodec ||
+      (process.platform === 'linux' && hw.nvenc ? hw.preferredH264 : 'libx264')
     const videoCodec = options.videoCodec ?? (live ? defaultLiveCodec : 'copy')
     // MediaMTX v1.21's WHEP (WebRTC egress) cannot carry an AAC leg: with one
     // present the WHOLE session is refused ("codecs not supported by client"),
@@ -1658,8 +1682,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     // ENCODER name (libx264 / h264_videotoolbox), not the codec name ("h264"
     // is not an encoder name and resolves to nothing). Same platform default
     // as the live publish path.
-    const codec = options.codec ??
-      (process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264')
+    const codec = options.codec ?? selectOptimalVideoCodec(probeHwAccel())
     // Clock default follows the page's origin: VirtualTime freezes CEF's
     // network-service timers, so a REMOTE page never finishes its TLS
     // handshake under VT (measured: SSL handshake failed / net_error -100 →
@@ -1816,7 +1839,10 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     const output = options.output ?? viewers.publish
     const live = isNetworkUrl(output)
     const format = options.format ?? (live ? (/^srt:\/\//i.test(output) ? 'mpegts' : 'flv') : 'mp4')
-    const codec = options.codec ?? (config.liveVideoCodec || 'libx264')
+    const hw = probeHwAccel()
+    const defaultComposeCodec = config.liveVideoCodec ||
+      (process.platform === 'linux' && hw.nvenc ? hw.preferredH264 : 'libx264')
+    const codec = options.codec ?? defaultComposeCodec
     const controlSock = live ? join(COMPOSER_RUN_DIR, `${jobId}.sock`) : ''
     if (controlSock) {
       try { mkdirSync(COMPOSER_RUN_DIR, { recursive: true }) } catch { /* ignore */ }
@@ -2417,6 +2443,9 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
         // 1s tolerance: filesystem timestamp granularity and process startup
         // must not produce a false "stale" warning on a fresh restart.
         binaryStale: binaryMtimeMs !== null && binaryMtimeMs > engineStartedAtMs + 1000,
+        platform: process.platform,
+        arch: process.arch,
+        hwaccel: probeHwAccel(),
       }
     },
     metrics: () => ({ ...metrics.snapshot(), bake: bakeMetrics.snapshot(), compose: composeMetrics.snapshot() }),
