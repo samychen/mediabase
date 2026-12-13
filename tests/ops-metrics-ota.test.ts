@@ -14,6 +14,7 @@ import {
   computeSha256File,
   MetricsCollector,
   OpsAgent,
+  parseDarwinVmStat,
 } from '../packages/host/ops-agent/src/index.js'
 
 function createMemorySocketPair(): [net.Socket, net.Socket] {
@@ -91,6 +92,24 @@ describe('ops-agent MetricsCollector & pluggable probes over mux stream', () => 
 
   afterEach(async () => {
     while (cleanups.length > 0) await cleanups.pop()!()
+  })
+
+  it('parses macOS vm_stat output using active + wired + compressed pages', () => {
+    const sampleVmStat = [
+      'Mach Virtual Memory Statistics: (page size of 16384 bytes)',
+      'Pages free:                                    23029.',
+      'Pages active:                                 287315.',
+      'Pages inactive:                               283626.',
+      'Pages wired down:                             129291.',
+      'Pages occupied by compressor:                 287193.',
+    ].join('\n')
+    const totalBytes = 16 * 1024 * 1024 * 1024 // 16 GiB
+    const mem = parseDarwinVmStat(sampleVmStat, totalBytes)
+    expect(mem).not.toBeNull()
+    expect(mem?.usedBytes).toBe((287315 + 129291 + 287193) * 16384)
+    expect(mem?.freeBytes).toBe(totalBytes - mem!.usedBytes)
+    expect(mem?.usagePercent).toBe(67.1)
+    expect(parseDarwinVmStat('invalid output', totalBytes)).toBeNull()
   })
 
   it('collects host metrics and custom product probes, isolating failing probes', async () => {

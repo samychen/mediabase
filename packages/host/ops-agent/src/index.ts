@@ -23,7 +23,13 @@ import {
 } from '../../ops-core/src/protocol.js'
 import { MetricsCollector, type OpsMetricProbe } from './metrics.js'
 
-export { createProcessProbe, MetricsCollector, type MetricsCollectorOptions, type OpsMetricProbe } from './metrics.js'
+export {
+  createProcessProbe,
+  MetricsCollector,
+  parseDarwinVmStat,
+  type MetricsCollectorOptions,
+  type OpsMetricProbe,
+} from './metrics.js'
 export { applyOtaUpdate, computeSha256File, type OtaUpdateRequest, type OtaUpdateResult } from './ota.js'
 export {
   createTerminalChannelHandler,

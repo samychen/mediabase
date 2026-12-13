@@ -62,6 +62,53 @@ export interface MetricsCollectorOptions {
   probes?: OpsMetricProbe[]
 }
 
+/**
+ * Parse macOS `vm_stat` output into real used memory (active + wired + compressed),
+ * excluding reclaimable inactive/speculative/purgeable cache pages that `os.freemem()`
+ * omits on Darwin. Returns null if the output cannot be parsed.
+ */
+export function parseDarwinVmStat(stdout: string, totalBytes: number): MemoryMetrics | null {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null
+  const pageSizeMatch = /page size of\s+(\d+)\s+bytes/i.exec(stdout)
+  const pageSize = pageSizeMatch ? Number(pageSizeMatch[1]) : 4096
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return null
+
+  const readPages = (label: string): number | null => {
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(`^${escaped}:\\s+(\\d+)\\.?$`, 'm')
+    const m = re.exec(stdout)
+    return m ? Number(m[1]) : null
+  }
+
+  const active = readPages('Pages active')
+  const wired = readPages('Pages wired down')
+  const compressed = readPages('Pages occupied by compressor') ?? 0
+  if (active === null || wired === null) return null
+
+  const rawUsedBytes = (active + wired + compressed) * pageSize
+  const usedBytes = Math.max(0, Math.min(totalBytes, rawUsedBytes))
+  const freeBytes = Math.max(0, totalBytes - usedBytes)
+  const usagePercent = Math.round((usedBytes / totalBytes) * 1000) / 10
+  return { totalBytes, usedBytes, freeBytes, usagePercent }
+}
+
+async function readMemoryMetrics(): Promise<MemoryMetrics> {
+  const totalBytes = os.totalmem()
+  if (process.platform === 'darwin') {
+    try {
+      const { stdout } = await execFileAsync('vm_stat', [], { timeout: 2000 })
+      const parsed = parseDarwinVmStat(stdout, totalBytes)
+      if (parsed) return parsed
+    } catch {
+      // fallback to os.freemem() below
+    }
+  }
+  const freeBytes = os.freemem()
+  const usedBytes = Math.max(0, totalBytes - freeBytes)
+  const usagePercent = totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 1000) / 10 : 0
+  return { totalBytes, usedBytes, freeBytes, usagePercent }
+}
+
 export class MetricsCollector {
   private readonly nodeId: string
   private readonly mounts: string[]
@@ -108,15 +155,7 @@ export class MetricsCollector {
       loadAvg15m: Math.round((load[2] ?? 0) * 100) / 100,
     }
 
-    const totalMem = os.totalmem()
-    const freeMem = os.freemem()
-    const usedMem = Math.max(0, totalMem - freeMem)
-    const memory: MemoryMetrics = {
-      totalBytes: totalMem,
-      usedBytes: usedMem,
-      freeBytes: freeMem,
-      usagePercent: totalMem > 0 ? Math.round((usedMem / totalMem) * 1000) / 10 : 0,
-    }
+    const memory = await readMemoryMetrics()
 
     const disks = readDiskUsage(this.mounts)
 
