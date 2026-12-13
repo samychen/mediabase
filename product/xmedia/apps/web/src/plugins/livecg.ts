@@ -5,6 +5,7 @@ import {
   CG_TEMPLATES,
   applyCgJsonPatch,
   buildCgOverlayCommand,
+  buildLiveCgUrlCommand,
   createDefaultCgState,
   formatCountdown,
   renderCgTemplateHtml,
@@ -140,10 +141,21 @@ const plugin: UiPanelDef = {
     }
 
     const pushToStreamOverlay = async (): Promise<void> => {
-      const cmd = buildCgOverlayCommand(state)
+      const statusEl = q<HTMLElement>('#cg-stage-status')
+      const html = renderCgTemplateHtml(state)
+      try {
+        await fetch('/api/overlay/livecg', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ html }),
+        })
+      } catch { /* ignore if host offline */ }
+      const cmd = state.activeTemplate === 'scoreboard'
+        ? buildCgOverlayCommand(state)
+        : buildLiveCgUrlCommand(window.location.origin)
       const res = await ctx.call('xmedia.compose.overlay', cmd)
       ctx.show(res)
-      q<HTMLElement>('#cg-stage-status').textContent = res.error
+      statusEl.textContent = res.error
         ? `叠加推送失败: ${res.error.message ?? '未检测到活跃合成流'}`
         : `已推送至直播流 (${new Date().toLocaleTimeString()})`
     }

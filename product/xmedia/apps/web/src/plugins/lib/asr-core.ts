@@ -284,12 +284,15 @@ export function buildReplayPlaylistPayload(
   sourcePath: string,
   replaySpeed = 0.5,
 ): Record<string, unknown> {
+  const startMs = Math.max(0, Math.round(candidate.startSec * 1000))
+  const durationSec = Math.max(1, Number((candidate.endSec - candidate.startSec).toFixed(2)))
   return {
     title: candidate.label,
     path: sourcePath || 'cam1',
-    startSec: candidate.startSec,
-    endSec: candidate.endSec,
+    startMs,
+    durationSec,
     speed: replaySpeed,
-    note: candidate.transcriptSnippet,
+    tag: candidate.matchedKeyword ? `AI:${candidate.matchedKeyword}` : 'AI高光',
+    addedBy: 'AI-ASR',
   }
 }

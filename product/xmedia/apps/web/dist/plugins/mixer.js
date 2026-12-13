@@ -160,6 +160,27 @@ function buildVisionFilterComplex(layout, width = 1920, height = 1080, opts = {}
     `[bg][pip]overlay=${pos}:shortest=1[vout]`
   ].join(";");
 }
+function resolveCompositeInputs(state) {
+  var _a;
+  const meta = VISION_LAYOUTS.find((l) => l.id === state.layout);
+  const needed = (meta == null ? void 0 : meta.inputs) ?? 1;
+  const pgm = state.pgmPath || ((_a = state.sources[0]) == null ? void 0 : _a.path) || "cam1";
+  const pvw = state.pvwPath || pgm;
+  const ordered = [pgm];
+  if (needed >= 2) ordered.push(pvw);
+  if (needed > 2) {
+    for (const s of state.sources) {
+      if (ordered.length >= needed) break;
+      if (s.path !== state.outputPath && !ordered.includes(s.path)) {
+        ordered.push(s.path);
+      }
+    }
+    while (ordered.length < needed) {
+      ordered.push(ordered[ordered.length % Math.max(1, ordered.length)] ?? pgm);
+    }
+  }
+  return ordered.slice(0, needed);
+}
 const OBS_OP = {
   Hello: 0,
   Identify: 1,
@@ -691,7 +712,7 @@ const plugin = {
     `;
     let state = createInitialMixerState([]);
     let endpoints = { hls: null, webrtc: null, playback: null };
-    let publishJobId = null;
+    let compositeRunning = false;
     const pvwSlot = new MediaSlot();
     const pgmSlot = new MediaSlot();
     let attachedPvw = "";
@@ -700,6 +721,8 @@ const plugin = {
     let strips = createDefaultAudioStrips([]);
     let masterGainDb = 0;
     let audioCtx = null;
+    let stripGainNode = null;
+    let stripPannerNode = null;
     let masterGainNode = null;
     let limiterNode = null;
     let workletNode = null;
@@ -708,6 +731,7 @@ const plugin = {
     let connectedVideoEl = null;
     let fallbackRaf = 0;
     let workletBlobUrl = null;
+    let lastPeakEmitAt = 0;
     let metrics = {
       momentaryLufs: MIN_DB,
       shortTermLufs: MIN_DB,
@@ -893,12 +917,66 @@ const plugin = {
       badge.className = `xm-mx-pill xm-au-zone-${zone}`;
       const pct = Math.max(0, Math.min(100, (m.momentaryLufs + 60) / 60 * 100));
       q("#au-master-fill").style.width = `${pct.toFixed(1)}%`;
+      const now = Date.now();
+      if (m.truePeakDbtp > -70 && now - lastPeakEmitAt >= 250) {
+        lastPeakEmitAt = now;
+        ctx.emit("xmedia:audio-peak", {
+          peakDbfs: m.truePeakDbtp,
+          momentaryLufs: m.momentaryLufs,
+          source: state.pgmPath || "pgm-live"
+        });
+      }
+    };
+    const syncAudioStripNodes = () => {
+      if (!audioCtx || !masterGainNode) return;
+      masterGainNode.gain.setTargetAtTime(gainDbToLinear(masterGainDb), audioCtx.currentTime, 0.02);
+      const activeStrip = strips.find((s) => s.sourcePath === state.pgmPath) ?? strips[0];
+      if (stripGainNode) {
+        const effGain = activeStrip ? resolveEffectiveChannelGain(activeStrip, strips, state.pgmPath) : 1;
+        stripGainNode.gain.setTargetAtTime(effGain, audioCtx.currentTime, 0.02);
+      }
+      if (stripPannerNode && activeStrip) {
+        stripPannerNode.pan.setTargetAtTime(Math.max(-1, Math.min(1, activeStrip.pan)), audioCtx.currentTime, 0.02);
+      }
+    };
+    const updateAudioStripCardsInPlace = () => {
+      var _a, _b, _c;
+      const container = q("#au-console");
+      for (const s of strips) {
+        const card = container.querySelector(`.xm-au-strip[data-id="${CSS.escape(s.id)}"]`);
+        if (!card) continue;
+        const eff = resolveEffectiveChannelGain(s, strips, state.pgmPath);
+        const active = eff > 0;
+        card.classList.toggle("is-active", active);
+        card.classList.toggle("is-muted", s.muted);
+        const statusEl = card.querySelector('[data-role="status"]');
+        if (statusEl) {
+          statusEl.textContent = active ? "ON" : "OFF";
+          statusEl.style.color = active ? "#22c55e" : "var(--xm-muted)";
+        }
+        const bar = card.querySelector(".xm-au-vbar > i");
+        if (bar) {
+          const barPct = active ? Math.max(6, Math.min(100, (s.gainDb + 60) / 72 * 100)) : 0;
+          bar.style.width = `${barPct.toFixed(0)}%`;
+        }
+        const gainLbl = card.querySelector('[data-role="gain-lbl"]');
+        if (gainLbl) gainLbl.textContent = formatDb(s.gainDb);
+        const panLbl = card.querySelector('[data-role="pan-lbl"]');
+        if (panLbl) {
+          panLbl.textContent = s.pan === 0 ? "C" : s.pan < 0 ? `L${Math.round(Math.abs(s.pan) * 100)}` : `R${Math.round(s.pan * 100)}`;
+        }
+        (_a = card.querySelector('[data-flag="muted"]')) == null ? void 0 : _a.classList.toggle("on-mute", s.muted);
+        (_b = card.querySelector('[data-flag="solo"]')) == null ? void 0 : _b.classList.toggle("on-solo", s.solo);
+        (_c = card.querySelector('[data-flag="afv"]')) == null ? void 0 : _c.classList.toggle("on-afv", s.afv);
+      }
     };
     const applyAudioFollowVideo = () => {
-      if (masterGainNode && audioCtx) {
-        masterGainNode.gain.setTargetAtTime(gainDbToLinear(masterGainDb), audioCtx.currentTime, 0.02);
+      syncAudioStripNodes();
+      if (q("#au-console").children.length === strips.length) {
+        updateAudioStripCardsInPlace();
+      } else {
+        renderAudioConsole();
       }
-      renderAudioConsole();
     };
     const renderAudioConsole = () => {
       const container = q("#au-console");
@@ -911,17 +989,17 @@ const plugin = {
             <div class="xm-au-strip ${cls}" data-id="${escHtml(s.id)}">
               <div class="xm-au-strip-head">
                 <span title="${escHtml(s.sourcePath)}">${escHtml(s.label)}</span>
-                <span style="font-size:10px;color:${active ? "#22c55e" : "var(--xm-muted)"}">${active ? "ON" : "OFF"}</span>
+                <span data-role="status" style="font-size:10px;color:${active ? "#22c55e" : "var(--xm-muted)"}">${active ? "ON" : "OFF"}</span>
               </div>
               <div class="xm-au-vbar"><i style="width:${barPct.toFixed(0)}%"></i></div>
               <div style="font-size:11px;display:flex;justify-content:space-between;color:var(--xm-muted)">
                 <span>增益</span>
-                <span style="font-family:var(--xm-mono,monospace)">${formatDb(s.gainDb)}</span>
+                <span data-role="gain-lbl" style="font-family:var(--xm-mono,monospace)">${formatDb(s.gainDb)}</span>
               </div>
               <input type="range" data-ctl="gain" min="${FADER_MIN_DB}" max="${FADER_MAX_DB}" step="0.5" value="${s.gainDb}" />
               <div style="font-size:11px;display:flex;justify-content:space-between;color:var(--xm-muted)">
                 <span>声像 Pan</span>
-                <span>${s.pan === 0 ? "C" : s.pan < 0 ? `L${Math.round(Math.abs(s.pan) * 100)}` : `R${Math.round(s.pan * 100)}`}</span>
+                <span data-role="pan-lbl">${s.pan === 0 ? "C" : s.pan < 0 ? `L${Math.round(Math.abs(s.pan) * 100)}` : `R${Math.round(s.pan * 100)}`}</span>
               </div>
               <input type="range" data-ctl="pan" min="-1" max="1" step="0.05" value="${s.pan}" />
               <div class="xm-au-flags">
@@ -940,13 +1018,15 @@ const plugin = {
           const s = findStrip();
           if (!s) return;
           s.gainDb = Number(e.target.value);
-          renderAudioConsole();
+          syncAudioStripNodes();
+          updateAudioStripCardsInPlace();
         });
         (_b = card.querySelector('[data-ctl="pan"]')) == null ? void 0 : _b.addEventListener("input", (e) => {
           const s = findStrip();
           if (!s) return;
           s.pan = Number(e.target.value);
-          renderAudioConsole();
+          syncAudioStripNodes();
+          updateAudioStripCardsInPlace();
         });
         card.querySelectorAll("[data-flag]").forEach((btn) => {
           btn.addEventListener("click", () => {
@@ -954,19 +1034,21 @@ const plugin = {
             if (!s) return;
             const flag = btn.dataset.flag;
             s[flag] = !s[flag];
-            renderAudioConsole();
+            syncAudioStripNodes();
+            updateAudioStripCardsInPlace();
           });
         });
       });
     };
     const bindPgmVideoToAudio = (video) => {
-      if (!audioCtx || !masterGainNode || connectedVideoEl === video) return;
+      if (!audioCtx || !stripGainNode || !masterGainNode || connectedVideoEl === video) return;
       try {
         video.crossOrigin = "anonymous";
         video.muted = false;
         mediaElSource = audioCtx.createMediaElementSource(video);
-        mediaElSource.connect(masterGainNode);
+        mediaElSource.connect(stripGainNode);
         connectedVideoEl = video;
+        syncAudioStripNodes();
       } catch {
       }
     };
@@ -978,6 +1060,8 @@ const plugin = {
       }
       const Ctx = window.AudioContext || window.webkitAudioContext;
       audioCtx = new Ctx();
+      stripGainNode = audioCtx.createGain();
+      stripPannerNode = typeof audioCtx.createStereoPanner === "function" ? audioCtx.createStereoPanner() : null;
       masterGainNode = audioCtx.createGain();
       masterGainNode.gain.value = gainDbToLinear(masterGainDb);
       limiterNode = audioCtx.createDynamicsCompressor();
@@ -986,7 +1070,14 @@ const plugin = {
       limiterNode.ratio.value = 20;
       limiterNode.attack.value = 1e-3;
       limiterNode.release.value = 0.08;
+      if (stripPannerNode) {
+        stripGainNode.connect(stripPannerNode);
+        stripPannerNode.connect(masterGainNode);
+      } else {
+        stripGainNode.connect(masterGainNode);
+      }
       masterGainNode.connect(limiterNode);
+      syncAudioStripNodes();
       const btn = q("#au-engine-btn");
       if (audioCtx.audioWorklet) {
         try {
@@ -1171,38 +1262,34 @@ const plugin = {
       const width = Number(wStr) || 1920;
       const height = Number(hStr) || 1080;
       const filterComplex = buildVisionFilterComplex(state.layout, width, height, { pipScale: state.pipScale });
-      const inputPath = state.pgmPath || "cam1";
-      const jobId = `mixer-${Date.now()}`;
+      const inputs = resolveCompositeInputs(state);
       const statusEl = q("#mx-pub-status");
-      statusEl.textContent = `正在启动合成推流 → ${outPath}…`;
-      const res = await ctx.call("xmedia.publish.start", {
-        jobId,
-        input: `rtsp://127.0.0.1:8554/${inputPath}`,
-        path: outPath,
+      statusEl.textContent = `正在启动 ${inputs.length} 路合成推流 (${inputs.join(" + ")}) → ${outPath}…`;
+      const res = await ctx.call("mediamtx.mixer.start", {
+        inputs,
         filterComplex,
-        width,
-        height,
+        outputPath: outPath,
         fps: 30,
-        videoCodec: "libx264",
-        audioCodec: "aac"
+        videoBitrateKbps: width >= 1920 ? 4500 : 2800
       });
       ctx.show(res);
       if (res.error) {
+        compositeRunning = false;
         statusEl.textContent = `启动失败：${res.error.message ?? "请确认 MediaMTX 与输入流已就绪"}`;
       } else {
-        publishJobId = res.jobId ?? jobId;
-        statusEl.textContent = `● 正在推流至 ${outPath} (job: ${publishJobId})`;
+        compositeRunning = Boolean(res.running ?? true);
+        statusEl.textContent = `● 正在合成推流至 ${res.outputPath ?? outPath} (${inputs.join(" + ")}${res.pid ? ` · PID ${res.pid}` : ""})`;
       }
     };
     const stopCompositePublish = async () => {
       const statusEl = q("#mx-pub-status");
-      if (!publishJobId) {
+      if (!compositeRunning) {
         statusEl.textContent = "当前没有运行中的合成推流任务";
         return;
       }
-      const res = await ctx.call("xmedia.publish.stop", { jobId: publishJobId });
+      const res = await ctx.call("mediamtx.mixer.stop", {});
       ctx.show(res);
-      publishJobId = null;
+      compositeRunning = false;
       statusEl.textContent = "合成推流已停止";
     };
     q("#mx-refresh-btn").addEventListener("click", () => {

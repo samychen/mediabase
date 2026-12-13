@@ -191,19 +191,42 @@ export function applyCgJsonPatch(
   }
 }
 
+/**
+ * Maps Live CG state to host `xmedia.compose.overlay` (`EsportsOverlayData` for
+ * scoreboard, or standalone `/api/overlay/livecg` URL switch for all templates).
+ */
 export function buildCgOverlayCommand(state: LiveCgState): {
   command: 'data'
   payload: Record<string, unknown>
 } {
+  const sb = state.scoreboard
+  const pc = state['player-card']
   return {
     command: 'data',
     payload: {
-      cgProtocol: 'xmedia-livecg/v1',
-      template: state.activeTemplate,
+      matchTitle: sb.league,
+      stageLabel: sb.period,
+      bestOf: sb.clock,
+      blueTeam: sb.homeName,
+      blueTag: sb.homeTag,
+      bluePlayer: pc.name,
+      blueScore: sb.homeScore,
+      redTeam: sb.awayName,
+      redTag: sb.awayTag,
+      redScore: sb.awayScore,
       visible: state.visible,
-      data: state[state.activeTemplate],
-      updatedAt: new Date().toISOString(),
     },
+  }
+}
+
+export function buildLiveCgUrlCommand(origin: string): {
+  command: 'url'
+  payload: { url: string }
+} {
+  const clean = origin.replace(/\/+$/, '')
+  return {
+    command: 'url',
+    payload: { url: `${clean}/api/overlay/livecg` },
   }
 }
 

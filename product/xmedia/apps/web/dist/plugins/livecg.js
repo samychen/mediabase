@@ -104,15 +104,30 @@ function applyCgJsonPatch(state, templateId, patch) {
   };
 }
 function buildCgOverlayCommand(state) {
+  const sb = state.scoreboard;
+  const pc = state["player-card"];
   return {
     command: "data",
     payload: {
-      cgProtocol: "xmedia-livecg/v1",
-      template: state.activeTemplate,
-      visible: state.visible,
-      data: state[state.activeTemplate],
-      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      matchTitle: sb.league,
+      stageLabel: sb.period,
+      bestOf: sb.clock,
+      blueTeam: sb.homeName,
+      blueTag: sb.homeTag,
+      bluePlayer: pc.name,
+      blueScore: sb.homeScore,
+      redTeam: sb.awayName,
+      redTag: sb.awayTag,
+      redScore: sb.awayScore,
+      visible: state.visible
     }
+  };
+}
+function buildLiveCgUrlCommand(origin) {
+  const clean = origin.replace(/\/+$/, "");
+  return {
+    command: "url",
+    payload: { url: `${clean}/api/overlay/livecg` }
   };
 }
 function esc(s) {
@@ -359,10 +374,20 @@ const plugin = {
       q("#cg-stage-status").textContent = `${((_b = CG_TEMPLATES.find((t) => t.id === state.activeTemplate)) == null ? void 0 : _b.label) ?? state.activeTemplate} · ${state.visible ? "ON AIR" : "HIDDEN"}`;
     };
     const pushToStreamOverlay = async () => {
-      const cmd = buildCgOverlayCommand(state);
+      const statusEl = q("#cg-stage-status");
+      const html = renderCgTemplateHtml(state);
+      try {
+        await fetch("/api/overlay/livecg", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ html })
+        });
+      } catch {
+      }
+      const cmd = state.activeTemplate === "scoreboard" ? buildCgOverlayCommand(state) : buildLiveCgUrlCommand(window.location.origin);
       const res = await ctx.call("xmedia.compose.overlay", cmd);
       ctx.show(res);
-      q("#cg-stage-status").textContent = res.error ? `叠加推送失败: ${res.error.message ?? "未检测到活跃合成流"}` : `已推送至直播流 (${(/* @__PURE__ */ new Date()).toLocaleTimeString()})`;
+      statusEl.textContent = res.error ? `叠加推送失败: ${res.error.message ?? "未检测到活跃合成流"}` : `已推送至直播流 (${(/* @__PURE__ */ new Date()).toLocaleTimeString()})`;
     };
     const renderTemplateTabs = () => {
       const bar = q("#cg-tpl-bar");

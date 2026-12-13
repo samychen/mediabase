@@ -14,6 +14,7 @@ import {
   cutDirectlyToProgram,
   cutToReplay,
   parseObsMessage,
+  resolveCompositeInputs,
   returnFromReplay,
   selectPreview,
   syncMixerSources,
@@ -333,7 +334,7 @@ const plugin: UiPanelDef = {
     // ── State & DOM refs ──────────────────────────────────────────────────
     let state: VisionMixerState = createInitialMixerState([])
     let endpoints: EndpointsWire = { hls: null, webrtc: null, playback: null }
-    let publishJobId: string | null = null
+    let compositeRunning = false
     const pvwSlot = new MediaSlot()
     const pgmSlot = new MediaSlot()
     let attachedPvw = ''
@@ -344,6 +345,8 @@ const plugin: UiPanelDef = {
     let strips: AudioChannelStrip[] = createDefaultAudioStrips([])
     let masterGainDb = 0
     let audioCtx: AudioContext | null = null
+    let stripGainNode: GainNode | null = null
+    let stripPannerNode: StereoPannerNode | null = null
     let masterGainNode: GainNode | null = null
     let limiterNode: DynamicsCompressorNode | null = null
     let workletNode: AudioWorkletNode | null = null
@@ -352,6 +355,7 @@ const plugin: UiPanelDef = {
     let connectedVideoEl: HTMLVideoElement | null = null
     let fallbackRaf = 0
     let workletBlobUrl: string | null = null
+    let lastPeakEmitAt = 0
     let metrics: LoudnessMetrics = {
       momentaryLufs: MIN_DB,
       shortTermLufs: MIN_DB,
@@ -570,13 +574,69 @@ const plugin: UiPanelDef = {
 
       const pct = Math.max(0, Math.min(100, ((m.momentaryLufs + 60) / 60) * 100))
       q<HTMLDivElement>('#au-master-fill').style.width = `${pct.toFixed(1)}%`
+
+      const now = Date.now()
+      if (m.truePeakDbtp > -70 && now - lastPeakEmitAt >= 250) {
+        lastPeakEmitAt = now
+        ctx.emit('xmedia:audio-peak', {
+          peakDbfs: m.truePeakDbtp,
+          momentaryLufs: m.momentaryLufs,
+          source: state.pgmPath || 'pgm-live',
+        })
+      }
+    }
+
+    const syncAudioStripNodes = (): void => {
+      if (!audioCtx || !masterGainNode) return
+      masterGainNode.gain.setTargetAtTime(gainDbToLinear(masterGainDb), audioCtx.currentTime, 0.02)
+      const activeStrip = strips.find((s) => s.sourcePath === state.pgmPath) ?? strips[0]
+      if (stripGainNode) {
+        const effGain = activeStrip ? resolveEffectiveChannelGain(activeStrip, strips, state.pgmPath) : 1
+        stripGainNode.gain.setTargetAtTime(effGain, audioCtx.currentTime, 0.02)
+      }
+      if (stripPannerNode && activeStrip) {
+        stripPannerNode.pan.setTargetAtTime(Math.max(-1, Math.min(1, activeStrip.pan)), audioCtx.currentTime, 0.02)
+      }
+    }
+
+    const updateAudioStripCardsInPlace = (): void => {
+      const container = q<HTMLDivElement>('#au-console')
+      for (const s of strips) {
+        const card = container.querySelector<HTMLElement>(`.xm-au-strip[data-id="${CSS.escape(s.id)}"]`)
+        if (!card) continue
+        const eff = resolveEffectiveChannelGain(s, strips, state.pgmPath)
+        const active = eff > 0
+        card.classList.toggle('is-active', active)
+        card.classList.toggle('is-muted', s.muted)
+        const statusEl = card.querySelector<HTMLElement>('[data-role="status"]')
+        if (statusEl) {
+          statusEl.textContent = active ? 'ON' : 'OFF'
+          statusEl.style.color = active ? '#22c55e' : 'var(--xm-muted)'
+        }
+        const bar = card.querySelector<HTMLElement>('.xm-au-vbar > i')
+        if (bar) {
+          const barPct = active ? Math.max(6, Math.min(100, ((s.gainDb + 60) / 72) * 100)) : 0
+          bar.style.width = `${barPct.toFixed(0)}%`
+        }
+        const gainLbl = card.querySelector<HTMLElement>('[data-role="gain-lbl"]')
+        if (gainLbl) gainLbl.textContent = formatDb(s.gainDb)
+        const panLbl = card.querySelector<HTMLElement>('[data-role="pan-lbl"]')
+        if (panLbl) {
+          panLbl.textContent = s.pan === 0 ? 'C' : s.pan < 0 ? `L${Math.round(Math.abs(s.pan) * 100)}` : `R${Math.round(s.pan * 100)}`
+        }
+        card.querySelector<HTMLButtonElement>('[data-flag="muted"]')?.classList.toggle('on-mute', s.muted)
+        card.querySelector<HTMLButtonElement>('[data-flag="solo"]')?.classList.toggle('on-solo', s.solo)
+        card.querySelector<HTMLButtonElement>('[data-flag="afv"]')?.classList.toggle('on-afv', s.afv)
+      }
     }
 
     const applyAudioFollowVideo = (): void => {
-      if (masterGainNode && audioCtx) {
-        masterGainNode.gain.setTargetAtTime(gainDbToLinear(masterGainDb), audioCtx.currentTime, 0.02)
+      syncAudioStripNodes()
+      if (q<HTMLDivElement>('#au-console').children.length === strips.length) {
+        updateAudioStripCardsInPlace()
+      } else {
+        renderAudioConsole()
       }
-      renderAudioConsole()
     }
 
     const renderAudioConsole = (): void => {
@@ -591,17 +651,17 @@ const plugin: UiPanelDef = {
             <div class="xm-au-strip ${cls}" data-id="${escHtml(s.id)}">
               <div class="xm-au-strip-head">
                 <span title="${escHtml(s.sourcePath)}">${escHtml(s.label)}</span>
-                <span style="font-size:10px;color:${active ? '#22c55e' : 'var(--xm-muted)'}">${active ? 'ON' : 'OFF'}</span>
+                <span data-role="status" style="font-size:10px;color:${active ? '#22c55e' : 'var(--xm-muted)'}">${active ? 'ON' : 'OFF'}</span>
               </div>
               <div class="xm-au-vbar"><i style="width:${barPct.toFixed(0)}%"></i></div>
               <div style="font-size:11px;display:flex;justify-content:space-between;color:var(--xm-muted)">
                 <span>增益</span>
-                <span style="font-family:var(--xm-mono,monospace)">${formatDb(s.gainDb)}</span>
+                <span data-role="gain-lbl" style="font-family:var(--xm-mono,monospace)">${formatDb(s.gainDb)}</span>
               </div>
               <input type="range" data-ctl="gain" min="${FADER_MIN_DB}" max="${FADER_MAX_DB}" step="0.5" value="${s.gainDb}" />
               <div style="font-size:11px;display:flex;justify-content:space-between;color:var(--xm-muted)">
                 <span>声像 Pan</span>
-                <span>${s.pan === 0 ? 'C' : s.pan < 0 ? `L${Math.round(Math.abs(s.pan) * 100)}` : `R${Math.round(s.pan * 100)}`}</span>
+                <span data-role="pan-lbl">${s.pan === 0 ? 'C' : s.pan < 0 ? `L${Math.round(Math.abs(s.pan) * 100)}` : `R${Math.round(s.pan * 100)}`}</span>
               </div>
               <input type="range" data-ctl="pan" min="-1" max="1" step="0.05" value="${s.pan}" />
               <div class="xm-au-flags">
@@ -621,13 +681,15 @@ const plugin: UiPanelDef = {
           const s = findStrip()
           if (!s) return
           s.gainDb = Number((e.target as HTMLInputElement).value)
-          renderAudioConsole()
+          syncAudioStripNodes()
+          updateAudioStripCardsInPlace()
         })
         card.querySelector<HTMLInputElement>('[data-ctl="pan"]')?.addEventListener('input', (e) => {
           const s = findStrip()
           if (!s) return
           s.pan = Number((e.target as HTMLInputElement).value)
-          renderAudioConsole()
+          syncAudioStripNodes()
+          updateAudioStripCardsInPlace()
         })
         card.querySelectorAll<HTMLButtonElement>('[data-flag]').forEach((btn) => {
           btn.addEventListener('click', () => {
@@ -635,20 +697,22 @@ const plugin: UiPanelDef = {
             if (!s) return
             const flag = btn.dataset.flag as 'muted' | 'solo' | 'afv'
             s[flag] = !s[flag]
-            renderAudioConsole()
+            syncAudioStripNodes()
+            updateAudioStripCardsInPlace()
           })
         })
       })
     }
 
     const bindPgmVideoToAudio = (video: HTMLVideoElement): void => {
-      if (!audioCtx || !masterGainNode || connectedVideoEl === video) return
+      if (!audioCtx || !stripGainNode || !masterGainNode || connectedVideoEl === video) return
       try {
         video.crossOrigin = 'anonymous'
         video.muted = false
         mediaElSource = audioCtx.createMediaElementSource(video)
-        mediaElSource.connect(masterGainNode)
+        mediaElSource.connect(stripGainNode)
         connectedVideoEl = video
+        syncAudioStripNodes()
       } catch {
         // Video element may already be bound or cross-origin restricted; keep metering resilient
       }
@@ -662,6 +726,8 @@ const plugin: UiPanelDef = {
       }
       const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       audioCtx = new Ctx()
+      stripGainNode = audioCtx.createGain()
+      stripPannerNode = typeof audioCtx.createStereoPanner === 'function' ? audioCtx.createStereoPanner() : null
       masterGainNode = audioCtx.createGain()
       masterGainNode.gain.value = gainDbToLinear(masterGainDb)
 
@@ -672,7 +738,14 @@ const plugin: UiPanelDef = {
       limiterNode.attack.value = 0.001
       limiterNode.release.value = 0.08
 
+      if (stripPannerNode) {
+        stripGainNode.connect(stripPannerNode)
+        stripPannerNode.connect(masterGainNode)
+      } else {
+        stripGainNode.connect(masterGainNode)
+      }
       masterGainNode.connect(limiterNode)
+      syncAudioStripNodes()
 
       const btn = q<HTMLButtonElement>('#au-engine-btn')
       if (audioCtx.audioWorklet) {
@@ -879,40 +952,36 @@ const plugin: UiPanelDef = {
       const width = Number(wStr) || 1920
       const height = Number(hStr) || 1080
       const filterComplex = buildVisionFilterComplex(state.layout, width, height, { pipScale: state.pipScale })
-      const inputPath = state.pgmPath || 'cam1'
-      const jobId = `mixer-${Date.now()}`
+      const inputs = resolveCompositeInputs(state)
       const statusEl = q<HTMLDivElement>('#mx-pub-status')
-      statusEl.textContent = `正在启动合成推流 → ${outPath}…`
+      statusEl.textContent = `正在启动 ${inputs.length} 路合成推流 (${inputs.join(' + ')}) → ${outPath}…`
 
-      const res = await ctx.call<{ jobId?: string }>('xmedia.publish.start', {
-        jobId,
-        input: `rtsp://127.0.0.1:8554/${inputPath}`,
-        path: outPath,
+      const res = await ctx.call<{ running?: boolean; outputPath?: string; pid?: number }>('mediamtx.mixer.start', {
+        inputs,
         filterComplex,
-        width,
-        height,
+        outputPath: outPath,
         fps: 30,
-        videoCodec: 'libx264',
-        audioCodec: 'aac',
+        videoBitrateKbps: width >= 1920 ? 4500 : 2800,
       })
       ctx.show(res)
       if (res.error) {
+        compositeRunning = false
         statusEl.textContent = `启动失败：${res.error.message ?? '请确认 MediaMTX 与输入流已就绪'}`
       } else {
-        publishJobId = res.jobId ?? jobId
-        statusEl.textContent = `● 正在推流至 ${outPath} (job: ${publishJobId})`
+        compositeRunning = Boolean(res.running ?? true)
+        statusEl.textContent = `● 正在合成推流至 ${res.outputPath ?? outPath} (${inputs.join(' + ')}${res.pid ? ` · PID ${res.pid}` : ''})`
       }
     }
 
     const stopCompositePublish = async (): Promise<void> => {
       const statusEl = q<HTMLDivElement>('#mx-pub-status')
-      if (!publishJobId) {
+      if (!compositeRunning) {
         statusEl.textContent = '当前没有运行中的合成推流任务'
         return
       }
-      const res = await ctx.call('xmedia.publish.stop', { jobId: publishJobId })
+      const res = await ctx.call('mediamtx.mixer.stop', {})
       ctx.show(res)
-      publishJobId = null
+      compositeRunning = false
       statusEl.textContent = '合成推流已停止'
     }
 

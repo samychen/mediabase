@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildAsrAudioExtractArgs,
   buildWhisperCliArgs,
+  parseWhisperCliJson,
 } from '../packages/host/mtx-bridge/src/asr-adapter.ts'
 import {
   DEFAULT_HIGHLIGHT_RULE,
@@ -64,7 +65,7 @@ describe('Live ASR subtitle formatting (SRT / WebVTT) & FunASR / whisper.cpp par
     expect(whisperCues[0]?.text).toBe('What a clutch goal!')
   })
 
-  it('builds offline whisper.cpp CLI and 16kHz PCM audio extraction arguments', () => {
+  it('builds offline whisper.cpp CLI, 16kHz PCM extraction args, and parses whisper-cli JSON', () => {
     const cli = buildWhisperCliArgs('/tmp/seg.wav', {
       modelPath: '/models/ggml-base.bin',
       language: 'zh',
@@ -85,6 +86,14 @@ describe('Live ASR subtitle formatting (SRT / WebVTT) & FunASR / whisper.cpp par
     const ff = buildAsrAudioExtractArgs('/tmp/in.mp4', '/tmp/out.wav')
     expect(ff).toContain('pcm_s16le')
     expect(ff).toContain('16000')
+
+    const parsed = parseWhisperCliJson({
+      transcription: [
+        { offsets: { from: 1500, to: 4250 }, text: '  绝杀命中！ ' },
+        { offsets: { from: 5000, to: 6000 }, text: '   ' },
+      ],
+    })
+    expect(parsed).toEqual([{ startSec: 1.5, endSec: 4.25, text: '绝杀命中！' }])
   })
 })
 
@@ -117,9 +126,10 @@ describe('AI Auto-Highlights detector & slow-mo replay playlist payload', () => 
     const payload = buildReplayPlaylistPayload(hl1!, 'cam2', 0.5)
     expect(payload).toMatchObject({
       path: 'cam2',
-      startSec: 44,
-      endSec: 54,
+      startMs: 44000,
+      durationSec: 10,
       speed: 0.5,
+      addedBy: 'AI-ASR',
     })
   })
 })

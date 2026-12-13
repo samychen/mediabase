@@ -9,11 +9,13 @@ import {
   cutDirectlyToProgram,
   cutToReplay,
   parseObsMessage,
+  resolveCompositeInputs,
   returnFromReplay,
   selectPreview,
   syncMixerSources,
   takePreviewToProgram,
 } from '../apps/web/src/plugins/lib/mixer-core.ts'
+import { buildVisionCompositeArgs } from '../packages/host/mtx-bridge/src/vision-composite.ts'
 import {
   classifyLoudnessZone,
   computeMomentaryLufs,
@@ -72,6 +74,28 @@ describe('vision mixer state, FFmpeg filter_complex & OBS v5 protocol', () => {
     expect(buildXfadeFilter('dissolve', 0.5, 1.2)).toContain(
       'xfade=transition=dissolve:duration=0.50:offset=1.20',
     )
+
+    const multi = createInitialMixerState([
+      { name: 'cam1', ready: true, readers: 0 },
+      { name: 'cam2', ready: true, readers: 0 },
+      { name: 'cam3', ready: true, readers: 0 },
+      { name: 'cam4', ready: true, readers: 0 },
+    ])
+    expect(resolveCompositeInputs({ ...multi, layout: 'single' })).toEqual(['cam1'])
+    expect(resolveCompositeInputs({ ...multi, layout: 'pip-br' })).toEqual(['cam1', 'cam2'])
+    expect(resolveCompositeInputs({ ...multi, layout: 'quad-4' })).toEqual(['cam1', 'cam2', 'cam3', 'cam4'])
+
+    const ffArgs = buildVisionCompositeArgs({
+      inputUrls: ['rtsp://127.0.0.1:8554/cam1', 'rtsp://127.0.0.1:8554/cam2'],
+      filterComplex: buildVisionFilterComplex('pip-br', 1920, 1080),
+      rtmpUrl: 'rtmp://127.0.0.1:1935/pgm-live',
+      fps: 30,
+      videoBitrateKbps: 4500,
+    })
+    expect(ffArgs.filter((a) => a === '-i')).toHaveLength(2)
+    expect(ffArgs).toContain('-rtsp_transport')
+    expect(ffArgs).toContain('[vout]')
+    expect(ffArgs[ffArgs.length - 1]).toBe('rtmp://127.0.0.1:1935/pgm-live')
   })
 
   it('encodes and parses OBS WebSocket v5 envelopes safely', () => {

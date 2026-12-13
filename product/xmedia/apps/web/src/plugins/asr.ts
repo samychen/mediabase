@@ -1,4 +1,4 @@
-// 实时语音转写字幕（FunASR / whisper.cpp 协议）+ AI 精彩瞬间自动打点直推慢动作播单。
+// 实时语音转写字幕（FunASR WebSocket / Host whisper.cpp CLI 离线转写）+ AI 精彩瞬间自动打点直推慢动作播单。
 import type { UiPanelDef, XMediaContext } from '../types.js'
 import { escHtml } from './lib/agent-md.js'
 import { fmtTimecode } from './lib/sync-math.js'
@@ -61,13 +61,14 @@ const plugin: UiPanelDef = {
     let autoPushReplay = true
     let latestPeakDbfs = -96
     let active = false
+    let funAsrWs: WebSocket | null = null
 
     el.innerHTML = `
       <div class="xm-asr-wrap">
         <div class="panel xm-asr-head">
           <div>
             <h2 style="margin:0 0 4px">实时语音转写字幕 & AI 精彩瞬间自动打点</h2>
-            <div style="font-size:12px;color:var(--xm-muted)">适配开源 FunASR / whisper.cpp 协议 · 导出 SRT/WebVTT · 关键词与声浪峰值自动推入慢动作播单</div>
+            <div style="font-size:12px;color:var(--xm-muted)">直连开源 FunASR WebSocket / 本地 Host whisper.cpp CLI · 导出 SRT/WebVTT · 关键词与声浪峰值自动推入慢动作播单</div>
           </div>
           <div class="xm-asr-row">
             <button type="button" id="asr-export-srt" class="secondary">⬇ 导出 SRT</button>
@@ -79,14 +80,21 @@ const plugin: UiPanelDef = {
         <div class="panel">
           <div class="xm-asr-row">
             <select id="asr-provider">
-              <option value="funasr-ws">FunASR 2pass 实时协议</option>
-              <option value="whisper-http">whisper.cpp 离线转写协议</option>
+              <option value="funasr-ws">FunASR 2pass WebSocket 实时流</option>
+              <option value="whisper-http">whisper.cpp 本地离线转写 (Host CLI)</option>
             </select>
-            <input id="asr-source-path" value="cam1" style="width:120px" title="打点绑定的机位流路径" />
+            <input id="asr-source-path" value="cam1" style="width:110px" title="打点绑定的机位流路径" />
+            <input id="asr-ws-url" value="ws://127.0.0.1:10095" style="flex:1;min-width:190px" placeholder="FunASR WebSocket 地址 (ws://127.0.0.1:10095)" />
             <button type="button" id="asr-start-btn">▶ 启动字幕监测</button>
             <button type="button" id="asr-stop-btn" class="secondary">■ 停止</button>
           </div>
-          <div id="asr-status" style="margin-top:8px;font-size:12px;color:var(--xm-muted)">待机中 — 支持对接本地 FunASR / whisper.cpp 开源离线服务</div>
+          <div id="asr-whisper-row" class="xm-asr-row" style="margin-top:8px;display:none">
+            <input id="asr-file-input" style="flex:1;min-width:180px" placeholder="待转写本地音视频文件路径（点击右侧选择）" />
+            <button type="button" id="asr-pick-file" class="secondary">📂 选文件</button>
+            <input id="asr-model-path" style="flex:1;min-width:180px" placeholder="whisper.cpp ggml 模型路径（如 /opt/models/ggml-base.bin）" />
+            <button type="button" id="asr-run-whisper">🎙 执行离线转写</button>
+          </div>
+          <div id="asr-status" style="margin-top:8px;font-size:12px;color:var(--xm-muted)">正在探测本地 ASR 引擎环境…</div>
           <div class="xm-asr-meter"><i id="asr-meter-fill"></i></div>
         </div>
 
@@ -97,12 +105,12 @@ const plugin: UiPanelDef = {
               <span id="asr-cue-count" style="font-size:12px;color:var(--xm-muted)">0 条字幕</span>
             </div>
             <div class="xm-asr-row" style="margin-bottom:8px">
-              <input id="asr-sim-input" style="flex:1" placeholder="输入解说词或 FunASR/whisper JSON…" />
+              <input id="asr-sim-input" style="flex:1" placeholder="输入解说词或 FunASR/whisper JSON 联调测试…" />
               <button type="button" id="asr-sim-btn" class="secondary">注入字幕</button>
               <button type="button" id="asr-peak-sim" class="secondary">模拟声浪峰值</button>
             </div>
             <div id="asr-feed" class="xm-asr-feed">
-              <div style="font-size:12px;color:var(--xm-muted)">启动监测或注入测试解说词后，此处实时滚动显示带时间戳的字幕。</div>
+              <div style="font-size:12px;color:var(--xm-muted)">启动 FunASR 监测、执行 whisper.cpp 离线转写或注入解说词后，此处实时显示带时间戳的字幕。</div>
             </div>
           </div>
 
@@ -126,7 +134,7 @@ const plugin: UiPanelDef = {
               <input id="asr-postroll" type="number" min="1" max="30" value="${rule.postRollSec}" style="width:54px" />
             </div>
             <div id="asr-hl-list" class="xm-hl-list">
-              <div style="font-size:12px;color:var(--xm-muted)">当解说词命中关键词或现场声浪超过阈值时，自动生成高光打点卡片。</div>
+              <div style="font-size:12px;color:var(--xm-muted)">当解说词命中关键词或导播台调音台声浪峰值超阈值时，自动生成高光打点并推入慢动作播单。</div>
             </div>
           </div>
         </div>
@@ -225,6 +233,97 @@ const plugin: UiPanelDef = {
       })
     }
 
+    const closeFunAsrWs = (): void => {
+      if (funAsrWs) {
+        try { funAsrWs.close() } catch { /* ignore */ }
+        funAsrWs = null
+      }
+    }
+
+    const connectFunAsr = (): void => {
+      closeFunAsrWs()
+      const wsUrl = q<HTMLInputElement>('#asr-ws-url').value.trim() || 'ws://127.0.0.1:10095'
+      const statusEl = q<HTMLElement>('#asr-status')
+      statusEl.textContent = `正在连接 FunASR WebSocket (${wsUrl})…`
+      try {
+        const ws = new WebSocket(wsUrl)
+        funAsrWs = ws
+        ws.addEventListener('open', () => {
+          const handshake = buildFunAsrStartMessage({
+            wavName: q<HTMLInputElement>('#asr-source-path').value.trim() || 'cam1',
+          })
+          ws.send(JSON.stringify(handshake))
+          statusEl.textContent = `● 已连接 FunASR 2pass (${wsUrl}) — 等待实时语音帧`
+        })
+        ws.addEventListener('message', (ev: MessageEvent<string>) => {
+          if (!active) return
+          const cue = parseFunAsrMessage(String(ev.data), elapsedSec())
+          if (cue) ingestCue(cue)
+        })
+        ws.addEventListener('error', () => {
+          statusEl.textContent = `FunASR 连接失败：请确认本地 FunASR 服务已监听 ${wsUrl}`
+        })
+        ws.addEventListener('close', () => {
+          if (funAsrWs === ws) funAsrWs = null
+          if (active && provider === 'funasr-ws') {
+            statusEl.textContent = 'FunASR WebSocket 连接已关闭'
+          }
+        })
+      } catch (e) {
+        statusEl.textContent = `FunASR 连接异常：${e instanceof Error ? e.message : String(e)}`
+      }
+    }
+
+    const runWhisperOffline = async (): Promise<void> => {
+      const input = q<HTMLInputElement>('#asr-file-input').value.trim()
+      const modelPath = q<HTMLInputElement>('#asr-model-path').value.trim()
+      const statusEl = q<HTMLElement>('#asr-status')
+      if (!input || !modelPath) {
+        statusEl.textContent = '请先填写待转写音视频文件路径与 whisper.cpp ggml 模型路径'
+        return
+      }
+      statusEl.textContent = '正在调用 Host FFmpeg + whisper-cli 离线转写…'
+      const res = await ctx.call<{
+        cues?: Array<{ startSec: number; endSec: number; text: string }>
+        elapsedMs?: number
+      }>('mediamtx.asr.transcribe', { input, modelPath, language: 'zh' })
+      ctx.show(res)
+      if (res.error) {
+        statusEl.textContent = `离线转写失败：${res.error.message ?? '请检查 whisper-cli 与模型路径'}`
+        return
+      }
+      const returned = res.cues ?? []
+      for (const item of returned) {
+        ingestCue({
+          id: `whisper-${Date.now()}-${Math.round(item.startSec * 10)}`,
+          startSec: item.startSec,
+          endSec: item.endSec,
+          text: item.text,
+          provider: 'whisper-http',
+          isFinal: true,
+        })
+      }
+      statusEl.textContent = `✓ whisper.cpp 转写完成：共 ${returned.length} 条字幕（耗时 ${res.elapsedMs ?? 0} ms）`
+    }
+
+    const probeHostAsr = async (): Promise<void> => {
+      const res = await ctx.call<{
+        ffmpegBinary?: string | null
+        whisperBinary?: string | null
+        defaultFunAsrWsUrl?: string
+      }>('mediamtx.asr.status')
+      if (res.error) {
+        q<HTMLElement>('#asr-status').textContent = '待机中 — Host ASR 探测暂不可用'
+        return
+      }
+      if (res.defaultFunAsrWsUrl) {
+        q<HTMLInputElement>('#asr-ws-url').value = res.defaultFunAsrWsUrl
+      }
+      const ff = res.ffmpegBinary ? 'ffmpeg ✓' : 'ffmpeg 未检测到'
+      const wh = res.whisperBinary ? 'whisper-cli ✓' : 'whisper-cli 未检测到'
+      q<HTMLElement>('#asr-status').textContent = `待机中 — 本地环境：${ff} · ${wh} · FunASR 默认 ${res.defaultFunAsrWsUrl ?? 'ws://127.0.0.1:10095'}`
+    }
+
     const unsubAsr = ctx.on<unknown>('xmedia:asr-result', (payload) => {
       if (!active) return
       if (typeof payload === 'string') {
@@ -236,10 +335,11 @@ const plugin: UiPanelDef = {
     })
 
     const unsubPeak = ctx.on<{ peakDbfs?: number }>('xmedia:audio-peak', (payload) => {
-      if (!active || typeof payload?.peakDbfs !== 'number') return
+      if (typeof payload?.peakDbfs !== 'number' || !Number.isFinite(payload.peakDbfs)) return
       latestPeakDbfs = payload.peakDbfs
       const pct = Math.max(0, Math.min(100, ((latestPeakDbfs + 60) / 60) * 100))
       q<HTMLElement>('#asr-meter-fill').style.width = `${pct.toFixed(1)}%`
+      if (!active) return
       const hl = detectHighlightFromAudioPeak(latestPeakDbfs, elapsedSec(), rule, highlights)
       if (hl) {
         highlights = [hl, ...highlights]
@@ -248,22 +348,38 @@ const plugin: UiPanelDef = {
       }
     })
 
+    const syncProviderUi = (): void => {
+      const isWhisper = provider === 'whisper-http'
+      q<HTMLDivElement>('#asr-whisper-row').style.display = isWhisper ? 'flex' : 'none'
+      q<HTMLInputElement>('#asr-ws-url').style.display = isWhisper ? 'none' : ''
+    }
+
     q<HTMLSelectElement>('#asr-provider').addEventListener('change', (e) => {
       provider = (e.target as HTMLSelectElement).value as AsrProvider
+      syncProviderUi()
+    })
+    q<HTMLButtonElement>('#asr-pick-file').addEventListener('click', async () => {
+      const res = await ctx.call<{ path?: string }>('xmedia.files.pick')
+      if (!res.error && res.path) {
+        q<HTMLInputElement>('#asr-file-input').value = res.path
+      }
+    })
+    q<HTMLButtonElement>('#asr-run-whisper').addEventListener('click', () => {
+      active = true
+      void runWhisperOffline()
     })
     q<HTMLButtonElement>('#asr-start-btn').addEventListener('click', () => {
       active = true
       sessionStartMs = Date.now()
-      const handshake = buildFunAsrStartMessage({
-        wavName: q<HTMLInputElement>('#asr-source-path').value.trim() || 'cam1',
-      })
-      q<HTMLElement>('#asr-status').textContent =
-        provider === 'funasr-ws'
-          ? `● 已启用 FunASR 2pass 协议监听 (mode=${String(handshake['mode'])})`
-          : '● 已启用 whisper.cpp 离线转写监听'
+      if (provider === 'funasr-ws') {
+        connectFunAsr()
+      } else {
+        void runWhisperOffline()
+      }
     })
     q<HTMLButtonElement>('#asr-stop-btn').addEventListener('click', () => {
       active = false
+      closeFunAsrWs()
       q<HTMLElement>('#asr-status').textContent = '字幕监测已停止'
       q<HTMLElement>('#asr-meter-fill').style.width = '0%'
     })
@@ -332,8 +448,12 @@ const plugin: UiPanelDef = {
       rule.postRollSec = Math.max(1, Number((e.target as HTMLInputElement).value) || 4)
     })
 
+    syncProviderUi()
+    void probeHostAsr()
+
     ;(el as HTMLElement & { __asrCleanup?: () => void }).__asrCleanup = () => {
       active = false
+      closeFunAsrWs()
       unsubAsr()
       unsubPeak()
     }

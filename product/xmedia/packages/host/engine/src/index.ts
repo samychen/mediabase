@@ -902,6 +902,9 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   let overlayData: EsportsOverlayData = { ...DEFAULT_ESPORTS_OVERLAY_DATA }
   let overlayVersion = 1
   let overlayLastAction: 'play' | 'stop' | 'update' = 'play'
+  // Live CG standalone transparent HTML5 overlay document (served at /api/overlay/livecg)
+  let liveCgHtml = '<!doctype html><html><body style="margin:0;background:transparent"></body></html>'
+  let liveCgVersion = 1
 
   /** MediaMTX path prefix carried by a custom RTMP base (e.g. /live). */
   function publishPrefix(): string {
@@ -2737,6 +2740,34 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       body: JSON.stringify({ templates: OVERLAY_TEMPLATES }),
       headers: { 'Content-Type': 'application/json; charset=utf-8' },
     }),
+  }))
+  disposers.push(ctx.api.httpRoute({
+    prefix: '/api/overlay/livecg',
+    exact: true,
+    description: 'Live CG 透明图文包装托管页（GET 供 CEF/OBS 加载，POST 热更新 HTML）',
+    handler: async (req) => {
+      if (req.method === 'POST' && req.body.length > 0) {
+        try {
+          const parsed = JSON.parse(new TextDecoder().decode(req.body)) as { html?: unknown }
+          if (typeof parsed.html === 'string' && parsed.html.trim().length > 0) {
+            liveCgHtml = parsed.html
+            liveCgVersion += 1
+          }
+        } catch {
+          return { status: 400, body: JSON.stringify({ error: 'invalid json' }), headers: { 'Content-Type': 'application/json' } }
+        }
+        return {
+          status: 200,
+          body: JSON.stringify({ ok: true, version: liveCgVersion, url: '/api/overlay/livecg' }),
+          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+        }
+      }
+      return {
+        status: 200,
+        body: liveCgHtml,
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+      }
+    },
   }))
 
   disposers.push(ctx.api.register({

@@ -50,6 +50,8 @@ import {
 } from '@xmedia/mtx-protocol'
 import { ReplayPlaylistStore } from './replay-playlist.js'
 import { ReplayPlayoutManager } from './replay-playout.js'
+import { VisionCompositeManager } from './vision-composite.js'
+import { probeAsrCapabilities, transcribeWithWhisperCli } from './asr-adapter.js'
 
 export const name = 'mediamtx'
 
@@ -131,6 +133,11 @@ const API_METHODS = [
   'mediamtx.replay.playlist.push',
   'mediamtx.replay.playlist.pushStatus',
   'mediamtx.replay.playlist.pushStop',
+  'mediamtx.mixer.start',
+  'mediamtx.mixer.status',
+  'mediamtx.mixer.stop',
+  'mediamtx.asr.status',
+  'mediamtx.asr.transcribe',
   'mediamtx.servers.list',
   'mediamtx.servers.add',
   'mediamtx.servers.update',
@@ -1466,6 +1473,9 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
   const replayPlayout = new ReplayPlayoutManager((status) => {
     ctx.events.emit('mediamtx.replay.playout', { playout: status })
   })
+  const visionComposite = new VisionCompositeManager((status) => {
+    ctx.events.emit('mediamtx.mixer.status', { mixer: status })
+  })
 
   const ReplayTransitionS = z.union([z.const('cut'), z.const('dissolve')])
   const ReplayStatusS = z.union([z.const('QUEUED'), z.const('ON_AIR_LOCKED'), z.const('PLAYED')])
@@ -1715,6 +1725,129 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     handler: async () => ({ playout: await replayPlayout.stop() }),
   })
 
+  // ---- multi-input vision mixer composite push (FFmpeg → MediaMTX RTMP) ----
+  const VisionCompositeStatusS = z.object({
+    jobId: NullableStringS,
+    phase: z.union([z.const('idle'), z.const('running'), z.const('stopped'), z.const('error')]).required(),
+    outputPath: z.string().required(),
+    rtmpUrl: z.string().required(),
+    inputs: z.array(z.string()).required(),
+    pid: NullableNumberS,
+    startedAt: NullableStringS,
+    endedAt: NullableStringS,
+    error: NullableStringS,
+  })
+  const VisionCompositeResultS = z.object({ mixer: VisionCompositeStatusS.required() })
+
+  ctx.api.register({
+    name: 'mediamtx.mixer.start',
+    description: '多机位导播合成推流：根据布局拉取 1–4 路 MediaMTX RTSP 流经 FFmpeg filter_complex 合成后推至目标路径',
+    mutates: true,
+    params: z.object({
+      inputs: z.array(z.string().min(1)).required(),
+      filterComplex: z.string().min(1).required(),
+      outputPath: z.string().max(120),
+      fps: z.number().min(15).max(60),
+      videoBitrateKbps: z.number().min(500).max(20000),
+    }),
+    result: VisionCompositeResultS,
+    handler: async (p) => {
+      const eps = await deriveEndpoints()
+      if (eps.rtmp === null) {
+        throw new RpcError(RpcCode.UNAVAILABLE, 'MediaMTX RTMP 服务未启用，无法启动合成推流')
+      }
+      if (eps.rtsp === null) {
+        throw new RpcError(RpcCode.UNAVAILABLE, 'MediaMTX RTSP 服务未启用，无法拉取多机位输入流')
+      }
+      const rtspBase = eps.rtsp.replace(/\/+$/, '')
+      const inputUrls = (p.inputs as string[]).map((raw) => {
+        const trimmed = raw.trim()
+        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed
+        return `${rtspBase}/${encodeURIComponent(trimmed.replace(/^\/+/, ''))}`
+      })
+      const outputPath = (p.outputPath ?? 'pgm-live').replace(/^\/+/, '').trim() || 'pgm-live'
+      const rtmpUrl = `${eps.rtmp.replace(/\/+$/, '')}/${encodeURIComponent(outputPath)}`
+      const mixer = await visionComposite.start({
+        inputUrls,
+        filterComplex: p.filterComplex,
+        outputPath,
+        rtmpUrl,
+        ...(p.fps !== undefined ? { fps: p.fps } : {}),
+        ...(p.videoBitrateKbps !== undefined ? { videoBitrateKbps: p.videoBitrateKbps } : {}),
+      })
+      log.info(`vision mixer composite started → ${outputPath} (${inputUrls.length} inputs)`)
+      return { mixer }
+    },
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.mixer.status',
+    description: '查询多机位导播合成推流任务状态',
+    params: z.object({}),
+    result: VisionCompositeResultS,
+    handler: async () => ({ mixer: visionComposite.getStatus() }),
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.mixer.stop',
+    description: '停止正在运行的多机位导播合成推流进程',
+    mutates: true,
+    params: z.object({}),
+    result: VisionCompositeResultS,
+    handler: async () => ({ mixer: await visionComposite.stop() }),
+  })
+
+  // ---- offline open-source ASR (whisper.cpp CLI + FunASR endpoint probe) ----
+  ctx.api.register({
+    name: 'mediamtx.asr.status',
+    description: '探测本地开源 ASR 引擎（ffmpeg / whisper-cli 可执行文件与默认 FunASR WebSocket 地址）',
+    params: z.object({}),
+    result: z.object({
+      ffmpegBinary: NullableStringS,
+      whisperBinary: NullableStringS,
+      defaultFunAsrWsUrl: z.string().required(),
+    }),
+    handler: async () => probeAsrCapabilities(),
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.asr.transcribe',
+    description: '使用本地 FFmpeg 提取 16kHz 单声道音频并调用开源 whisper.cpp (whisper-cli) 离线转写音视频文件',
+    mutates: false,
+    params: z.object({
+      input: z.string().min(1).required(),
+      modelPath: z.string().min(1).required(),
+      language: z.string().max(16),
+      binaryPath: z.string().max(500),
+      threads: z.number().min(1).max(64),
+    }),
+    result: z.object({
+      cues: z.array(z.object({
+        startSec: z.number().required(),
+        endSec: z.number().required(),
+        text: z.string().required(),
+      })).required(),
+      elapsedMs: z.number().required(),
+    }),
+    handler: async (p) => {
+      try {
+        const result = await transcribeWithWhisperCli(p.input, {
+          modelPath: p.modelPath,
+          ...(p.language !== undefined ? { language: p.language } : {}),
+          ...(p.binaryPath !== undefined ? { binaryPath: p.binaryPath } : {}),
+          ...(p.threads !== undefined ? { threads: p.threads } : {}),
+        })
+        ctx.events.emit('mediamtx.asr.result', { input: p.input, cues: result.cues, elapsedMs: result.elapsedMs })
+        return result
+      } catch (e) {
+        throw new RpcError(
+          RpcCode.UNAVAILABLE,
+          `whisper.cpp 离线转写失败: ${e instanceof Error ? e.message : String(e)}`,
+        )
+      }
+    },
+  })
+
   // ---- agent tools -------------------------------------------------------------
 
   ctx.tools.register({
@@ -1821,7 +1954,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     description: 'MediaMTX v3 API 的宿主侧代理:路径/配置/会话/指标/录像归一化,凭据不出宿主;媒体流由浏览器直连 WHEP/HLS',
     api: [...API_METHODS],
     tools: [...TOOL_NAMES],
-    events: ['mediamtx.process', 'mediamtx.replay.playlist', 'mediamtx.replay.playout'],
+    events: ['mediamtx.process', 'mediamtx.replay.playlist', 'mediamtx.replay.playout', 'mediamtx.mixer.status', 'mediamtx.asr.result'],
   })
 
   ctx.api.health(() => ({
@@ -1845,6 +1978,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
   }
   ctx.effect(() => () => {
     replayPlayout.dispose()
+    visionComposite.dispose()
     if (childAlive(mtxChild)) mtxChild?.kill('SIGTERM')
     mtxChild = null
   }, `${name}: mediamtx process`)

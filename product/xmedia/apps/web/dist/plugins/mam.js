@@ -71,23 +71,73 @@ function buildVerticalCropFilter(aspect, focusX = 0.5, targetWidth, targetHeight
   const h = 1080;
   return `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
 }
+function mapAspectToClipPreset(aspect, lossless = false) {
+  if (aspect === "9:16") return "social_9x16";
+  if (lossless && aspect === "16:9") return "lossless";
+  return "archive_1080p";
+}
 function buildClipExportParams(clip, opts) {
   const inSec = Math.max(0, opts.inSec ?? clip.startSec);
   const rawOut = opts.outSec ?? clip.endSec;
-  const duration = rawOut > inSec ? Number((rawOut - inSec).toFixed(3)) : Math.max(1, clip.durationSec);
-  const output = (opts.outputPath ?? "").trim() || deriveAspectExportPath(clip.path, opts.aspect);
-  const vf = buildVerticalCropFilter(opts.aspect, opts.focusX ?? 0.5);
-  return {
+  const durationSec = rawOut > inSec ? Number((rawOut - inSec).toFixed(3)) : Math.max(1, clip.durationSec);
+  const rawOutput = (opts.outputPath ?? "").trim() || deriveAspectExportPath(clip.path, opts.aspect);
+  const output = rawOutput.startsWith("/") ? rawOutput : `/tmp/xmedia-clips/${rawOutput.replace(/^\.?\//, "")}`;
+  const preset = mapAspectToClipPreset(opts.aspect, opts.lossless === true);
+  const base = {
     jobId: `mam-export-${Date.now()}`,
-    input: clip.path,
     output,
-    ss: Number(inSec.toFixed(3)),
-    t: duration,
-    videoFilter: vf,
-    videoCodec: "libx264",
-    audioCodec: "aac",
-    aspect: opts.aspect
+    preset,
+    startSec: Number(inSec.toFixed(3)),
+    durationSec
   };
+  if (clip.previewUrl && /^https?:\/\//i.test(clip.previewUrl)) {
+    base["inputs"] = [clip.previewUrl];
+  } else if (clip.id.startsWith("mtx-") && clip.sourceStream && clip.createdAt) {
+    base["clips"] = [
+      {
+        path: clip.sourceStream,
+        startIso: clip.createdAt,
+        durationSec
+      }
+    ];
+  } else {
+    base["inputs"] = [clip.path];
+  }
+  return base;
+}
+function buildMamReplayPayload(clip, inSec, outSec, speed = 0.5) {
+  const startMs = Math.max(0, Math.round(inSec * 1e3));
+  const durationSec = Math.max(1, Number(Math.max(1, outSec - inSec).toFixed(2)));
+  return {
+    title: clip.title,
+    path: clip.sourceStream || "cam1",
+    ...clip.id.startsWith("mtx-") && clip.createdAt ? { startIso: clip.createdAt } : {},
+    startMs,
+    durationSec,
+    speed,
+    tag: clip.tags[0] ?? "MAM",
+    ...clip.previewUrl ? { url: clip.previewUrl } : {},
+    addedBy: "MAM"
+  };
+}
+function downsampleWaveform(samples, buckets = 80) {
+  const count = Math.max(8, Math.min(512, Math.floor(buckets)));
+  if (samples.length === 0) return new Array(count).fill(0);
+  const step = Math.max(1, Math.floor(samples.length / count));
+  const out = [];
+  let globalMax = 1e-6;
+  for (let b = 0; b < count; b += 1) {
+    const start = b * step;
+    const end = Math.min(samples.length, start + step);
+    let peak = 0;
+    for (let i = start; i < end; i += 1) {
+      const v = Math.abs(samples[i] ?? 0);
+      if (v > peak) peak = v;
+    }
+    if (peak > globalMax) globalMax = peak;
+    out.push(peak);
+  }
+  return out.map((v) => Number((v / globalMax).toFixed(3)));
 }
 function buildSyntheticWaveform(seed, buckets = 80) {
   const count = Math.max(8, Math.min(512, Math.floor(buckets)));
@@ -181,6 +231,8 @@ const plugin = {
     let focusX = 0.5;
     let trimIn = 0;
     let trimOut = 18;
+    const waveformCache = /* @__PURE__ */ new Map();
+    let exportPollTimer = null;
     const saveClips = () => {
       try {
         localStorage.setItem(STORAGE_MAM, JSON.stringify(clips));
@@ -192,11 +244,11 @@ const plugin = {
         <div class="panel xm-mam-head">
           <div>
             <h2 style="margin:0 0 4px">统一媒资剪辑库（MAM & Clip Library）</h2>
-            <div style="font-size:12px;color:var(--xm-muted)">集中管理录像与导出片段 · 波形定位 · 标签检索 · 9:16 / 1:1 竖屏智能裁切导出</div>
+            <div style="font-size:12px;color:var(--xm-muted)">集中管理录像与导出片段 · 音频波形定位 · 标签检索 · 原生 clip.export 竖屏/归档导出</div>
           </div>
           <div class="xm-mam-bar">
             <button type="button" id="mam-sync-rec">↻ 同步 MediaMTX 录像</button>
-            <button type="button" id="mam-add-btn" class="secondary">+ 登记本地片段</button>
+            <button type="button" id="mam-add-btn" class="secondary">📂 添加本地片段</button>
           </div>
         </div>
 
@@ -245,24 +297,24 @@ const plugin = {
               </div>
 
               <div style="border-top:1px solid var(--xm-border);padding-top:10px">
-                <div style="font-size:12px;font-weight:700;margin-bottom:6px">社媒竖屏 / 裁切导出（FFmpeg）</div>
+                <div style="font-size:12px;font-weight:700;margin-bottom:6px">社媒竖屏 / 裁切导出（Host xmedia.clip.export）</div>
                 <div class="xm-mam-bar">
                   <select id="mam-aspect">
-                    <option value="9:16">9:16 竖屏 (1080×1920 抖音/Shorts)</option>
-                    <option value="1:1">1:1 方形 (1080×1080)</option>
-                    <option value="16:9">16:9 横屏 (1920×1080)</option>
+                    <option value="9:16">9:16 竖屏 (social_9x16 · 1080×1920)</option>
+                    <option value="1:1">1:1 方形 (archive_1080p · 1080×1080)</option>
+                    <option value="16:9">16:9 横屏 (archive_1080p · 1920×1080)</option>
                   </select>
                   <span style="font-size:11px;color:var(--xm-muted)">横向焦点</span>
                   <input id="mam-focus" type="range" min="0" max="1" step="0.05" value="0.5" style="width:110px" />
                   <span id="mam-focus-val" style="font-size:11px;font-family:var(--xm-mono,monospace)">50%</span>
                 </div>
                 <div class="xm-mam-bar" style="margin-top:8px">
-                  <input id="mam-out-path" style="flex:1" placeholder="导出路径" />
+                  <input id="mam-out-path" style="flex:1" placeholder="导出绝对路径" />
                   <button type="button" id="mam-export-btn">▶ 裁切导出</button>
                   <button type="button" id="mam-to-replay" class="secondary">⚡ 推入慢动作列表</button>
                 </div>
                 <div id="mam-vf-preview" class="xm-mam-code"></div>
-                <div id="mam-export-status" style="margin-top:6px;font-size:11px;color:var(--xm-muted)">选择画面比例与焦点位置后，点击「裁切导出」调用 FFmpeg 离线转码。</div>
+                <div id="mam-export-status" style="margin-top:6px;font-size:11px;color:var(--xm-muted)">选择画面比例后，点击「裁切导出」调用 Host 引擎离线导出并提供下载链接。</div>
               </div>
             </div>
           </div>
@@ -273,6 +325,27 @@ const plugin = {
     const videoEl = q("#mam-video");
     const waveCanvas = q("#mam-wave");
     const currentClip = () => clips.find((c) => c.id === selectedId) ?? clips[0];
+    const decodeRealWaveform = async (clip) => {
+      var _a2;
+      if (!clip.previewUrl || waveformCache.has(clip.id)) return;
+      try {
+        const resp = await fetch(clip.previewUrl);
+        if (!resp.ok) return;
+        const buf = await resp.arrayBuffer();
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        const audioCtx = new Ctx();
+        try {
+          const decoded = await audioCtx.decodeAudioData(buf);
+          const peaks = downsampleWaveform(decoded.getChannelData(0), 96);
+          waveformCache.set(clip.id, peaks);
+          if (((_a2 = currentClip()) == null ? void 0 : _a2.id) === clip.id) drawWaveform(clip);
+        } finally {
+          void audioCtx.close();
+        }
+      } catch {
+      }
+    };
     const drawWaveform = (clip) => {
       const ctx2d = waveCanvas.getContext("2d");
       if (!ctx2d) return;
@@ -282,7 +355,7 @@ const plugin = {
       ctx2d.fillStyle = "#0b101b";
       ctx2d.fillRect(0, 0, w, h);
       if (!clip) return;
-      const peaks = buildSyntheticWaveform(clip.id + clip.path, 96);
+      const peaks = waveformCache.get(clip.id) ?? buildSyntheticWaveform(clip.id + clip.path, 96);
       const dur = Math.max(0.1, clip.durationSec);
       const inX = Math.min(dur, trimIn) / dur * w;
       const outX = Math.min(dur, trimOut) / dur * w;
@@ -321,6 +394,7 @@ const plugin = {
       q("#mam-ins-title").textContent = `${clip.title} (${clip.sourceStream})`;
       if (clip.previewUrl) {
         if (videoEl.src !== clip.previewUrl) videoEl.src = clip.previewUrl;
+        void decodeRealWaveform(clip);
       } else {
         videoEl.removeAttribute("src");
         videoEl.load();
@@ -378,43 +452,82 @@ const plugin = {
       });
     };
     const syncRecordingsFromMtx = async () => {
-      const res = await ctx.call("mediamtx.recordings.list");
-      if (res.error || !Array.isArray(res.recordings)) {
+      const listRes = await ctx.call("mediamtx.recordings.list");
+      if (listRes.error || !Array.isArray(listRes.recordings)) {
         q("#mam-export-status").textContent = "MediaMTX 离线或暂无录像，保留当前本地剪辑库";
         return;
       }
       const existing = new Set(clips.map((c) => c.id));
       let added = 0;
-      for (const rec of res.recordings) {
-        const name = rec.name ?? "stream";
-        for (const seg of rec.segments ?? []) {
-          const startIso = seg.start ?? (/* @__PURE__ */ new Date()).toISOString();
-          const id = `mtx-${name}-${startIso}`;
-          if (existing.has(id)) continue;
-          const dur = Math.max(1, Math.round(seg.duration ?? 30));
-          clips.unshift({
-            id,
-            title: `${name} · ${startIso.slice(11, 19)}`,
-            path: `./recordings/${name}/${startIso}.mp4`,
-            sourceStream: name,
-            startSec: 0,
-            endSec: dur,
-            durationSec: dur,
-            createdAt: startIso,
-            tags: ["录像", name],
-            rating: 3,
-            notes: "来自 MediaMTX 自动录制"
-          });
-          added += 1;
-        }
-      }
+      const pathNames = listRes.recordings.map((r) => r.name ?? "").filter((n) => n.length > 0);
+      await Promise.all(
+        pathNames.map(async (name) => {
+          const pbRes = await ctx.call("mediamtx.playback.list", { name });
+          if (pbRes.error || !Array.isArray(pbRes.entries)) return;
+          for (const entry of pbRes.entries) {
+            const startIso = entry.start ?? "";
+            if (!startIso) continue;
+            const id = `mtx-${name}-${startIso}`;
+            if (existing.has(id)) continue;
+            existing.add(id);
+            const dur = Math.max(1, Math.round(entry.duration ?? 30));
+            clips.unshift({
+              id,
+              title: `${name} · ${startIso.slice(11, 19)}`,
+              path: `/tmp/xmedia-clips/${name}-${startIso.replace(/[:.]/g, "-")}.mp4`,
+              sourceStream: name,
+              startSec: 0,
+              endSec: dur,
+              durationSec: dur,
+              createdAt: startIso,
+              tags: ["录像", name],
+              rating: 3,
+              notes: "来自 MediaMTX 录制回放索引",
+              ...entry.url ? { previewUrl: entry.url } : {}
+            });
+            added += 1;
+          }
+        })
+      );
       if (added > 0) {
         saveClips();
         selectedId = clips[0].id;
       }
-      q("#mam-export-status").textContent = added > 0 ? `已从 MediaMTX 同步 ${added} 条录像片段` : "录像已是最新";
+      q("#mam-export-status").textContent = added > 0 ? `已从 MediaMTX 同步 ${added} 条可播放录像片段` : "录像已是最新";
       renderList();
       renderInspector();
+    };
+    const stopExportPoll = () => {
+      if (exportPollTimer) {
+        clearInterval(exportPollTimer);
+        exportPollTimer = null;
+      }
+    };
+    const pollClipExport = (jobId, outputLabel) => {
+      stopExportPoll();
+      const statusEl = q("#mam-export-status");
+      exportPollTimer = setInterval(() => {
+        void (async () => {
+          const st = await ctx.call("xmedia.clip.status", { jobId });
+          if (st.error) {
+            stopExportPoll();
+            statusEl.textContent = `查询导出进度失败：${st.error.message ?? ""}`;
+            return;
+          }
+          if (st.done && !st.running) {
+            stopExportPoll();
+            if (st.ok) {
+              const dl = st.url ? ` · <a href="${escHtml(st.url)}" download style="color:var(--xm-accent)">⬇ 下载成片</a>` : "";
+              statusEl.innerHTML = `✓ 导出完成 → ${escHtml(outputLabel)}${dl}`;
+            } else {
+              statusEl.textContent = `导出失败：${st.error || "未知错误"}`;
+            }
+          } else {
+            const pct = Math.round((st.progress ?? 0) * 100);
+            statusEl.textContent = `导出中… ${pct}% (${outputLabel})`;
+          }
+        })();
+      }, 1e3);
     };
     q("#mam-search").addEventListener("input", (e) => {
       query = e.target.value;
@@ -431,10 +544,15 @@ const plugin = {
     q("#mam-sync-rec").addEventListener("click", () => {
       void syncRecordingsFromMtx();
     });
-    q("#mam-add-btn").addEventListener("click", () => {
-      const path = window.prompt("输入本地视频文件路径（如 /Users/demo/goal.mp4）：");
-      if (!path || !path.trim()) return;
-      const clean = path.trim();
+    q("#mam-add-btn").addEventListener("click", async () => {
+      const statusEl = q("#mam-export-status");
+      const res = await ctx.call("xmedia.files.pick");
+      if (res.error) {
+        statusEl.textContent = `文件选择不可用：${res.error.message ?? "请检查 Host 桌面会话"}`;
+        return;
+      }
+      const clean = (res.path ?? "").trim();
+      if (!clean) return;
       const base = clean.split("/").pop() ?? clean;
       const clip = {
         id: `local-${Date.now()}`,
@@ -454,6 +572,7 @@ const plugin = {
       saveClips();
       renderList();
       renderInspector();
+      statusEl.textContent = `✓ 已登记本地片段：${base}`;
     });
     waveCanvas.addEventListener("click", (ev) => {
       const clip = currentClip();
@@ -510,32 +629,39 @@ const plugin = {
       const outPath = q("#mam-out-path").value.trim();
       const params = buildClipExportParams(clip, {
         aspect: exportAspect,
-        focusX,
         inSec: trimIn,
         outSec: trimOut,
         outputPath: outPath
       });
       const statusEl = q("#mam-export-status");
-      statusEl.textContent = `正在提交 ${exportAspect} 裁切转码任务…`;
-      const res = await ctx.call("xmedia.publish.start", params);
+      statusEl.textContent = `正在提交 ${exportAspect} (${String(params["preset"])}) 离线导出任务…`;
+      const res = await ctx.call("xmedia.clip.export", params);
       ctx.show(res);
-      statusEl.textContent = res.error ? `导出失败：${res.error.message ?? "请检查输入文件与 FFmpeg 引擎"}` : `✓ 已提交 ${exportAspect} 裁切导出任务 → ${String(params.output)}`;
+      if (res.error) {
+        statusEl.textContent = `导出失败：${res.error.message ?? "请检查输入文件与原生引擎"}`;
+        return;
+      }
+      const jobId = res.jobId ?? String(params["jobId"]);
+      statusEl.textContent = `✓ 已提交导出任务 (${jobId}) → ${String(params["output"])}`;
+      pollClipExport(jobId, String(params["output"]));
     });
     q("#mam-to-replay").addEventListener("click", async () => {
       const clip = currentClip();
       if (!clip) return;
-      const res = await ctx.call("mediamtx.replay.playlist.add", {
-        title: clip.title,
-        path: clip.sourceStream,
-        startSec: trimIn,
-        endSec: trimOut,
-        speed: 0.5
-      });
+      const payload = buildMamReplayPayload(clip, trimIn, trimOut, 0.5);
+      const res = await ctx.call("mediamtx.replay.playlist.add", payload);
       ctx.show(res);
       q("#mam-export-status").textContent = res.error ? `推入失败：${res.error.message ?? "慢动作通道未就绪"}` : `✓ 已将「${clip.title}」推入慢动作播单`;
     });
     renderList();
     renderInspector();
+    el.__mamCleanup = () => {
+      stopExportPoll();
+    };
+  },
+  unmount(el) {
+    var _a;
+    (_a = el.__mamCleanup) == null ? void 0 : _a.call(el);
   }
 };
 export {

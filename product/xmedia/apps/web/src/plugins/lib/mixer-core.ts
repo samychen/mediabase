@@ -251,6 +251,27 @@ export function buildVisionFilterComplex(
   ].join(';');
 }
 
+export function resolveCompositeInputs(state: VisionMixerState): string[] {
+  const meta = VISION_LAYOUTS.find((l) => l.id === state.layout)
+  const needed = meta?.inputs ?? 1
+  const pgm = state.pgmPath || state.sources[0]?.path || 'cam1'
+  const pvw = state.pvwPath || pgm
+  const ordered: string[] = [pgm]
+  if (needed >= 2) ordered.push(pvw)
+  if (needed > 2) {
+    for (const s of state.sources) {
+      if (ordered.length >= needed) break
+      if (s.path !== state.outputPath && !ordered.includes(s.path)) {
+        ordered.push(s.path)
+      }
+    }
+    while (ordered.length < needed) {
+      ordered.push(ordered[ordered.length % Math.max(1, ordered.length)] ?? pgm)
+    }
+  }
+  return ordered.slice(0, needed)
+}
+
 export function buildXfadeFilter(
   transition: TransitionKind,
   durationSec: number,

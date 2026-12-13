@@ -127,28 +127,76 @@ export interface ClipExportOptions {
   inSec?: number
   outSec?: number
   outputPath?: string
+  lossless?: boolean
 }
 
+export function mapAspectToClipPreset(
+  aspect: ClipAspect,
+  lossless = false,
+): 'lossless' | 'archive_1080p' | 'social_9x16' {
+  if (aspect === '9:16') return 'social_9x16'
+  if (lossless && aspect === '16:9') return 'lossless'
+  return 'archive_1080p'
+}
+
+/**
+ * Builds params conforming strictly to host `xmedia.clip.export` (`ClipExportParamsS`).
+ */
 export function buildClipExportParams(
   clip: MamClip,
   opts: ClipExportOptions,
 ): Record<string, unknown> {
   const inSec = Math.max(0, opts.inSec ?? clip.startSec)
   const rawOut = opts.outSec ?? clip.endSec
-  const duration = rawOut > inSec ? Number((rawOut - inSec).toFixed(3)) : Math.max(1, clip.durationSec)
-  const output = (opts.outputPath ?? '').trim() || deriveAspectExportPath(clip.path, opts.aspect)
-  const vf = buildVerticalCropFilter(opts.aspect, opts.focusX ?? 0.5)
+  const durationSec = rawOut > inSec ? Number((rawOut - inSec).toFixed(3)) : Math.max(1, clip.durationSec)
+  const rawOutput = (opts.outputPath ?? '').trim() || deriveAspectExportPath(clip.path, opts.aspect)
+  const output = rawOutput.startsWith('/') ? rawOutput : `/tmp/xmedia-clips/${rawOutput.replace(/^\.?\//, '')}`
+  const preset = mapAspectToClipPreset(opts.aspect, opts.lossless === true)
 
-  return {
+  const base: Record<string, unknown> = {
     jobId: `mam-export-${Date.now()}`,
-    input: clip.path,
     output,
-    ss: Number(inSec.toFixed(3)),
-    t: duration,
-    videoFilter: vf,
-    videoCodec: 'libx264',
-    audioCodec: 'aac',
-    aspect: opts.aspect,
+    preset,
+    startSec: Number(inSec.toFixed(3)),
+    durationSec,
+  }
+  if (clip.previewUrl && /^https?:\/\//i.test(clip.previewUrl)) {
+    base['inputs'] = [clip.previewUrl]
+  } else if (clip.id.startsWith('mtx-') && clip.sourceStream && clip.createdAt) {
+    base['clips'] = [
+      {
+        path: clip.sourceStream,
+        startIso: clip.createdAt,
+        durationSec,
+      },
+    ]
+  } else {
+    base['inputs'] = [clip.path]
+  }
+  return base
+}
+
+/**
+ * Builds params conforming strictly to host `mediamtx.replay.playlist.add`.
+ */
+export function buildMamReplayPayload(
+  clip: MamClip,
+  inSec: number,
+  outSec: number,
+  speed = 0.5,
+): Record<string, unknown> {
+  const startMs = Math.max(0, Math.round(inSec * 1000))
+  const durationSec = Math.max(1, Number(Math.max(1, outSec - inSec).toFixed(2)))
+  return {
+    title: clip.title,
+    path: clip.sourceStream || 'cam1',
+    ...(clip.id.startsWith('mtx-') && clip.createdAt ? { startIso: clip.createdAt } : {}),
+    startMs,
+    durationSec,
+    speed,
+    tag: clip.tags[0] ?? 'MAM',
+    ...(clip.previewUrl ? { url: clip.previewUrl } : {}),
+    addedBy: 'MAM',
   }
 }
 

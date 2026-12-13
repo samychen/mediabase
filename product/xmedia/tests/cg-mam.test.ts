@@ -3,18 +3,21 @@ import {
   CG_TEMPLATES,
   applyCgJsonPatch,
   buildCgOverlayCommand,
+  buildLiveCgUrlCommand,
   createDefaultCgState,
   formatCountdown,
   renderCgTemplateHtml,
 } from '../apps/web/src/plugins/lib/live-cg-core.ts'
 import {
   buildClipExportParams,
+  buildMamReplayPayload,
   buildSyntheticWaveform,
   buildVerticalCropFilter,
   collectMamTags,
   deriveAspectExportPath,
   downsampleWaveform,
   filterMamClips,
+  mapAspectToClipPreset,
   parseTagInput,
   type MamClip,
 } from '../apps/web/src/plugins/lib/mam-core.ts'
@@ -63,8 +66,18 @@ describe('Live CG data-driven templates & HTML5 renderer', () => {
     const st = createDefaultCgState()
     const cmd = buildCgOverlayCommand(st)
     expect(cmd.command).toBe('data')
-    expect(cmd.payload.cgProtocol).toBe('xmedia-livecg/v1')
-    expect(cmd.payload.template).toBe('scoreboard')
+    expect(cmd.payload).toMatchObject({
+      matchTitle: 'XMEDIA CHAMPIONSHIP',
+      blueTeam: 'SHANGHAI DRAGONS',
+      blueScore: 88,
+      redTeam: 'BEIJING TIGERS',
+      redScore: 84,
+      visible: true,
+    })
+    expect(buildLiveCgUrlCommand('https://xmedia.local/')).toEqual({
+      command: 'url',
+      payload: { url: 'https://xmedia.local/api/overlay/livecg' },
+    })
 
     const html = renderCgTemplateHtml(st)
     expect(html).toContain('background: transparent')
@@ -122,16 +135,33 @@ describe('MAM clip library filtering, waveform & 9:16 vertical export', () => {
     const vf11 = buildVerticalCropFilter('1:1', 0.5)
     expect(vf11).toContain('crop=min(iw\\,ih):min(iw\\,ih)')
 
+    expect(mapAspectToClipPreset('9:16')).toBe('social_9x16')
+    expect(mapAspectToClipPreset('16:9', true)).toBe('lossless')
+    expect(mapAspectToClipPreset('1:1')).toBe('archive_1080p')
+
     const params = buildClipExportParams(sampleClips[0]!, {
       aspect: '9:16',
       focusX: 0.6,
       inSec: 14,
       outSec: 24,
     })
-    expect(params.ss).toBe(14)
-    expect(params.t).toBe(10)
-    expect(params.output).toBe('/clips/buzzer-beater.9x16.mp4')
-    expect(String(params.videoFilter)).toContain('0.600')
+    expect(params).toMatchObject({
+      inputs: ['/clips/buzzer-beater.mp4'],
+      output: '/clips/buzzer-beater.9x16.mp4',
+      preset: 'social_9x16',
+      startSec: 14,
+      durationSec: 10,
+    })
+
+    const replay = buildMamReplayPayload(sampleClips[0]!, 14, 24, 0.5)
+    expect(replay).toMatchObject({
+      title: '绝杀三分回放',
+      path: 'cam1',
+      startMs: 14000,
+      durationSec: 10,
+      speed: 0.5,
+      addedBy: 'MAM',
+    })
   })
 
   it('downsamples PCM waveforms and builds deterministic fallback envelopes', () => {
