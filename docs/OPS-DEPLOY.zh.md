@@ -155,10 +155,10 @@ CLI 参数优先级高于环境变量：
 
 ### 3.4 内置采集与 XMedia 探针说明
 
-- **主机指标**：自动上报 CPU、Load Average、磁盘挂载使用率与内存使用率。其中 macOS 节点基于 `vm_stat` 统计真实已用内存（`active + wired + compressor`），避免将可回收文件缓存计为内存占用。
-- **`xmedia-media` 探针**：定期检查本机 MediaMTX `/v3/paths/list` 存活状态、活跃推流路数、拉流读者数，以及硬件编解码能力（VideoToolbox / NVENC / VAAPI / QSV）。
+- **主机与硬件全量指标**：自动上报 CPU、Load Average、多分区磁盘使用率、网卡收发速率与累计流量、磁盘读写 I/O、TCP 连接状态、GPU 算力/显存/温度/编解码器占用、Top-N 进程榜、本机监听端口、Docker 容器状态与系统服务（`systemd` / `launchd`）状态。其中 macOS 节点基于 `vm_stat` 统计真实已用内存（`active + wired + compressor`），避免将可回收文件缓存计为内存占用。
+- **`xmedia-media` 探针**：定期检查本机 MediaMTX `/v3/paths/list` 存活状态、活跃推流路数、拉流读者数、每路流明细与收发字节，以及硬件编解码能力（VideoToolbox / NVENC / VAAPI / QSV）。
 - **`xmedia-procs` 探针**：巡检 `xmedia-bridge`、`mediamtx`、`ffmpeg`、`xmedia-composer`、`xmedia-bake` 等核心音视频进程运行状态。
-- **多路复用通道**：内置 `terminal`（受控远程终端）与 `portfwd`（端口转发）通道处理器。
+- **多路复用通道**：内置 `terminal`（受控远程终端）、`logs`（安全受控日志尾部查看）与 `portfwd`（端口转发）通道处理器。
 
 ## 4. TLS 与双向认证（mTLS）
 
@@ -201,11 +201,13 @@ node build/xmedia-ops-agent.cjs --install-service ./ops-service-out \
 ## 6. Web 控制台与安全策略
 
 1. 浏览器访问 `http://<控制面地址>:3092/#ops`（基础框架为 `:3088/#ops`）。
-2. **在线节点与实时指标**：展示所有已连接节点的系统架构、IP、在线状态、CPU/内存/磁盘指标及探针状态，支持一键 Ping 与主动断开。
-3. **告警中心**：自动评估 CPU、内存、磁盘及探针健康阈值，支持查看触发中与全部历史告警。
-4. **受控远程终端与 AI 诊断**：
-   - 远程命令执行默认受 `CommandPolicy` 白名单与高危命令拦截保护，所有调用均写入 `OpsAuditLog` 审计日志。
-   - 支持一键生成节点诊断包，或直接交给 AI Copilot 进行根因分析。
+2. **概览与趋势**：展示多节点 KPI 汇总、CPU/内存/网卡/磁盘 I/O/GPU 实时 SVG 趋势折线图、全部分区进度条、网卡流量、TCP 状态、GPU 卡片与 XMedia MediaMTX 实时流明细。
+3. **进程、端口、容器与服务**：支持按 CPU/内存排序的 Top-N 进程榜、监听端口表、Docker 容器与 `systemd`/`launchd` 服务状态巡检。
+4. **拨测与实时日志**：内置 HTTP(S) / TCP / SSL 证书到期拨测引擎，以及受路径/unit 校验保护的远程日志尾部查看（`ops.logs.tail`）。
+5. **告警中心、自定义规则与多渠道通知**：支持在页面增删改自定义指标规则（含持续触发时长与节点匹配），以及配置飞书、钉钉、企业微信、Slack 与通用 Webhook 通知渠道并一键测试；配置自动持久化至 `~/.mediabase/ops-state.json`（可通过 `statePath` 自定义）。
+6. **受控远程终端与 AI 诊断**：
+   - 远程命令执行默认受 `CommandPolicy` 高危拦截保护，支持命令历史与连续会话输出，所有调用均写入 `OpsAuditLog` 审计日志。
+   - 支持一键生成节点诊断包（可附带最近日志），并直接交给 AI Copilot 进行根因分析。
 
 ## 7. 常见问题排查
 
