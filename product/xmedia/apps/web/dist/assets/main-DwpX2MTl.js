@@ -2,11 +2,11 @@ const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["./index-w1zvJ4z-.js","
 var __defProp = Object.defineProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
-var _a, _b, _c, _d, _e, _f, _g;
+var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
 import { e as escHtml, r as renderMarkdown } from "./agent-md-C3TdGbiK.js";
 import { s as sanitizeStepResultForDisplay, e as extractStepImages, C as CUA_QUICK_SCENARIOS } from "./step-media-ZY4gfqia.js";
 import { _ as __vitePreload } from "./preload-helper-BbOs9S9B.js";
-import { m as mountThemePicker } from "./themes-B0pGT1oF.js";
+import { m as mountThemePicker } from "./themes-BQ907Vrm.js";
 (function polyfill() {
   const relList = document.createElement("link").relList;
   if (relList && relList.supports && relList.supports("modulepreload")) {
@@ -2469,6 +2469,8 @@ function mountDshClients(shellCtx2) {
 }
 const $ = (id) => document.getElementById(id);
 const STORAGE_DEV_MODE = "xmedia:shell:devMode:v1";
+const STORAGE_SIDEBAR_COLLAPSED = "xmedia:shell:sidebarCollapsed:v1";
+const NARROW_VIEWPORT_MQ = "(max-width: 960px)";
 const WORKBENCHES = [
   {
     id: "wb-live",
@@ -2537,13 +2539,67 @@ const call = (method, params = {}) => new Promise((resolve) => {
 let lastConsoleError = "";
 let devMode = localStorage.getItem(STORAGE_DEV_MODE) === "1";
 let errToastTimer = null;
+const isNarrowViewport = () => typeof window.matchMedia === "function" && window.matchMedia(NARROW_VIEWPORT_MQ).matches;
+const loadSidebarCollapsed = () => {
+  const saved = localStorage.getItem(STORAGE_SIDEBAR_COLLAPSED);
+  if (saved === "1") return true;
+  if (saved === "0") return false;
+  return isNarrowViewport();
+};
+let sidebarCollapsed = loadSidebarCollapsed();
+const applySidebarState = (persist = true) => {
+  document.body.classList.toggle("sidebar-collapsed", sidebarCollapsed);
+  const expanded = !sidebarCollapsed;
+  const label = expanded ? "收起左侧栏" : "展开左侧栏";
+  const tip = `${label} (⌘B)`;
+  for (const id of ["sidebar-toggle", "side-edge-toggle"]) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    btn.setAttribute("aria-expanded", String(expanded));
+    btn.setAttribute("aria-label", label);
+    btn.title = tip;
+  }
+  if (persist) {
+    try {
+      localStorage.setItem(STORAGE_SIDEBAR_COLLAPSED, sidebarCollapsed ? "1" : "0");
+    } catch {
+    }
+  }
+};
+const toggleSidebar = () => {
+  sidebarCollapsed = !sidebarCollapsed;
+  applySidebarState(true);
+};
+(_a = document.getElementById("sidebar-toggle")) == null ? void 0 : _a.addEventListener("click", toggleSidebar);
+(_b = document.getElementById("side-edge-toggle")) == null ? void 0 : _b.addEventListener("click", toggleSidebar);
+(_c = document.getElementById("side-backdrop")) == null ? void 0 : _c.addEventListener("click", () => {
+  if (!sidebarCollapsed) {
+    sidebarCollapsed = true;
+    applySidebarState(false);
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && isNarrowViewport() && !sidebarCollapsed) {
+    sidebarCollapsed = true;
+    applySidebarState(false);
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+    const target = e.target;
+    const tag = target == null ? void 0 : target.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target == null ? void 0 : target.isContentEditable)) return;
+    e.preventDefault();
+    toggleSidebar();
+  }
+});
+applySidebarState(false);
 const applyDevMode = () => {
   document.body.classList.toggle("dev-mode", devMode);
   const toggle = document.getElementById("dev-mode-toggle");
   if (toggle) toggle.checked = devMode;
   localStorage.setItem(STORAGE_DEV_MODE, devMode ? "1" : "0");
 };
-(_a = document.getElementById("dev-mode-toggle")) == null ? void 0 : _a.addEventListener("change", (e) => {
+(_d = document.getElementById("dev-mode-toggle")) == null ? void 0 : _d.addEventListener("change", (e) => {
   devMode = e.target.checked;
   applyDevMode();
 });
@@ -2601,9 +2657,9 @@ const triggerAiDiagnose = (e) => {
 ${lastConsoleError}
 \`\`\``, true);
 };
-(_b = document.getElementById("console-ai-btn")) == null ? void 0 : _b.addEventListener("click", triggerAiDiagnose);
-(_c = document.getElementById("xm-err-ai-btn")) == null ? void 0 : _c.addEventListener("click", triggerAiDiagnose);
-(_d = document.getElementById("xm-err-close-btn")) == null ? void 0 : _d.addEventListener("click", hideErrToast);
+(_e = document.getElementById("console-ai-btn")) == null ? void 0 : _e.addEventListener("click", triggerAiDiagnose);
+(_f = document.getElementById("xm-err-ai-btn")) == null ? void 0 : _f.addEventListener("click", triggerAiDiagnose);
+(_g = document.getElementById("xm-err-close-btn")) == null ? void 0 : _g.addEventListener("click", hideErrToast);
 const panels = [];
 const listeners = /* @__PURE__ */ new Set();
 const lastPanelByWorkbench = /* @__PURE__ */ new Map();
@@ -2694,6 +2750,10 @@ function renderNav() {
       const remembered = lastPanelByWorkbench.get(wb.id);
       const target = remembered && available.includes(remembered) ? remembered : available[0];
       activate(target);
+      if (isNarrowViewport() && !sidebarCollapsed) {
+        sidebarCollapsed = true;
+        applySidebarState(false);
+      }
     });
     nav.appendChild(btn);
   }
@@ -2753,18 +2813,22 @@ let mtxBannerDismissed = false;
 const applyMtxStatusUi = (status, fallbackErr, forceShow = false) => {
   const dot = document.getElementById("side-mtx-dot");
   const label = document.getElementById("side-mtx");
+  const row = document.getElementById("side-mtx-row");
   const banner = document.getElementById("xm-mtx-banner");
   const msgEl = document.getElementById("xm-mtx-banner-msg");
   const online = Boolean(status == null ? void 0 : status.online);
   if (online) {
     mtxBannerDismissed = false;
+    const text = (status == null ? void 0 : status.pid) ? `流服务在线 · pid ${status.pid}` : "流服务在线";
     if (dot) dot.className = "dot ok";
-    if (label) label.textContent = (status == null ? void 0 : status.pid) ? `流服务在线 · pid ${status.pid}` : "流服务在线";
+    if (label) label.textContent = text;
+    if (row) row.title = text;
     banner == null ? void 0 : banner.classList.remove("show");
   } else {
     if (forceShow) mtxBannerDismissed = false;
     if (dot) dot.className = "dot bad";
     if (label) label.textContent = "流服务离线";
+    if (row) row.title = "流服务离线";
     if (msgEl) {
       const detail = (status == null ? void 0 : status.error) || fallbackErr;
       msgEl.textContent = detail ? `实时推流、拉流、录像与慢动作回放暂不可用（${detail}）。` : "实时推流、WHEP/HLS 拉流、录像与慢动作回放功能暂不可用，点击右侧一键启动即可恢复。";
@@ -2787,6 +2851,7 @@ const refreshMtxHealth = async (forceShow = false) => {
   }
 };
 const refreshSideHealth = async () => {
+  const row = document.getElementById("side-engine-row");
   try {
     const res = await fetch(`/api/health${query}`);
     const health = await res.json();
@@ -2794,19 +2859,23 @@ const refreshSideHealth = async () => {
     const dot = $("side-dot");
     const label = $("side-engine");
     if (engine == null ? void 0 : engine.running) {
+      const text = `引擎运行中 · pid ${engine.pid ?? ""}`;
       dot.className = "dot ok";
-      label.textContent = `引擎运行中 · pid ${engine.pid ?? ""}`;
+      label.textContent = text;
+      if (row) row.title = text;
     } else {
       dot.className = "dot bad";
       label.textContent = "引擎未运行";
+      if (row) row.title = "引擎未运行";
     }
   } catch {
     $("side-dot").className = "dot bad";
     $("side-engine").textContent = "宿主不可达";
+    if (row) row.title = "宿主不可达";
   }
   void refreshMtxHealth();
 };
-(_e = document.getElementById("xm-mtx-start-btn")) == null ? void 0 : _e.addEventListener("click", async () => {
+(_h = document.getElementById("xm-mtx-start-btn")) == null ? void 0 : _h.addEventListener("click", async () => {
   const btn = document.getElementById("xm-mtx-start-btn");
   if (!btn || btn.disabled) return;
   const prevText = btn.textContent || "⚡ 一键启动流服务";
@@ -2825,10 +2894,10 @@ const refreshSideHealth = async () => {
     btn.textContent = prevText;
   }
 });
-(_f = document.getElementById("xm-mtx-recheck-btn")) == null ? void 0 : _f.addEventListener("click", () => {
+(_i = document.getElementById("xm-mtx-recheck-btn")) == null ? void 0 : _i.addEventListener("click", () => {
   void refreshMtxHealth(true);
 });
-(_g = document.getElementById("xm-mtx-dismiss-btn")) == null ? void 0 : _g.addEventListener("click", () => {
+(_j = document.getElementById("xm-mtx-dismiss-btn")) == null ? void 0 : _j.addEventListener("click", () => {
   var _a2;
   mtxBannerDismissed = true;
   (_a2 = document.getElementById("xm-mtx-banner")) == null ? void 0 : _a2.classList.remove("show");

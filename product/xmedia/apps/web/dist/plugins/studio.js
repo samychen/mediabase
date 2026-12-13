@@ -1,4 +1,4 @@
-import { g as getBgConfig, a as getCurrentTheme } from "../assets/themes-B0pGT1oF.js";
+import { g as getBgConfig, a as getCurrentTheme } from "../assets/themes-BQ907Vrm.js";
 const buildStudioUrl = (baseUrl, rawToken) => {
   const params = new URLSearchParams();
   if (rawToken !== null) params.set("token", rawToken);

@@ -383,13 +383,22 @@
     overflow-x: hidden;
   }
 
-  /* ---- 左侧导航 ---- */
+  /* ---- 左侧导航（Studio 风格可收起/展开抽屉） ---- */
+  body.sidebar-collapsed {
+    --xm-side-w: 56px;
+  }
   .sidebar {
     position: fixed; inset: 0 auto 0 0; width: var(--xm-side-w);
     background: var(--xm-panel-soft); border-right: 1px solid var(--xm-border);
     display: flex; flex-direction: column; z-index: 10;
+    transition: width 200ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 200ms ease;
+    overflow: visible;
   }
-  .brand { display: flex; align-items: center; gap: 10px; padding: 18px 18px 14px; }
+  .brand {
+    display: flex; align-items: center; gap: 10px;
+    padding: 16px 12px 12px 16px; min-height: 58px;
+  }
+  .brand-text { min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; }
   .brand-mark {
     width: 30px; height: 30px; border-radius: 9px; flex: none;
     background: linear-gradient(135deg, var(--xm-accent) 0%, var(--xm-accent-strong) 100%);
@@ -397,34 +406,107 @@
   }
   .brand b { font-size: 15px; letter-spacing: 0.2px; }
   .brand small { display: block; color: var(--xm-muted); font-size: 11px; line-height: 1.3; }
-  .nav { flex: 1; padding: 4px 10px 10px; overflow-y: auto; }
+  .side-collapse-btn {
+    width: 28px; height: 28px; flex: none; border: 1px solid transparent; border-radius: 8px;
+    background: transparent; color: var(--xm-muted); cursor: pointer;
+    display: grid; place-items: center;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  .side-collapse-btn:hover {
+    background: color-mix(in srgb, var(--xm-text) 7%, transparent);
+    color: var(--xm-text); border-color: var(--xm-border);
+  }
+  .side-collapse-btn svg { width: 16px; height: 16px; transition: transform 180ms ease; }
+  .side-edge-toggle {
+    position: absolute; top: 50%; right: -10px; transform: translateY(-50%);
+    width: 20px; height: 42px; padding: 0; border-radius: 99px;
+    border: 1px solid var(--xm-border); background: var(--xm-panel);
+    color: var(--xm-muted); cursor: pointer; z-index: 12;
+    display: grid; place-items: center; opacity: 0;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+    transition: opacity 150ms ease, color 140ms ease, border-color 140ms ease, background 140ms ease;
+  }
+  .sidebar:hover .side-edge-toggle,
+  .side-edge-toggle:focus-visible { opacity: 1; }
+  .side-edge-toggle:hover {
+    border-color: var(--xm-accent); color: var(--xm-accent-strong);
+    background: var(--xm-accent-soft);
+  }
+  .side-edge-toggle svg { width: 12px; height: 12px; transition: transform 180ms ease; }
+  .side-backdrop {
+    display: none; position: fixed; inset: 0; z-index: 38;
+    background: rgba(15, 23, 42, 0.28); backdrop-filter: blur(2px);
+  }
+  .nav { flex: 1; padding: 4px 10px 10px; overflow-y: auto; overflow-x: hidden; }
   .nav-group {
     margin: 14px 8px 4px; font-size: 11px; color: var(--xm-faint);
-    letter-spacing: 0.6px; font-weight: 600;
+    letter-spacing: 0.6px; font-weight: 600; white-space: nowrap;
   }
   .nav-item {
     display: flex; align-items: center; gap: 10px; width: 100%;
-    padding: 8px 10px; margin: 1px 0; border: 0; border-radius: 8px;
+    padding: 8px 10px; margin: 2px 0; border: 0; border-radius: 9px;
     background: none; color: var(--xm-text); font: inherit; cursor: pointer;
-    text-align: left;
+    text-align: left; white-space: nowrap; overflow: hidden;
+    transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease, width 160ms ease, padding 160ms ease;
   }
   .nav-item:hover { background: color-mix(in srgb, var(--xm-text) 6%, transparent); }
-  .nav-item.active { background: var(--xm-accent-soft); color: var(--xm-accent-strong); font-weight: 600; }
+  .nav-item.active {
+    background: var(--xm-accent-soft); color: var(--xm-accent-strong); font-weight: 600;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--xm-accent) 24%, transparent);
+  }
   .nav-item svg { width: 16px; height: 16px; flex: none; }
   .side-foot {
     margin: 10px; padding: 10px 12px; border: 1px solid var(--xm-border);
     border-radius: 10px; background: var(--xm-panel); font-size: 12px; color: var(--xm-muted);
+    overflow: hidden; transition: margin 180ms ease, padding 180ms ease;
   }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--xm-faint); margin-right: 6px; vertical-align: 1px; }
+  .side-status-row { display: flex; align-items: center; white-space: nowrap; overflow: hidden; }
+  .side-status-row + .side-status-row { margin-top: 4px; }
+  .side-status-text { overflow: hidden; text-overflow: ellipsis; }
+  .dot { display: inline-block; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--xm-faint); margin-right: 6px; vertical-align: 1px; }
   .dot.ok { background: var(--xm-ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--xm-ok) 18%, transparent); }
   .dot.bad { background: var(--xm-danger); }
+
+  /* Studio 收起态：精简为 56px 左侧图标导轨（支持一键展开与直接切换工作台） */
+  body.sidebar-collapsed .brand {
+    flex-direction: column; justify-content: center; gap: 6px;
+    padding: 12px 0 8px;
+  }
+  body.sidebar-collapsed .brand-text { display: none; }
+  body.sidebar-collapsed .side-collapse-btn svg,
+  body.sidebar-collapsed .side-edge-toggle svg { transform: rotate(180deg); }
+  body.sidebar-collapsed .nav { padding: 6px 8px; }
+  body.sidebar-collapsed .nav-group { display: none; }
+  body.sidebar-collapsed .nav-item {
+    width: 36px; height: 36px; padding: 0; margin: 4px auto;
+    justify-content: center; border-radius: 10px;
+  }
+  body.sidebar-collapsed .nav-item span { display: none; }
+  body.sidebar-collapsed .side-foot {
+    margin: 8px 6px 10px; padding: 8px 4px;
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+  }
+  body.sidebar-collapsed .side-status-row { justify-content: center; }
+  body.sidebar-collapsed .side-status-row + .side-status-row { margin-top: 0; }
+  body.sidebar-collapsed .side-status-row .dot { margin-right: 0; }
+  body.sidebar-collapsed .side-status-text { display: none; }
+  body.sidebar-collapsed .side-tools {
+    margin-top: 2px; padding-top: 8px; width: 100%; justify-content: center;
+  }
+  body.sidebar-collapsed .side-toggle { display: none; }
+  body.sidebar-collapsed .side-theme-btn {
+    width: 32px; height: 32px; padding: 0;
+    display: grid; place-items: center; font-size: 14px; border-radius: 9px;
+  }
+  body.sidebar-collapsed .side-theme-btn .theme-lbl { display: none; }
+  body.sidebar-collapsed .xm-theme-pop { left: 64px; bottom: 14px; }
 
   /* ---- 主内容区（全视口流式自适应，避免宽屏右侧大块留白） ---- */
   main {
     margin-left: var(--xm-side-w);
     padding: clamp(14px, 1.8vw, 22px) clamp(14px, 2.2vw, 28px) 84px;
     width: auto; max-width: none; min-width: 0;
-    transition: margin-right 180ms ease;
+    transition: margin-left 200ms cubic-bezier(0.2, 0.8, 0.2, 1), margin-right 180ms ease;
   }
   .wb-tabs {
     display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
@@ -518,6 +600,7 @@
     padding: 8px 12px; border-radius: 10px;
     background: var(--xm-danger-soft); border: 1px solid rgba(207, 34, 46, 0.28);
     color: var(--xm-danger); font-size: 12px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+    transition: left 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
   .xm-err-toast.show { display: inline-flex; }
   .xm-err-toast-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -632,7 +715,7 @@
   .console {
     position: fixed; left: var(--xm-side-w); right: 0; bottom: 0; z-index: 9;
     border-top: 1px solid var(--xm-border); background: var(--xm-panel);
-    transition: right 180ms ease;
+    transition: left 200ms cubic-bezier(0.2, 0.8, 0.2, 1), right 180ms ease;
   }
   .console-bar {
     display: flex; align-items: center; gap: 8px; padding: 8px 18px; cursor: pointer;
@@ -656,15 +739,17 @@
   }
   .console.open #out { max-height: 200px; padding: 12px 18px 14px; border-top-color: var(--xm-border); }
 
-  /* ---- 窄屏：侧栏收成图标栏，压缩内边距适配小窗口 ---- */
+  /* ---- 窄屏：默认收起为 56px 导轨，展开时以浮层抽屉滑出避免挤压主区 ---- */
   @media (max-width: 960px) {
-    :root { --xm-side-w: 64px; }
-    .brand b, .brand small, .nav-item span, .nav-group, .side-foot { display: none; }
-    .brand { justify-content: center; padding: 14px 0 6px; }
-    .nav-item { justify-content: center; padding: 10px 0; }
-    main { padding: 14px 14px 96px; }
+    main { margin-left: 56px; padding: 14px 14px 96px; }
     .panel { padding: 13px 14px; }
-    .console { left: var(--xm-side-w); }
+    .console { left: 56px; }
+    .xm-err-toast { left: 76px; }
+    body:not(.sidebar-collapsed) .sidebar {
+      z-index: 45;
+      box-shadow: 12px 0 36px rgba(15, 23, 42, 0.24);
+    }
+    body:not(.sidebar-collapsed) .side-backdrop { display: block; }
   }
 
   /* ---- 全局右侧 AI Copilot 抽屉 ---- */
@@ -941,18 +1026,25 @@
 </head>
 <body>
 
-<aside class="sidebar">
+<div class="side-backdrop" id="side-backdrop" aria-hidden="true"></div>
+<aside class="sidebar" id="sidebar" aria-label="左侧工作台导航">
   <div class="brand">
     <div class="brand-mark">xm</div>
-    <div><b>xmedia</b><small>音视频工作台</small></div>
+    <div class="brand-text"><b>xmedia</b><small>音视频工作台</small></div>
+    <button id="sidebar-toggle" class="side-collapse-btn" type="button" title="收起左侧栏 (⌘B)" aria-label="收起左侧栏" aria-controls="sidebar" aria-expanded="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="15 9 12 12 15 15"/></svg>
+    </button>
   </div>
+  <button id="side-edge-toggle" class="side-edge-toggle" type="button" title="收起/展开左侧栏 (⌘B)" aria-label="收起或展开左侧栏" aria-controls="sidebar" aria-expanded="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+  </button>
   <nav class="nav" id="nav"></nav>
   <div class="side-foot">
-    <div><span class="dot" id="side-dot"></span><span id="side-engine">引擎状态读取中…</span></div>
-    <div style="margin-top:4px"><span class="dot" id="side-mtx-dot"></span><span id="side-mtx">流服务检测中…</span></div>
+    <div class="side-status-row" id="side-engine-row" title="引擎状态读取中…"><span class="dot" id="side-dot"></span><span class="side-status-text" id="side-engine">引擎状态读取中…</span></div>
+    <div class="side-status-row" id="side-mtx-row" title="流服务检测中…"><span class="dot" id="side-mtx-dot"></span><span class="side-status-text" id="side-mtx">流服务检测中…</span></div>
     <div class="side-tools">
       <label class="side-toggle" title="显示底部 RPC 原始调用日志抽屉"><input id="dev-mode-toggle" type="checkbox"><span>开发者模式</span></label>
-      <button id="theme-toggle" class="side-theme-btn" type="button" title="切换深色/浅色主题">🌙 深色</button>
+      <button id="theme-toggle" class="side-theme-btn" type="button" title="切换全局皮肤与背景"><span class="theme-ico" aria-hidden="true">🌙</span><span class="theme-lbl"> 深色</span></button>
     </div>
   </div>
 </aside>

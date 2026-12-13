@@ -341,7 +341,7 @@ export function applyGlobalTheme(next?: string): ThemeId {
 
   const btn = document.getElementById('theme-toggle')
   if (btn) {
-    btn.textContent = `${def.icon} ${def.name}`
+    btn.innerHTML = `<span class="theme-ico" aria-hidden="true">${def.icon}</span><span class="theme-lbl"> ${def.name}</span>`
     btn.title = `当前皮肤：${def.name}${hasCustom ? ' + 自定义背景图' : ''}（点击切换全局皮肤）`
   }
   window.dispatchEvent(new CustomEvent('xmedia:theme-changed', {

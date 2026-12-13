@@ -9,6 +9,8 @@ import type { RpcResult, UiPanelDef, UiRegistry, XMediaContext } from './types.t
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!
 const STORAGE_DEV_MODE = 'xmedia:shell:devMode:v1'
+const STORAGE_SIDEBAR_COLLAPSED = 'xmedia:shell:sidebarCollapsed:v1'
+const NARROW_VIEWPORT_MQ = '(max-width: 960px)'
 
 interface WorkbenchDef {
   id: string
@@ -102,6 +104,64 @@ import { applyGlobalTheme, mountThemePicker } from './themes.ts'
 let lastConsoleError = ''
 let devMode = localStorage.getItem(STORAGE_DEV_MODE) === '1'
 let errToastTimer: ReturnType<typeof setTimeout> | null = null
+
+const isNarrowViewport = (): boolean =>
+  typeof window.matchMedia === 'function' && window.matchMedia(NARROW_VIEWPORT_MQ).matches
+
+const loadSidebarCollapsed = (): boolean => {
+  const saved = localStorage.getItem(STORAGE_SIDEBAR_COLLAPSED)
+  if (saved === '1') return true
+  if (saved === '0') return false
+  return isNarrowViewport()
+}
+
+let sidebarCollapsed = loadSidebarCollapsed()
+
+const applySidebarState = (persist = true): void => {
+  document.body.classList.toggle('sidebar-collapsed', sidebarCollapsed)
+  const expanded = !sidebarCollapsed
+  const label = expanded ? '收起左侧栏' : '展开左侧栏'
+  const tip = `${label} (⌘B)`
+  for (const id of ['sidebar-toggle', 'side-edge-toggle']) {
+    const btn = document.getElementById(id)
+    if (!btn) continue
+    btn.setAttribute('aria-expanded', String(expanded))
+    btn.setAttribute('aria-label', label)
+    btn.title = tip
+  }
+  if (persist) {
+    try { localStorage.setItem(STORAGE_SIDEBAR_COLLAPSED, sidebarCollapsed ? '1' : '0') } catch { /* ignore */ }
+  }
+}
+
+const toggleSidebar = (): void => {
+  sidebarCollapsed = !sidebarCollapsed
+  applySidebarState(true)
+}
+
+document.getElementById('sidebar-toggle')?.addEventListener('click', toggleSidebar)
+document.getElementById('side-edge-toggle')?.addEventListener('click', toggleSidebar)
+document.getElementById('side-backdrop')?.addEventListener('click', () => {
+  if (!sidebarCollapsed) {
+    sidebarCollapsed = true
+    applySidebarState(false)
+  }
+})
+document.addEventListener('keydown', (e: KeyboardEvent) => {
+  if (e.key === 'Escape' && isNarrowViewport() && !sidebarCollapsed) {
+    sidebarCollapsed = true
+    applySidebarState(false)
+    return
+  }
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+    const target = e.target as HTMLElement | null
+    const tag = target?.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return
+    e.preventDefault()
+    toggleSidebar()
+  }
+})
+applySidebarState(false)
 
 const applyDevMode = (): void => {
   document.body.classList.toggle('dev-mode', devMode)
@@ -277,6 +337,10 @@ function renderNav(): void {
       const remembered = lastPanelByWorkbench.get(wb.id)
       const target = (remembered && available.includes(remembered)) ? remembered : available[0]!
       activate(target)
+      if (isNarrowViewport() && !sidebarCollapsed) {
+        sidebarCollapsed = true
+        applySidebarState(false)
+      }
     })
     nav.appendChild(btn)
   }
@@ -350,18 +414,22 @@ let mtxBannerDismissed = false
 const applyMtxStatusUi = (status: MtxStatusInfo | null, fallbackErr?: string, forceShow = false): void => {
   const dot = document.getElementById('side-mtx-dot')
   const label = document.getElementById('side-mtx')
+  const row = document.getElementById('side-mtx-row')
   const banner = document.getElementById('xm-mtx-banner')
   const msgEl = document.getElementById('xm-mtx-banner-msg')
   const online = Boolean(status?.online)
   if (online) {
     mtxBannerDismissed = false
+    const text = status?.pid ? `流服务在线 · pid ${status.pid}` : '流服务在线'
     if (dot) dot.className = 'dot ok'
-    if (label) label.textContent = status?.pid ? `流服务在线 · pid ${status.pid}` : '流服务在线'
+    if (label) label.textContent = text
+    if (row) row.title = text
     banner?.classList.remove('show')
   } else {
     if (forceShow) mtxBannerDismissed = false
     if (dot) dot.className = 'dot bad'
     if (label) label.textContent = '流服务离线'
+    if (row) row.title = '流服务离线'
     if (msgEl) {
       const detail = status?.error || fallbackErr
       msgEl.textContent = detail
@@ -388,6 +456,7 @@ const refreshMtxHealth = async (forceShow = false): Promise<void> => {
 }
 
 const refreshSideHealth = async (): Promise<void> => {
+  const row = document.getElementById('side-engine-row')
   try {
     const res = await fetch(`/api/health${query}`)
     const health = (await res.json()) as { xmedia?: { running?: boolean; pid?: number } }
@@ -395,15 +464,19 @@ const refreshSideHealth = async (): Promise<void> => {
     const dot = $('side-dot')
     const label = $('side-engine')
     if (engine?.running) {
+      const text = `引擎运行中 · pid ${engine.pid ?? ''}`
       dot.className = 'dot ok'
-      label.textContent = `引擎运行中 · pid ${engine.pid ?? ''}`
+      label.textContent = text
+      if (row) row.title = text
     } else {
       dot.className = 'dot bad'
       label.textContent = '引擎未运行'
+      if (row) row.title = '引擎未运行'
     }
   } catch {
     $('side-dot').className = 'dot bad'
     $('side-engine').textContent = '宿主不可达'
+    if (row) row.title = '宿主不可达'
   }
   void refreshMtxHealth()
 }
