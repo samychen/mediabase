@@ -61,6 +61,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "audio_extract.h"
 #include "base/logging.h"
 #include "base/synchronization/lock.h"
 #include "base/time/time.h"
@@ -256,6 +257,7 @@ struct Job {
   std::unique_ptr<xmedia_bridge::ProgramDelayRunner> delay_job;
   std::unique_ptr<xmedia_bridge::MultiInputCompositeRunner> composite_job;
   std::unique_ptr<xmedia_bridge::ReplayPlayoutRunner> replay_job;
+  std::unique_ptr<xmedia_bridge::AudioExtractRunner> audio_job;
 };
 
 struct BakeSnapshot {
@@ -665,6 +667,7 @@ class Bridge {
     {
       xb::AutoLock lk(jobs_lock_);
       for (auto& [id, job] : jobs_) {
+        if (job->audio_job) job->audio_job->Cancel();
         if (job->replay_job) job->replay_job->Cancel();
         if (job->composite_job) job->composite_job->Cancel();
         if (job->delay_job) job->delay_job->Cancel();
@@ -830,6 +833,45 @@ class Bridge {
       params.filter_complex = chain;
     }
     params.finalize_on_cancel = !IsNetworkUrl(output);
+
+    const bool opt_audio_extract = JsonBoolField(options_json, "audioExtract", false);
+    if (opt_audio_extract) {
+      xmedia_bridge::AudioExtractConfig acfg;
+      acfg.input = input;
+      acfg.output = output;
+      acfg.sample_rate = static_cast<int>(JsonNumberField(options_json, "audioSampleRate", 16000));
+      acfg.channels = static_cast<int>(JsonNumberField(options_json, "audioChannels", 1));
+      acfg.pcm_stream = JsonBoolField(options_json, "pcmStream", false);
+      raw->audio_job = std::make_unique<xmedia_bridge::AudioExtractRunner>(
+          std::move(acfg),
+          [raw](int percent) {
+            xb::AutoLock l(raw->lock);
+            raw->snap.progress = percent;
+          },
+          [raw, jobId](bool ok, std::string reason) {
+            {
+              xb::AutoLock l(raw->lock);
+              raw->snap.running = false;
+              raw->snap.done = true;
+              raw->snap.ok = ok;
+              raw->snap.error = reason;
+              raw->snap.finished_at = xb::TimeTicks::Now();
+              if (ok) raw->snap.progress = 100;
+            }
+            QueueEvent(std::string("{\"type\":\"PublishDone\",\"jobId\":\"") +
+                       JsonEscape(jobId) + "\",\"ok\":" + (ok ? "true" : "false") +
+                       ",\"error\":\"" + JsonEscape(reason) + "\"}");
+          },
+          [raw](std::string diag) {
+            xb::AutoLock l(raw->lock);
+            if (raw->snap.running) raw->snap.error = std::move(diag);
+          });
+      raw->audio_job->Start();
+      LOG(INFO) << "[xmedia-bridge] audio-extract " << input << " -> " << output
+                << " (pcmStream=" << (JsonBoolField(options_json, "pcmStream", false) ? 1 : 0) << ")";
+      xb::AutoLock l(raw->lock);
+      return Ok({StatusJson(raw->snap, g_sandboxed, jobId)});
+    }
 
     const std::vector<std::string> extra_inputs = JsonStringArrayField(options_json, "extraInputs");
     const bool opt_replay_playout = JsonBoolField(options_json, "replayPlayout", false);
@@ -1045,6 +1087,7 @@ class Bridge {
   std::string PublishStop(const std::vector<std::string>& parts) {
     const std::string jobId = Col(parts, xmedia_protocol::PublishStopReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
+      if (raw->audio_job) raw->audio_job->Cancel();
       if (raw->replay_job) raw->replay_job->Cancel();
       if (raw->composite_job) raw->composite_job->Cancel();
       if (raw->job) raw->job->Cancel();
@@ -1061,6 +1104,7 @@ class Bridge {
   std::string PublishPause(const std::vector<std::string>& parts) {
     const std::string jobId = Col(parts, xmedia_protocol::PublishPauseReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
+      if (raw->audio_job) raw->audio_job->Pause();
       if (raw->replay_job) raw->replay_job->Pause();
       if (raw->composite_job) raw->composite_job->Pause();
       if (raw->job) raw->job->Pause();
@@ -1086,6 +1130,7 @@ class Bridge {
   std::string PublishResume(const std::vector<std::string>& parts) {
     const std::string jobId = Col(parts, xmedia_protocol::PublishResumeReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
+      if (raw->audio_job) raw->audio_job->Resume();
       if (raw->replay_job) raw->replay_job->Resume();
       if (raw->composite_job) raw->composite_job->Resume();
       if (raw->job) raw->job->Resume();

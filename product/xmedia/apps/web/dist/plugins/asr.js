@@ -421,13 +421,14 @@ const plugin = {
       const sourcePath = q("#asr-source-path").value.trim() || "cam1";
       const wsUrl = q("#asr-ws-url").value.trim() || "ws://127.0.0.1:10095";
       const statusEl = q("#asr-status");
-      statusEl.textContent = `正在启动 Host FFmpeg→FunASR 实时字幕流 (${sourcePath} → ${wsUrl})…`;
+      statusEl.textContent = `正在启动 Host 实时音轨→FunASR 字幕流 (${sourcePath} → ${wsUrl})…`;
       const hostRes = await ctx.call("mediamtx.asr.stream.start", { sourcePath, wsUrl });
       if (!active) return;
       if (!hostRes.error && ((_a = hostRes.asr) == null ? void 0 : _a.running)) {
         hostFunAsrActive = true;
         const pidInfo = hostRes.asr.pid ? `, PID ${hostRes.asr.pid}` : "";
-        statusEl.textContent = `● Host 实时音轨已接入 FunASR 2pass (${sourcePath} → ${hostRes.asr.wsUrl ?? wsUrl}${pidInfo})`;
+        const engBadge = hostRes.asr.engine === "xmedia-kit" ? " [xmedia-kit C++]" : hostRes.asr.engine === "ffmpeg-cli" ? " [FFmpeg CLI]" : "";
+        statusEl.textContent = `● Host 实时音轨已接入 FunASR 2pass${engBadge} (${sourcePath} → ${hostRes.asr.wsUrl ?? wsUrl}${pidInfo})`;
         return;
       }
       const hostHint = ((_b = hostRes.error) == null ? void 0 : _b.message) ? `（Host 桥未就绪：${hostRes.error.message}）` : "";
@@ -466,7 +467,7 @@ const plugin = {
         statusEl.textContent = "请先填写待转写音视频文件路径与 whisper.cpp ggml 模型路径";
         return;
       }
-      statusEl.textContent = "正在调用 Host FFmpeg + whisper-cli 离线转写…";
+      statusEl.textContent = "正在调用 Host 原生抽音 + whisper-cli 离线转写…";
       const res = await ctx.call("mediamtx.asr.transcribe", { input, modelPath, language: "zh" });
       ctx.show(res);
       if (res.error) {
@@ -484,7 +485,8 @@ const plugin = {
           isFinal: true
         });
       }
-      statusEl.textContent = `✓ whisper.cpp 转写完成：共 ${returned.length} 条字幕（耗时 ${res.elapsedMs ?? 0} ms）`;
+      const engBadge = res.engine === "xmedia-kit" ? " [xmedia-kit C++]" : res.engine === "ffmpeg-cli" ? " [FFmpeg CLI]" : "";
+      statusEl.textContent = `✓ whisper.cpp 转写完成${engBadge}：共 ${returned.length} 条字幕（耗时 ${res.elapsedMs ?? 0} ms）`;
     };
     const probeHostAsr = async () => {
       var _a;
@@ -505,7 +507,8 @@ const plugin = {
         if (streamRes.asr.sourcePath) q("#asr-source-path").value = streamRes.asr.sourcePath;
         if (streamRes.asr.wsUrl) q("#asr-ws-url").value = streamRes.asr.wsUrl;
         const pidInfo = streamRes.asr.pid ? `, PID ${streamRes.asr.pid}` : "";
-        q("#asr-status").textContent = `● 已恢复 Host 实时字幕流 (${streamRes.asr.sourcePath || "cam1"} → ${streamRes.asr.wsUrl || ""}${pidInfo})`;
+        const engBadge = streamRes.asr.engine === "xmedia-kit" ? " [xmedia-kit C++]" : streamRes.asr.engine === "ffmpeg-cli" ? " [FFmpeg CLI]" : "";
+        q("#asr-status").textContent = `● 已恢复 Host 实时字幕流${engBadge} (${streamRes.asr.sourcePath || "cam1"} → ${streamRes.asr.wsUrl || ""}${pidInfo})`;
         return;
       }
       const ff = res.ffmpegBinary ? "ffmpeg ✓" : "ffmpeg 未检测到";

@@ -112,6 +112,8 @@ if(NODE_EXECUTABLE)
 endif()
 
 add_executable(xmedia-bridge
+  src/audio_extract.cc
+  src/audio_extract.h
   src/mediabase_bridge.cc
   src/multi_input_composite.cc
   src/multi_input_composite.h

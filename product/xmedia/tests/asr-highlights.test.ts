@@ -147,3 +147,89 @@ describe('AI Auto-Highlights detector & slow-mo replay playlist payload', () => 
     })
   })
 })
+
+describe('Native xmedia-kit ASR audio extraction routing & fallback', () => {
+  it('routes FunAsrBridgeManager lifecycle and exposes engine field in status', async () => {
+    const startedCalls: Array<{ input: string; opts: Record<string, unknown> }> = []
+    const stoppedIds: string[] = []
+    const fakeXmedia = {
+      engineState: () => ({ running: true, pid: 7788 }),
+      publishStart: async (input: string, opts?: Record<string, unknown>) => {
+        startedCalls.push({ input, opts: opts ?? {} })
+        return { jobId: String(opts?.jobId ?? 'asr-pcm-1'), running: true, done: false, ok: false, error: '' }
+      },
+      publishStop: async (opts?: { jobId?: string }) => {
+        if (opts?.jobId) stoppedIds.push(opts.jobId)
+        return { running: false, done: true, ok: true }
+      },
+      publishStatus: async () => ({ running: false, done: true, ok: true, error: '' }),
+    }
+    const bridge = new FunAsrBridgeManager(() => undefined, () => fakeXmedia)
+    const initial = bridge.getStatus()
+    expect(initial.running).toBe(false)
+    expect(initial.engine).toBeNull()
+
+    const afterStop = await bridge.stop()
+    expect(afterStop.running).toBe(false)
+    expect(stoppedIds).toHaveLength(0)
+    expect(startedCalls).toHaveLength(0)
+  })
+
+  it('routes offline whisper WAV extraction through native xmedia-kit when running', async () => {
+    const { chmodSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { transcribeWithWhisperCli } = await import('../packages/host/mtx-bridge/src/asr-adapter.ts')
+
+    const dir = mkdtempSync(join(tmpdir(), 'xmedia-whisper-stub-'))
+    const stubBin = join(dir, 'fake-whisper.sh')
+    writeFileSync(
+      stubBin,
+      '#!/bin/sh\nOUT=""\nwhile [ $# -gt 0 ]; do\n  if [ "$1" = "-of" ]; then OUT="$2"; shift 2; else shift 1; fi\ndone\nprintf \'{"transcription":[{"offsets":{"from":1000,"to":3500},"text":"原生引擎抽音测试"}]}\' > "${OUT}.json"\n',
+      'utf8',
+    )
+    chmodSync(stubBin, 0o755)
+
+    const calls: Array<{ input: string; opts: Record<string, unknown> }> = []
+    let statusPolls = 0
+    const fakeXmedia = {
+      engineState: () => ({ running: true, pid: 9001 }),
+      publishStart: async (input: string, opts?: Record<string, unknown>) => {
+        calls.push({ input, opts: opts ?? {} })
+        return { jobId: String(opts?.jobId ?? 'asr-wav-1'), running: true, done: false, ok: false, error: '' }
+      },
+      publishStop: async () => ({ running: false, done: true, ok: true }),
+      publishStatus: async () => {
+        statusPolls += 1
+        return { running: false, done: true, ok: true, error: '' }
+      },
+    }
+
+    try {
+      const res = await transcribeWithWhisperCli('/tmp/match.mp4', {
+        modelPath: '/tmp/ggml-base.bin',
+        binaryPath: stubBin,
+        language: 'zh',
+        xmedia: fakeXmedia,
+      })
+      expect(res.engine).toBe('xmedia-kit')
+      expect(res.cues).toEqual([{ startSec: 1, endSec: 3.5, text: '原生引擎抽音测试' }])
+      expect(statusPolls).toBeGreaterThanOrEqual(1)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.input).toBe('/tmp/match.mp4')
+      expect(calls[0]?.opts).toMatchObject({
+        format: 'wav',
+        videoCodec: 'none',
+        audioCodec: 'pcm_s16le',
+        realtime: false,
+        audioExtract: true,
+        audioSampleRate: 16000,
+        audioChannels: 1,
+        pcmStream: false,
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+

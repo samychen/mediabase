@@ -148,6 +148,11 @@ export interface XmediaPublishOptions {
   multiInput?: boolean | undefined
   /** Use native ReplayPlayoutRunner for finite VOD playlist playout (setpts/xfade/concat). */
   replayPlayout?: boolean | undefined
+  /** Use native AudioExtractRunner for 16 kHz mono WAV extraction or Unix-socket s16le PCM streaming. */
+  audioExtract?: boolean | undefined
+  audioSampleRate?: number | undefined
+  audioChannels?: number | undefined
+  pcmStream?: boolean | undefined
   width?: number | undefined
   height?: number | undefined
   fps?: number | undefined
@@ -578,6 +583,10 @@ const PublishStartParamsS = z.object({
   extraInputs: z.array(z.string()).description('多路合成额外输入源 URL 列表（对应 [1:v]、[2:v]...）'),
   multiInput: z.boolean().description('启用原生多输入 filter_complex 合成推流器'),
   replayPlayout: z.boolean().description('启用原生慢动作播单连续推播器（有限 VOD 片段 setpts/xfade/concat）'),
+  audioExtract: z.boolean().description('启用原生 C++20 音频提取器（16kHz 单声道 WAV 或 Unix Socket 实时 PCM 流）'),
+  audioSampleRate: z.natural().min(8000).max(48000).description('音频提取目标采样率（默认 16000）'),
+  audioChannels: z.natural().min(1).max(2).description('音频提取目标声道数（默认 1）'),
+  pcmStream: z.boolean().description('为 true 时通过 Unix Domain Socket 输出实时 s16le PCM 流'),
   width: z.natural().description('输出宽度 (0=保持源分辨率)'),
   height: z.natural().description('输出高度 (0=保持源分辨率)'),
   fps: z.natural().min(1).max(120).description('输出帧率'),
@@ -710,6 +719,10 @@ export function serializePublishOptions(options: XmediaPublishStartOptions): str
   if (options.extraInputs !== undefined && options.extraInputs.length > 0) obj.extraInputs = options.extraInputs
   if (options.multiInput === true) obj.multiInput = true
   if (options.replayPlayout === true) obj.replayPlayout = true
+  if (options.audioExtract === true) obj.audioExtract = true
+  if (options.audioSampleRate !== undefined) obj.audioSampleRate = options.audioSampleRate
+  if (options.audioChannels !== undefined) obj.audioChannels = options.audioChannels
+  if (options.pcmStream === true) obj.pcmStream = true
   if (options.width !== undefined) obj.width = options.width
   if (options.height !== undefined) obj.height = options.height
   if (options.fps !== undefined) obj.fps = options.fps
@@ -1449,7 +1462,8 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     const isExtJob = jobId.startsWith('extjob-')
     const isMixerJob = jobId.startsWith('mixer-') || options.multiInput === true
     const isPlayoutJob = jobId.startsWith('playout-') || options.replayPlayout === true
-    if (live && !isDelayJob && !isRestreamJob && !isExtJob && !isMixerJob && !isPlayoutJob) {
+    const isAsrJob = jobId.startsWith('asr-') || options.audioExtract === true
+    if (live && !isDelayJob && !isRestreamJob && !isExtJob && !isMixerJob && !isPlayoutJob && !isAsrJob) {
       lastJobId = jobId
     }
     ctx.events.emit('xmedia.publish', { phase: 'start', jobId, path: viewers.path, ...status })
@@ -2479,6 +2493,10 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       extraInputs: p.extraInputs as string[] | undefined,
       multiInput: p.multiInput,
       replayPlayout: p.replayPlayout,
+      audioExtract: p.audioExtract,
+      audioSampleRate: p.audioSampleRate,
+      audioChannels: p.audioChannels,
+      pcmStream: p.pcmStream,
       width: p.width,
       height: p.height,
       fps: p.fps,
@@ -2975,6 +2993,10 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       extraInputs: Array.isArray(a.extraInputs) ? a.extraInputs.map(String) : undefined,
       multiInput: a.multiInput === undefined ? undefined : Boolean(a.multiInput),
       replayPlayout: a.replayPlayout === undefined ? undefined : Boolean(a.replayPlayout),
+      audioExtract: a.audioExtract === undefined ? undefined : Boolean(a.audioExtract),
+      audioSampleRate: a.audioSampleRate === undefined ? undefined : Number(a.audioSampleRate),
+      audioChannels: a.audioChannels === undefined ? undefined : Number(a.audioChannels),
+      pcmStream: a.pcmStream === undefined ? undefined : Boolean(a.pcmStream),
       width: a.width === undefined ? undefined : Number(a.width),
       height: a.height === undefined ? undefined : Number(a.height),
       fps: a.fps === undefined ? undefined : Number(a.fps),

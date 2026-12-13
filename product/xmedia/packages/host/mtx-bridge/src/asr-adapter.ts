@@ -1,15 +1,46 @@
-// Host-side offline open-source ASR adapter for whisper.cpp CLI and FunASR WebSocket.
-// Builds standardized offline CLI invocations, probes installed binaries, and executes
-// offline FFmpeg 16kHz PCM extraction + whisper-cli transcription without external npm deps.
+// Host-side open-source ASR adapter for whisper.cpp CLI and FunASR WebSocket.
+// Routes 16 kHz mono WAV extraction and real-time 16 kHz mono s16le PCM
+// streaming to the native xmedia-kit C++20 engine (`AudioExtractRunner`) when
+// running, and falls back transparently to host FFmpeg CLI when offline.
 
-import { existsSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, unlinkSync } from 'node:fs'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { killChildGracefully, resolveFfmpegBinary } from './ffmpeg-proc.js'
 
 export type OfflineAsrEngine = 'whisper.cpp' | 'funasr'
+export type AsrAudioEngine = 'xmedia-kit' | 'ffmpeg-cli'
+
+/** Minimal structural contract satisfied by `@xmedia/host-engine`'s `ctx.xmedia` service. */
+export interface XmediaAsrEngine {
+  engineState(): { running: boolean; pid: number | null }
+  publishStart(
+    input: string,
+    options?: {
+      jobId?: string | undefined
+      output?: string | undefined
+      format?: string | undefined
+      videoCodec?: string | undefined
+      audioCodec?: string | undefined
+      realtime?: boolean | undefined
+      audioExtract?: boolean | undefined
+      audioSampleRate?: number | undefined
+      audioChannels?: number | undefined
+      pcmStream?: boolean | undefined
+    },
+  ): Promise<{ jobId: string; running: boolean; done: boolean; ok: boolean; error: string }>
+  publishStop(options?: { jobId?: string | undefined }): Promise<unknown>
+  publishStatus(options?: { jobId?: string | undefined }): Promise<{
+    running: boolean
+    done: boolean
+    ok: boolean
+    error: string
+  }>
+}
 
 export interface WhisperCliOptions {
   binaryPath?: string
@@ -18,6 +49,8 @@ export interface WhisperCliOptions {
   threads?: number
   outputFormat?: 'srt' | 'vtt' | 'json'
   outputPrefix?: string
+  /** Optional native xmedia-kit engine; preferred over FFmpeg CLI when running. */
+  xmedia?: XmediaAsrEngine | undefined
 }
 
 export interface FunAsrServerConfig {
@@ -174,14 +207,51 @@ function runExecFile(cmd: string, args: string[], timeoutMs = 120_000): Promise<
   })
 }
 
+async function extractWavWithXmedia(
+  xmedia: XmediaAsrEngine,
+  inputMediaPath: string,
+  wavPath: string,
+  timeoutMs = 120_000,
+): Promise<void> {
+  const jobId = `asr-wav-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  const started = await xmedia.publishStart(inputMediaPath, {
+    jobId,
+    output: wavPath,
+    format: 'wav',
+    videoCodec: 'none',
+    audioCodec: 'pcm_s16le',
+    realtime: false,
+    audioExtract: true,
+    audioSampleRate: 16000,
+    audioChannels: 1,
+    pcmStream: false,
+  })
+  if (started.done && !started.running) {
+    if (!started.ok) throw new Error(started.error || 'xmedia-kit audio extract failed')
+    return
+  }
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 80))
+    const st = await xmedia.publishStatus({ jobId })
+    if (st.done && !st.running) {
+      if (!st.ok) throw new Error(st.error || 'xmedia-kit audio extract failed')
+      return
+    }
+  }
+  await xmedia.publishStop({ jobId }).catch(() => undefined)
+  throw new Error('xmedia-kit audio extract timed out')
+}
+
 /**
- * Extracts 16 kHz mono WAV from `inputMediaPath` via FFmpeg and runs local
- * `whisper-cli` offline transcription, returning normalized timestamped cues.
+ * Extracts 16 kHz mono WAV from `inputMediaPath` (preferring native xmedia-kit
+ * C++20 `AudioExtractRunner`, falling back to FFmpeg CLI when offline) and runs
+ * local `whisper-cli` offline transcription, returning normalized timestamped cues.
  */
 export async function transcribeWithWhisperCli(
   inputMediaPath: string,
   opts: WhisperCliOptions,
-): Promise<{ cues: TranscribedCue[]; elapsedMs: number }> {
+): Promise<{ cues: TranscribedCue[]; elapsedMs: number; engine: AsrAudioEngine }> {
   const startedAt = Date.now()
   const caps = probeAsrCapabilities()
   const ffmpegBin = caps.ffmpegBinary ?? 'ffmpeg'
@@ -190,7 +260,14 @@ export async function transcribeWithWhisperCli(
   try {
     const wavPath = join(workDir, 'audio-16k.wav')
     const outPrefix = join(workDir, 'transcript')
-    await runExecFile(ffmpegBin, buildAsrAudioExtractArgs(inputMediaPath, wavPath))
+    let engine: AsrAudioEngine = 'ffmpeg-cli'
+    const nativeReady = opts.xmedia?.engineState()?.running === true
+    if (nativeReady && opts.xmedia) {
+      await extractWavWithXmedia(opts.xmedia, inputMediaPath, wavPath)
+      engine = 'xmedia-kit'
+    } else {
+      await runExecFile(ffmpegBin, buildAsrAudioExtractArgs(inputMediaPath, wavPath))
+    }
     const { command, args } = buildWhisperCliArgs(wavPath, {
       ...opts,
       binaryPath: whisperBin,
@@ -200,7 +277,7 @@ export async function transcribeWithWhisperCli(
     await runExecFile(command, args)
     const jsonText = await readFile(`${outPrefix}.json`, 'utf8')
     const cues = parseWhisperCliJson(JSON.parse(jsonText))
-    return { cues, elapsedMs: Date.now() - startedAt }
+    return { cues, elapsedMs: Date.now() - startedAt, engine }
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
   }
@@ -212,6 +289,7 @@ export interface FunAsrBridgeStatus {
   wsUrl: string
   pid: number | null
   error: string | null
+  engine: AsrAudioEngine | null
 }
 
 export interface FunAsrBridgeStartOptions {
@@ -247,25 +325,131 @@ export function buildFunAsrPcmPipeArgs(inputUrl: string): string[] {
 }
 
 /**
- * Host-side real-time FunASR bridge: pulls a live MediaMTX stream via FFmpeg,
+ * Host-side real-time FunASR bridge: pulls a live MediaMTX stream (preferring
+ * native xmedia-kit C++20 `AudioExtractRunner` over a local AF_UNIX PCM socket,
+ * with automatic fallback to FFmpeg CLI when the native engine is offline),
  * pipes 16 kHz mono s16le PCM frames over WebSocket to a FunASR 2pass server,
  * and relays recognition messages back to the host event bus.
  */
 export class FunAsrBridgeManager {
   private child: ChildProcess | null = null
   private ws: WebSocket | null = null
+  private pcmServer: Server | null = null
+  private pcmSockets = new Set<Socket>()
+  private pcmSockPath: string | null = null
+  private activeJobId: string | null = null
   private status: FunAsrBridgeStatus = {
     running: false,
     sourcePath: '',
     wsUrl: DEFAULT_FUNASR_CONFIG.wsUrl,
     pid: null,
     error: null,
+    engine: null,
   }
 
-  constructor(private readonly onResult: (ev: FunAsrResultEvent) => void) {}
+  constructor(
+    private readonly onResult: (ev: FunAsrResultEvent) => void,
+    private readonly getXmedia?: () => XmediaAsrEngine | undefined,
+  ) {}
 
   getStatus(): FunAsrBridgeStatus {
     return { ...this.status }
+  }
+
+  /** Called by the host plugin when `xmedia.event` / `xmedia.publish` fires. */
+  handlePublishEvent(ev: Record<string, unknown>): void {
+    const jobId = typeof ev.jobId === 'string' ? ev.jobId : ''
+    if (!this.activeJobId || jobId !== this.activeJobId) return
+    if (ev.type === 'PublishDone' || ev.phase === 'stop') {
+      const ok = ev.ok === true
+      const err = typeof ev.error === 'string' && ev.error ? ev.error : null
+      this.activeJobId = null
+      this.cleanupPcmServer()
+      const ws = this.ws
+      this.ws = null
+      if (ws) {
+        try {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ is_speaking: false }))
+          ws.close()
+        } catch { /* ignore */ }
+      }
+      this.status = {
+        ...this.status,
+        running: false,
+        pid: null,
+        error: ok ? this.status.error : (err ?? 'xmedia-kit audio extract stopped'),
+      }
+    }
+  }
+
+  private cleanupPcmServer(): void {
+    for (const sock of this.pcmSockets) {
+      try { sock.destroy() } catch { /* ignore */ }
+    }
+    this.pcmSockets.clear()
+    if (this.pcmServer) {
+      try { this.pcmServer.close() } catch { /* ignore */ }
+      this.pcmServer = null
+    }
+    if (this.pcmSockPath) {
+      try { unlinkSync(this.pcmSockPath) } catch { /* ignore */ }
+      this.pcmSockPath = null
+    }
+  }
+
+  private async tryStartNativePcm(
+    xmedia: XmediaAsrEngine,
+    inputUrl: string,
+    ws: WebSocket,
+  ): Promise<{ jobId: string; pid: number | null } | null> {
+    const sockPath = join(tmpdir(), `xmedia-asr-${randomUUID().slice(0, 12)}.sock`)
+    const MAX_WS_BUFFERED_BYTES = 512 * 1024
+    const server = createServer((sock) => {
+      this.pcmSockets.add(sock)
+      sock.on('data', (chunk: Buffer) => {
+        if (this.ws === ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < MAX_WS_BUFFERED_BYTES) {
+          ws.send(chunk)
+        }
+      })
+      sock.on('close', () => {
+        this.pcmSockets.delete(sock)
+      })
+      sock.on('error', () => {
+        this.pcmSockets.delete(sock)
+      })
+    })
+
+    const listened = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false))
+      server.listen(sockPath, () => resolve(true))
+    })
+    if (!listened) {
+      try { server.close() } catch { /* ignore */ }
+      return null
+    }
+
+    this.pcmServer = server
+    this.pcmSockPath = sockPath
+    const jobId = `asr-pcm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    try {
+      await xmedia.publishStart(inputUrl, {
+        jobId,
+        output: sockPath,
+        format: 's16le',
+        videoCodec: 'none',
+        audioCodec: 'pcm_s16le',
+        realtime: true,
+        audioExtract: true,
+        audioSampleRate: 16000,
+        audioChannels: 1,
+        pcmStream: true,
+      })
+      this.activeJobId = jobId
+      return { jobId, pid: xmedia.engineState().pid }
+    } catch {
+      this.cleanupPcmServer()
+      return null
+    }
   }
 
   async start(opts: FunAsrBridgeStartOptions): Promise<FunAsrBridgeStatus> {
@@ -319,6 +503,34 @@ export class FunAsrBridgeManager {
       }
     })
 
+    // Prefer native xmedia-kit C++20 AudioExtractRunner over AF_UNIX socket.
+    const xmedia = this.getXmedia?.()
+    if (xmedia?.engineState()?.running) {
+      const native = await this.tryStartNativePcm(xmedia, opts.inputUrl, ws)
+      if (native) {
+        this.status = {
+          running: true,
+          sourcePath,
+          wsUrl,
+          pid: native.pid,
+          error: null,
+          engine: 'xmedia-kit',
+        }
+        ws.addEventListener('close', () => {
+          if (this.ws === ws) this.ws = null
+          const jobId = this.activeJobId
+          this.activeJobId = null
+          this.cleanupPcmServer()
+          if (jobId) {
+            void xmedia.publishStop({ jobId }).catch(() => undefined)
+          }
+          this.status = { ...this.status, running: false, pid: null }
+        })
+        return this.getStatus()
+      }
+    }
+
+    // Fallback: host FFmpeg CLI piping 16 kHz mono s16le PCM to stdout.
     const child = spawn(ffmpegBin, buildFunAsrPcmPipeArgs(opts.inputUrl), {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -329,6 +541,7 @@ export class FunAsrBridgeManager {
       wsUrl,
       pid: child.pid ?? null,
       error: null,
+      engine: 'ffmpeg-cli',
     }
 
     const MAX_WS_BUFFERED_BYTES = 512 * 1024
@@ -389,6 +602,12 @@ export class FunAsrBridgeManager {
         ws.close()
       } catch { /* ignore */ }
     }
+    const jobId = this.activeJobId
+    this.activeJobId = null
+    if (jobId) {
+      await this.getXmedia?.()?.publishStop({ jobId }).catch(() => undefined)
+    }
+    this.cleanupPcmServer()
     const child = this.child
     this.child = null
     if (child) {

@@ -51,7 +51,7 @@ import {
 import { ReplayPlaylistStore } from './replay-playlist.js'
 import { ReplayPlayoutRouter, type XmediaPlayoutEngine } from './replay-playout.js'
 import { VisionCompositeRouter, type XmediaMixerEngine } from './vision-composite.js'
-import { FunAsrBridgeManager, probeAsrCapabilities, transcribeWithWhisperCli } from './asr-adapter.js'
+import { FunAsrBridgeManager, probeAsrCapabilities, transcribeWithWhisperCli, type XmediaAsrEngine } from './asr-adapter.js'
 
 export const name = 'mediamtx'
 
@@ -1485,11 +1485,18 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
       ctx.events.emit('mediamtx.mixer.status', { mixer: status })
     },
   })
+  const funAsrBridge = new FunAsrBridgeManager(
+    (ev) => {
+      ctx.events.emit('mediamtx.asr.result', ev)
+    },
+    () => ctx.get('xmedia') as XmediaAsrEngine | undefined,
+  )
   const unsubMixerXmediaEvent = ctx.events.on('xmedia.event', (payload: unknown) => {
     if (payload && typeof payload === 'object') {
       const ev = payload as Record<string, unknown>
       visionComposite.handlePublishEvent(ev)
       replayPlayout.handlePublishEvent(ev)
+      funAsrBridge.handlePublishEvent(ev)
     }
   })
   const unsubMixerXmediaPublish = ctx.events.on('xmedia.publish', (payload: unknown) => {
@@ -1497,10 +1504,8 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
       const ev = payload as Record<string, unknown>
       visionComposite.handlePublishEvent(ev)
       replayPlayout.handlePublishEvent(ev)
+      funAsrBridge.handlePublishEvent(ev)
     }
-  })
-  const funAsrBridge = new FunAsrBridgeManager((ev) => {
-    ctx.events.emit('mediamtx.asr.result', ev)
   })
 
   const ReplayTransitionS = z.union([z.const('cut'), z.const('dissolve')])
@@ -1842,7 +1847,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
 
   ctx.api.register({
     name: 'mediamtx.asr.transcribe',
-    description: '使用本地 FFmpeg 提取 16kHz 单声道音频并调用开源 whisper.cpp (whisper-cli) 离线转写音视频文件',
+    description: '提取 16kHz 单声道音频（优先原生 xmedia-kit C++ 引擎，离线时回退 FFmpeg CLI）并调用开源 whisper.cpp (whisper-cli) 离线转写音视频文件',
     mutates: false,
     params: z.object({
       input: z.string().min(1).required(),
@@ -1858,16 +1863,18 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
         text: z.string().required(),
       })).required(),
       elapsedMs: z.number().required(),
+      engine: z.union([z.const('xmedia-kit'), z.const('ffmpeg-cli')]).required(),
     }),
     handler: async (p) => {
       try {
         const result = await transcribeWithWhisperCli(p.input, {
           modelPath: p.modelPath,
+          xmedia: ctx.get('xmedia') as XmediaAsrEngine | undefined,
           ...(p.language !== undefined ? { language: p.language } : {}),
           ...(p.binaryPath !== undefined ? { binaryPath: p.binaryPath } : {}),
           ...(p.threads !== undefined ? { threads: p.threads } : {}),
         })
-        ctx.events.emit('mediamtx.asr.result', { input: p.input, cues: result.cues, elapsedMs: result.elapsedMs })
+        ctx.events.emit('mediamtx.asr.result', { input: p.input, cues: result.cues, elapsedMs: result.elapsedMs, engine: result.engine })
         return result
       } catch (e) {
         throw new RpcError(
@@ -1884,11 +1891,12 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     wsUrl: z.string().required(),
     pid: NullableNumberS,
     error: NullableStringS,
+    engine: z.union([z.const('xmedia-kit'), z.const('ffmpeg-cli'), z.const(null)]),
   })
 
   ctx.api.register({
     name: 'mediamtx.asr.stream.start',
-    description: '启动宿主侧 FFmpeg 实时抽帧（16kHz PCM）并推送至 FunASR 2pass WebSocket，实时返回字幕事件',
+    description: '启动宿主侧实时抽音（优先原生 xmedia-kit C++ 引擎，离线时回退 FFmpeg CLI，输出 16kHz PCM）并推送至 FunASR 2pass WebSocket，实时返回字幕事件',
     mutates: true,
     params: z.object({
       sourcePath: z.string().min(1).required(),

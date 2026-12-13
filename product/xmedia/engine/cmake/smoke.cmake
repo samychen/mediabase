@@ -30,6 +30,8 @@ file(WRITE "${input}"
     "publish.stop\tjob-mixer\n"
     "publish.start\tjob-playout\t/tmp/clip1.mp4\t/tmp/pgm-replay.flv\tflv\tlibx264\t\t1\t{\"replayPlayout\":true,\"extraInputs\":[\"/tmp/clip2.mp4\"],\"filterComplex\":\"[0:v]scale=640:360,fps=30,format=yuv420p[v0];[1:v]scale=640:360,fps=30,format=yuv420p[v1];[v0][v1]xfade=transition=fade:duration=0.5:offset=2.5[vout]\"}\n"
     "publish.stop\tjob-playout\n"
+    "publish.start\tjob-asr-wav\t/tmp/sample.mp4\t/tmp/sample-asr.wav\twav\tnone\tpcm_s16le\t0\t{\"audioExtract\":true,\"audioSampleRate\":16000,\"audioChannels\":1,\"pcmStream\":false}\n"
+    "publish.stop\tjob-asr-wav\n"
     "publish.list\n"
     "events\n"
     "quit\n")
@@ -53,8 +55,8 @@ string(REPLACE "\r" "" trimmed "${trimmed}")
 string(REPLACE ";" "__SEMI__" trimmed "${trimmed}")
 string(REPLACE "\n" ";" lines "${trimmed}")
 list(LENGTH lines count)
-if(NOT count EQUAL 18)
-  message(FATAL_ERROR "expected 18 response lines, got ${count}: ${trimmed}")
+if(NOT count EQUAL 20)
+  message(FATAL_ERROR "expected 20 response lines, got ${count}: ${trimmed}")
 endif()
 
 list(GET lines 0 hello)
@@ -72,9 +74,11 @@ list(GET lines 11 mixer_started)
 list(GET lines 12 mixer_stopped)
 list(GET lines 13 playout_started)
 list(GET lines 14 playout_stopped)
-list(GET lines 15 listed)
-list(GET lines 16 events)
-list(GET lines 17 quit)
+list(GET lines 15 asr_started)
+list(GET lines 16 asr_stopped)
+list(GET lines 17 listed)
+list(GET lines 18 events)
+list(GET lines 19 quit)
 
 if(NOT hello MATCHES "^hello\t1\t")
   message(FATAL_ERROR "hello reply must announce protocol 1: '${hello}'")
@@ -127,6 +131,12 @@ if(NOT playout_started MATCHES "^ok\t\\{\"running\":true.*\"jobId\":\"job-playou
 endif()
 if(NOT playout_stopped MATCHES "^ok\t\\{\"running\":")
   message(FATAL_ERROR "replay playout publish.stop must answer a status: '${playout_stopped}'")
+endif()
+if(NOT asr_started MATCHES "^ok\t\\{\"running\":true.*\"jobId\":\"job-asr-wav\"")
+  message(FATAL_ERROR "audio extract publish.start must start cleanly: '${asr_started}'")
+endif()
+if(NOT asr_stopped MATCHES "^ok\t\\{\"running\":")
+  message(FATAL_ERROR "audio extract publish.stop must answer a status: '${asr_stopped}'")
 endif()
 if(NOT listed MATCHES "^ok\t\\[\\{")
   message(FATAL_ERROR "publish.list must answer a JSON array of job snapshots: '${listed}'")
