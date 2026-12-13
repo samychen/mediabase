@@ -2835,9 +2835,10 @@ const refreshSideHealth = async () => {
 });
 async function loadPlugins() {
   const seqBase = 10;
+  const cacheBust = Date.now().toString(36);
   let manifest;
   try {
-    manifest = await (await fetch("./plugins/manifest.json")).json();
+    manifest = await (await fetch(`./plugins/manifest.json?v=${cacheBust}`, { cache: "no-store" })).json();
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     ui.register({
@@ -2858,7 +2859,7 @@ async function loadPlugins() {
     const id = file.replace(/\.js$/, "");
     const seq = seqBase * (i + 1);
     try {
-      const pluginUrl = new URL(`./plugins/${file}`, document.baseURI).href;
+      const pluginUrl = new URL(`./plugins/${file}?v=${cacheBust}`, document.baseURI).href;
       const mod = await import(
         /* @vite-ignore */
         pluginUrl
