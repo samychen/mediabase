@@ -1,0 +1,28 @@
+{
+  "name": "@mediabase/ops-agent",
+  "version": "0.1.6",
+  "private": true,
+  "type": "module",
+  "description": "Mediabase base framework lightweight ops-agent daemon and SDK: outbound TLS/mTLS multiplexed client, heartbeat, and exponential backoff reconnect",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./cli": "./src/cli.ts"
+  },
+  "bin": {
+    "mediabase-ops-agent": "./src/cli.ts"
+  },
+  "files": [
+    "src",
+    "dist",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@mediabase/ops-core": "workspace:^"
+  },
+  "license": "MIT",
+  "scripts": {
+    "build": "node ../../../scripts/build-base.mjs"
+  }
+}

@@ -12,5 +12,6 @@ packages:
   - 'product/*/packages/*'
   - 'product/*/packages/*/*'
   - 'product/*/apps/*'
+  - '!product/xmedia/apps/desktop'
 allowBuilds:
   esbuild: true

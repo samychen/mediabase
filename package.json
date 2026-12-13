@@ -58,6 +58,8 @@
   "devDependencies": {
     "@mediabase/boot": "workspace:^",
     "@mediabase/i18n": "workspace:^",
+    "@mediabase/ops-agent": "workspace:^",
+    "@mediabase/ops-core": "workspace:^",
     "@mediabase/test-host": "workspace:^",
     "@deepseek-ai/cordis": "^4.0.2",
     "@deepseek-ai/schemastery": "^3.18.2",

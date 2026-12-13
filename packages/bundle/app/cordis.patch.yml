@@ -78,6 +78,23 @@
     - id: mcp
       name: '@mediabase/mcp'
 
+    # 基础框架运维网关(ops-core):跨产品共享的 TLS/mTLS 节点长连接网关与多路复用信道。
+    # 默认关闭(enabled: false)，通过 ${prefix}OPS_ENABLED=1 按需开启。
+    - id: ops-core
+      name: '@mediabase/ops-core'
+      config:
+        enabled: !!js ctx.env.flag('OPS_ENABLED') ?? false
+        host: !!js ctx.env.str('OPS_HOST')
+        port: !!js ctx.env.num('OPS_PORT')
+        tokens: !!js ctx.env.list('OPS_TOKENS')
+        tlsCertPath: !!js ctx.env.str('OPS_TLS_CERT')
+        tlsKeyPath: !!js ctx.env.str('OPS_TLS_KEY')
+        tlsCaPath: !!js ctx.env.str('OPS_TLS_CA')
+        requireMtls: !!js ctx.env.flag('OPS_REQUIRE_MTLS')
+        allowedFingerprints: !!js ctx.env.list('OPS_ALLOWED_FINGERPRINTS')
+        heartbeatIntervalMs: !!js ctx.env.num('OPS_HEARTBEAT_MS')
+        heartbeatTimeoutMs: !!js ctx.env.num('OPS_HEARTBEAT_TIMEOUT_MS')
+
     - id: plugins
       name: '@mediabase/plugins'
       config:
