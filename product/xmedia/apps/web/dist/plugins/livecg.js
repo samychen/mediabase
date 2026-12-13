@@ -123,11 +123,12 @@ function buildCgOverlayCommand(state) {
     }
   };
 }
-function buildLiveCgUrlCommand(origin) {
+function buildLiveCgUrlCommand(origin, version) {
   const clean = origin.replace(/\/+$/, "");
+  const suffix = typeof version === "number" && Number.isFinite(version) && version > 0 ? `?v=${Math.floor(version)}` : "";
   return {
     command: "url",
-    payload: { url: `${clean}/api/overlay/livecg` }
+    payload: { url: `${clean}/api/overlay/livecg${suffix}` }
   };
 }
 function esc(s) {
@@ -376,15 +377,20 @@ const plugin = {
     const pushToStreamOverlay = async () => {
       const statusEl = q("#cg-stage-status");
       const html = renderCgTemplateHtml(state);
+      let version;
       try {
-        await fetch("/api/overlay/livecg", {
+        const postRes = await fetch("/api/overlay/livecg", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ html })
         });
+        if (postRes.ok) {
+          const body = await postRes.json();
+          if (typeof body.version === "number") version = body.version;
+        }
       } catch {
       }
-      const cmd = state.activeTemplate === "scoreboard" ? buildCgOverlayCommand(state) : buildLiveCgUrlCommand(window.location.origin);
+      const cmd = state.activeTemplate === "scoreboard" ? buildCgOverlayCommand(state) : buildLiveCgUrlCommand(window.location.origin, version ?? Date.now());
       const res = await ctx.call("xmedia.compose.overlay", cmd);
       ctx.show(res);
       statusEl.textContent = res.error ? `叠加推送失败: ${res.error.message ?? "未检测到活跃合成流"}` : `已推送至直播流 (${(/* @__PURE__ */ new Date()).toLocaleTimeString()})`;

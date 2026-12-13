@@ -51,7 +51,7 @@ import {
 import { ReplayPlaylistStore } from './replay-playlist.js'
 import { ReplayPlayoutManager } from './replay-playout.js'
 import { VisionCompositeManager } from './vision-composite.js'
-import { probeAsrCapabilities, transcribeWithWhisperCli } from './asr-adapter.js'
+import { FunAsrBridgeManager, probeAsrCapabilities, transcribeWithWhisperCli } from './asr-adapter.js'
 
 export const name = 'mediamtx'
 
@@ -138,6 +138,8 @@ const API_METHODS = [
   'mediamtx.mixer.stop',
   'mediamtx.asr.status',
   'mediamtx.asr.transcribe',
+  'mediamtx.asr.stream.start',
+  'mediamtx.asr.stream.stop',
   'mediamtx.servers.list',
   'mediamtx.servers.add',
   'mediamtx.servers.update',
@@ -1476,6 +1478,9 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
   const visionComposite = new VisionCompositeManager((status) => {
     ctx.events.emit('mediamtx.mixer.status', { mixer: status })
   })
+  const funAsrBridge = new FunAsrBridgeManager((ev) => {
+    ctx.events.emit('mediamtx.asr.result', ev)
+  })
 
   const ReplayTransitionS = z.union([z.const('cut'), z.const('dissolve')])
   const ReplayStatusS = z.union([z.const('QUEUED'), z.const('ON_AIR_LOCKED'), z.const('PLAYED')])
@@ -1749,6 +1754,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
       outputPath: z.string().max(120),
       fps: z.number().min(15).max(60),
       videoBitrateKbps: z.number().min(500).max(20000),
+      includeAudio: z.boolean(),
     }),
     result: VisionCompositeResultS,
     handler: async (p) => {
@@ -1774,6 +1780,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
         rtmpUrl,
         ...(p.fps !== undefined ? { fps: p.fps } : {}),
         ...(p.videoBitrateKbps !== undefined ? { videoBitrateKbps: p.videoBitrateKbps } : {}),
+        ...(p.includeAudio !== undefined ? { includeAudio: p.includeAudio } : {}),
       })
       log.info(`vision mixer composite started → ${outputPath} (${inputUrls.length} inputs)`)
       return { mixer }
@@ -1846,6 +1853,57 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
         )
       }
     },
+  })
+
+  const FunAsrBridgeStatusS = z.object({
+    running: z.boolean().required(),
+    sourcePath: z.string().required(),
+    wsUrl: z.string().required(),
+    pid: NullableNumberS,
+    error: NullableStringS,
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.asr.stream.start',
+    description: '启动宿主侧 FFmpeg 实时抽帧（16kHz PCM）并推送至 FunASR 2pass WebSocket，实时返回字幕事件',
+    mutates: true,
+    params: z.object({
+      sourcePath: z.string().min(1).required(),
+      wsUrl: z.string().max(300),
+    }),
+    result: z.object({ asr: FunAsrBridgeStatusS.required() }),
+    handler: async (p) => {
+      const eps = await deriveEndpoints()
+      if (eps.rtsp === null) {
+        throw new RpcError(RpcCode.UNAVAILABLE, 'MediaMTX RTSP 服务未启用，无法实时拉取音轨推送至 FunASR')
+      }
+      const trimmed = p.sourcePath.trim()
+      const inputUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+        ? trimmed
+        : `${eps.rtsp.replace(/\/+$/, '')}/${encodeURIComponent(trimmed.replace(/^\/+/, ''))}`
+      try {
+        const asr = await funAsrBridge.start({
+          inputUrl,
+          sourcePath: trimmed,
+          ...(p.wsUrl !== undefined ? { wsUrl: p.wsUrl } : {}),
+        })
+        return { asr }
+      } catch (e) {
+        throw new RpcError(
+          RpcCode.UNAVAILABLE,
+          `FunASR 实时字幕流启动失败: ${e instanceof Error ? e.message : String(e)}`,
+        )
+      }
+    },
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.asr.stream.stop',
+    description: '停止宿主侧 FunASR 实时字幕音频桥接进程',
+    mutates: true,
+    params: z.object({}),
+    result: z.object({ asr: FunAsrBridgeStatusS.required() }),
+    handler: async () => ({ asr: await funAsrBridge.stop() }),
   })
 
   // ---- agent tools -------------------------------------------------------------
@@ -1979,6 +2037,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
   ctx.effect(() => () => {
     replayPlayout.dispose()
     visionComposite.dispose()
+    funAsrBridge.dispose()
     if (childAlive(mtxChild)) mtxChild?.kill('SIGTERM')
     mtxChild = null
   }, `${name}: mediamtx process`)

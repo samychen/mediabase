@@ -615,6 +615,9 @@ const plugin = {
                   <option value="1920x1080">1080p (1920×1080)</option>
                   <option value="1280x720">720p (1280×720)</option>
                 </select>
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px" title="保留主路音频(AAC)，适用于 RTMP/HLS/录制；WHEP 预览建议关闭">
+                  <input type="checkbox" id="mx-pub-audio" /> 保留主路音频
+                </label>
                 <button type="button" id="mx-pub-start">▶ 启动合成推流</button>
                 <button type="button" id="mx-pub-stop" class="secondary">■ 停止合成</button>
               </div>
@@ -1265,20 +1268,24 @@ const plugin = {
       const inputs = resolveCompositeInputs(state);
       const statusEl = q("#mx-pub-status");
       statusEl.textContent = `正在启动 ${inputs.length} 路合成推流 (${inputs.join(" + ")}) → ${outPath}…`;
+      const includeAudio = q("#mx-pub-audio").checked;
       const res = await ctx.call("mediamtx.mixer.start", {
         inputs,
         filterComplex,
         outputPath: outPath,
         fps: 30,
-        videoBitrateKbps: width >= 1920 ? 4500 : 2800
+        videoBitrateKbps: width >= 1920 ? 4500 : 2800,
+        includeAudio
       });
       ctx.show(res);
       if (res.error) {
         compositeRunning = false;
         statusEl.textContent = `启动失败：${res.error.message ?? "请确认 MediaMTX 与输入流已就绪"}`;
       } else {
-        compositeRunning = Boolean(res.running ?? true);
-        statusEl.textContent = `● 正在合成推流至 ${res.outputPath ?? outPath} (${inputs.join(" + ")}${res.pid ? ` · PID ${res.pid}` : ""})`;
+        const m = res.mixer;
+        const okRunning = (m == null ? void 0 : m.phase) === "running";
+        compositeRunning = okRunning;
+        statusEl.textContent = okRunning ? `● 正在合成推流至 ${(m == null ? void 0 : m.outputPath) ?? outPath} (${inputs.join(" + ")}${(m == null ? void 0 : m.pid) ? ` · PID ${m.pid}` : ""}${includeAudio ? " · AAC" : ""})` : `合成推流未就绪 (${(m == null ? void 0 : m.phase) ?? "unknown"})${(m == null ? void 0 : m.error) ? `：${m.error}` : ""}`;
       }
     };
     const stopCompositePublish = async () => {

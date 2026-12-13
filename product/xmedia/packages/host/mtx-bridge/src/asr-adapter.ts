@@ -3,7 +3,7 @@
 // offline FFmpeg 16kHz PCM extraction + whisper-cli transcription without external npm deps.
 
 import { existsSync } from 'node:fs'
-import { execFile } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -205,5 +205,201 @@ export async function transcribeWithWhisperCli(
     return { cues, elapsedMs: Date.now() - startedAt }
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+export interface FunAsrBridgeStatus {
+  running: boolean
+  sourcePath: string
+  wsUrl: string
+  pid: number | null
+  error: string | null
+}
+
+export interface FunAsrBridgeStartOptions {
+  inputUrl: string
+  sourcePath: string
+  wsUrl?: string
+}
+
+export interface FunAsrResultEvent {
+  sourcePath: string
+  raw: string
+}
+
+/**
+ * Builds FFmpeg arguments to demux a live MediaMTX RTSP/RTMP stream and output
+ * raw 16 kHz mono signed 16-bit little-endian PCM to stdout (`pipe:1`) for FunASR 2pass.
+ */
+export function buildFunAsrPcmPipeArgs(inputUrl: string): string[] {
+  const args: string[] = ['-hide_banner', '-loglevel', 'error']
+  if (/^rtsps?:\/\//i.test(inputUrl)) {
+    args.push('-rtsp_transport', 'tcp')
+  }
+  args.push(
+    '-i', inputUrl,
+    '-vn',
+    '-acodec', 'pcm_s16le',
+    '-f', 's16le',
+    '-ar', '16000',
+    '-ac', '1',
+    'pipe:1',
+  )
+  return args
+}
+
+/**
+ * Host-side real-time FunASR bridge: pulls a live MediaMTX stream via FFmpeg,
+ * pipes 16 kHz mono s16le PCM frames over WebSocket to a FunASR 2pass server,
+ * and relays recognition messages back to the host event bus.
+ */
+export class FunAsrBridgeManager {
+  private child: ChildProcess | null = null
+  private ws: WebSocket | null = null
+  private status: FunAsrBridgeStatus = {
+    running: false,
+    sourcePath: '',
+    wsUrl: DEFAULT_FUNASR_CONFIG.wsUrl,
+    pid: null,
+    error: null,
+  }
+
+  constructor(private readonly onResult: (ev: FunAsrResultEvent) => void) {}
+
+  getStatus(): FunAsrBridgeStatus {
+    return { ...this.status }
+  }
+
+  async start(opts: FunAsrBridgeStartOptions): Promise<FunAsrBridgeStatus> {
+    await this.stop()
+    if (typeof WebSocket !== 'function') {
+      throw new Error('当前 Node 运行时不支持原生 WebSocket')
+    }
+    const caps = probeAsrCapabilities()
+    const ffmpegBin = caps.ffmpegBinary ?? 'ffmpeg'
+    const wsUrl = (opts.wsUrl ?? '').trim() || caps.defaultFunAsrWsUrl
+    const sourcePath = opts.sourcePath.trim()
+
+    const ws = await new Promise<WebSocket>((resolve, reject) => {
+      let settled = false
+      const socket = new WebSocket(wsUrl)
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        try { socket.close() } catch { /* ignore */ }
+        reject(new Error(`连接 FunASR 超时 (${wsUrl})`))
+      }, 5000)
+      socket.addEventListener('open', () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(socket)
+      })
+      socket.addEventListener('error', () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        reject(new Error(`无法连接 FunASR WebSocket (${wsUrl})`))
+      })
+    })
+
+    this.ws = ws
+    ws.send(JSON.stringify({
+      mode: DEFAULT_FUNASR_CONFIG.mode,
+      chunk_size: DEFAULT_FUNASR_CONFIG.chunkSize,
+      wav_name: sourcePath || 'xmedia-live',
+      is_speaking: true,
+      wav_format: 'pcm',
+      audio_fs: 16000,
+      itn: DEFAULT_FUNASR_CONFIG.itn,
+    }))
+
+    ws.addEventListener('message', (ev) => {
+      const raw = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '')
+      if (raw !== '') {
+        this.onResult({ sourcePath, raw })
+      }
+    })
+
+    const child = spawn(ffmpegBin, buildFunAsrPcmPipeArgs(opts.inputUrl), {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    this.child = child
+    this.status = {
+      running: true,
+      sourcePath,
+      wsUrl,
+      pid: child.pid ?? null,
+      error: null,
+    }
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(chunk)
+      }
+    })
+
+    let lastErr = ''
+    child.stderr?.on('data', (chunk: Buffer) => {
+      const line = String(chunk).trim()
+      if (line) lastErr = line.slice(-240)
+    })
+
+    child.on('error', (err) => {
+      if (this.child === child) this.child = null
+      this.status = { ...this.status, running: false, pid: null, error: err.message }
+      if (this.ws === ws) {
+        try { ws.close() } catch { /* ignore */ }
+        this.ws = null
+      }
+    })
+
+    child.on('exit', (code) => {
+      if (this.child === child) this.child = null
+      const errMsg = code && code !== 0 ? (lastErr || `ffmpeg exited with code ${code}`) : this.status.error
+      this.status = { ...this.status, running: false, pid: null, error: errMsg }
+      if (this.ws === ws) {
+        try {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ is_speaking: false }))
+          ws.close()
+        } catch { /* ignore */ }
+        this.ws = null
+      }
+    })
+
+    ws.addEventListener('close', () => {
+      if (this.ws === ws) this.ws = null
+      if (this.child === child) {
+        try { child.kill('SIGTERM') } catch { /* ignore */ }
+        this.child = null
+      }
+      this.status = { ...this.status, running: false, pid: null }
+    })
+
+    return this.getStatus()
+  }
+
+  async stop(): Promise<FunAsrBridgeStatus> {
+    const ws = this.ws
+    this.ws = null
+    if (ws) {
+      try {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ is_speaking: false }))
+        }
+        ws.close()
+      } catch { /* ignore */ }
+    }
+    const child = this.child
+    this.child = null
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGTERM') } catch { /* ignore */ }
+    }
+    this.status = { ...this.status, running: false, pid: null }
+    return this.getStatus()
+  }
+
+  dispose(): void {
+    void this.stop()
   }
 }

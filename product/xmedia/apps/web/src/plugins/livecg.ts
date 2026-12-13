@@ -143,16 +143,21 @@ const plugin: UiPanelDef = {
     const pushToStreamOverlay = async (): Promise<void> => {
       const statusEl = q<HTMLElement>('#cg-stage-status')
       const html = renderCgTemplateHtml(state)
+      let version: number | undefined
       try {
-        await fetch('/api/overlay/livecg', {
+        const postRes = await fetch('/api/overlay/livecg', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ html }),
         })
+        if (postRes.ok) {
+          const body = (await postRes.json()) as { version?: number }
+          if (typeof body.version === 'number') version = body.version
+        }
       } catch { /* ignore if host offline */ }
       const cmd = state.activeTemplate === 'scoreboard'
         ? buildCgOverlayCommand(state)
-        : buildLiveCgUrlCommand(window.location.origin)
+        : buildLiveCgUrlCommand(window.location.origin, version ?? Date.now())
       const res = await ctx.call('xmedia.compose.overlay', cmd)
       ctx.show(res)
       statusEl.textContent = res.error

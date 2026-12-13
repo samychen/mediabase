@@ -242,6 +242,7 @@ const plugin = {
     let latestPeakDbfs = -96;
     let active = false;
     let funAsrWs = null;
+    let hostFunAsrActive = false;
     el.innerHTML = `
       <div class="xm-asr-wrap">
         <div class="panel xm-asr-head">
@@ -408,18 +409,34 @@ const plugin = {
         funAsrWs = null;
       }
     };
-    const connectFunAsr = () => {
+    const stopHostFunAsr = async () => {
+      if (!hostFunAsrActive) return;
+      hostFunAsrActive = false;
+      await ctx.call("mediamtx.asr.stream.stop").catch(() => void 0);
+    };
+    const connectFunAsr = async () => {
+      var _a, _b;
       closeFunAsrWs();
+      await stopHostFunAsr();
+      const sourcePath = q("#asr-source-path").value.trim() || "cam1";
       const wsUrl = q("#asr-ws-url").value.trim() || "ws://127.0.0.1:10095";
       const statusEl = q("#asr-status");
-      statusEl.textContent = `正在连接 FunASR WebSocket (${wsUrl})…`;
+      statusEl.textContent = `正在启动 Host FFmpeg→FunASR 实时字幕流 (${sourcePath} → ${wsUrl})…`;
+      const hostRes = await ctx.call("mediamtx.asr.stream.start", { sourcePath, wsUrl });
+      if (!active) return;
+      if (!hostRes.error && ((_a = hostRes.asr) == null ? void 0 : _a.running)) {
+        hostFunAsrActive = true;
+        const pidInfo = hostRes.asr.pid ? `, PID ${hostRes.asr.pid}` : "";
+        statusEl.textContent = `● Host 实时音轨已接入 FunASR 2pass (${sourcePath} → ${hostRes.asr.wsUrl ?? wsUrl}${pidInfo})`;
+        return;
+      }
+      const hostHint = ((_b = hostRes.error) == null ? void 0 : _b.message) ? `（Host 桥未就绪：${hostRes.error.message}）` : "";
+      statusEl.textContent = `正在浏览器直连 FunASR WebSocket (${wsUrl})…${hostHint}`;
       try {
         const ws = new WebSocket(wsUrl);
         funAsrWs = ws;
         ws.addEventListener("open", () => {
-          const handshake = buildFunAsrStartMessage({
-            wavName: q("#asr-source-path").value.trim() || "cam1"
-          });
+          const handshake = buildFunAsrStartMessage({ wavName: sourcePath });
           ws.send(JSON.stringify(handshake));
           statusEl.textContent = `● 已连接 FunASR 2pass (${wsUrl}) — 等待实时语音帧`;
         });
@@ -491,6 +508,11 @@ const plugin = {
       }
       for (const c of parseWhisperCppResponse(payload, elapsedSec())) ingestCue(c);
     });
+    const unsubHostAsr = ctx.on("mediamtx.asr.result", (payload) => {
+      if (!active || !payload || typeof payload.raw !== "string") return;
+      const cue = parseFunAsrMessage(payload.raw, elapsedSec());
+      if (cue) ingestCue(cue);
+    });
     const unsubPeak = ctx.on("xmedia:audio-peak", (payload) => {
       if (typeof (payload == null ? void 0 : payload.peakDbfs) !== "number" || !Number.isFinite(payload.peakDbfs)) return;
       latestPeakDbfs = payload.peakDbfs;
@@ -527,7 +549,7 @@ const plugin = {
       active = true;
       sessionStartMs = Date.now();
       if (provider === "funasr-ws") {
-        connectFunAsr();
+        void connectFunAsr();
       } else {
         void runWhisperOffline();
       }
@@ -535,6 +557,7 @@ const plugin = {
     q("#asr-stop-btn").addEventListener("click", () => {
       active = false;
       closeFunAsrWs();
+      void stopHostFunAsr();
       q("#asr-status").textContent = "字幕监测已停止";
       q("#asr-meter-fill").style.width = "0%";
     });
@@ -604,7 +627,9 @@ const plugin = {
     el.__asrCleanup = () => {
       active = false;
       closeFunAsrWs();
+      void stopHostFunAsr();
       unsubAsr();
+      unsubHostAsr();
       unsubPeak();
     };
   },

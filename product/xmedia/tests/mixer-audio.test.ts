@@ -95,7 +95,18 @@ describe('vision mixer state, FFmpeg filter_complex & OBS v5 protocol', () => {
     expect(ffArgs.filter((a) => a === '-i')).toHaveLength(2)
     expect(ffArgs).toContain('-rtsp_transport')
     expect(ffArgs).toContain('[vout]')
+    expect(ffArgs).toContain('-an')
     expect(ffArgs[ffArgs.length - 1]).toBe('rtmp://127.0.0.1:1935/pgm-live')
+
+    const ffArgsWithAudio = buildVisionCompositeArgs({
+      inputUrls: ['rtsp://127.0.0.1:8554/cam1'],
+      filterComplex: buildVisionFilterComplex('single', 1920, 1080),
+      rtmpUrl: 'rtmp://127.0.0.1:1935/pgm-live',
+      includeAudio: true,
+    })
+    expect(ffArgsWithAudio).toContain('0:a?')
+    expect(ffArgsWithAudio).toContain('aac')
+    expect(ffArgsWithAudio).not.toContain('-an')
   })
 
   it('encodes and parses OBS WebSocket v5 envelopes safely', () => {

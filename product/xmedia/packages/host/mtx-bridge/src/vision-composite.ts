@@ -27,6 +27,7 @@ export interface BuildCompositeArgsOptions {
   rtmpUrl: string
   fps?: number
   videoBitrateKbps?: number
+  includeAudio?: boolean
 }
 
 function resolveFfmpegBinary(): string {
@@ -55,7 +56,9 @@ export function buildVisionCompositeArgs(opts: BuildCompositeArgsOptions): strin
   args.push(
     '-filter_complex', opts.filterComplex,
     '-map', '[vout]',
-    '-an',
+    ...(opts.includeAudio
+      ? ['-map', '0:a?', '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2']
+      : ['-an']),
     '-c:v', 'libx264',
     '-preset', 'veryfast',
     '-tune', 'zerolatency',

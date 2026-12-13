@@ -78,6 +78,10 @@ describe('Live CG data-driven templates & HTML5 renderer', () => {
       command: 'url',
       payload: { url: 'https://xmedia.local/api/overlay/livecg' },
     })
+    expect(buildLiveCgUrlCommand('https://xmedia.local/', 7)).toEqual({
+      command: 'url',
+      payload: { url: 'https://xmedia.local/api/overlay/livecg?v=7' },
+    })
 
     const html = renderCgTemplateHtml(st)
     expect(html).toContain('background: transparent')

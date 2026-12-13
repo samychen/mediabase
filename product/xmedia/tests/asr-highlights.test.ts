@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildAsrAudioExtractArgs,
+  buildFunAsrPcmPipeArgs,
   buildWhisperCliArgs,
   parseWhisperCliJson,
 } from '../packages/host/mtx-bridge/src/asr-adapter.ts'
@@ -86,6 +87,13 @@ describe('Live ASR subtitle formatting (SRT / WebVTT) & FunASR / whisper.cpp par
     const ff = buildAsrAudioExtractArgs('/tmp/in.mp4', '/tmp/out.wav')
     expect(ff).toContain('pcm_s16le')
     expect(ff).toContain('16000')
+
+    const pcmPipe = buildFunAsrPcmPipeArgs('rtsp://127.0.0.1:8554/cam1')
+    expect(pcmPipe).toContain('-rtsp_transport')
+    expect(pcmPipe).toContain('tcp')
+    expect(pcmPipe).toContain('s16le')
+    expect(pcmPipe).toContain('16000')
+    expect(pcmPipe[pcmPipe.length - 1]).toBe('pipe:1')
 
     const parsed = parseWhisperCliJson({
       transcription: [

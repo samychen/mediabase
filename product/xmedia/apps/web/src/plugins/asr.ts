@@ -62,6 +62,7 @@ const plugin: UiPanelDef = {
     let latestPeakDbfs = -96
     let active = false
     let funAsrWs: WebSocket | null = null
+    let hostFunAsrActive = false
 
     el.innerHTML = `
       <div class="xm-asr-wrap">
@@ -240,18 +241,40 @@ const plugin: UiPanelDef = {
       }
     }
 
-    const connectFunAsr = (): void => {
+    const stopHostFunAsr = async (): Promise<void> => {
+      if (!hostFunAsrActive) return
+      hostFunAsrActive = false
+      await ctx.call('mediamtx.asr.stream.stop').catch(() => undefined)
+    }
+
+    const connectFunAsr = async (): Promise<void> => {
       closeFunAsrWs()
+      await stopHostFunAsr()
+      const sourcePath = q<HTMLInputElement>('#asr-source-path').value.trim() || 'cam1'
       const wsUrl = q<HTMLInputElement>('#asr-ws-url').value.trim() || 'ws://127.0.0.1:10095'
       const statusEl = q<HTMLElement>('#asr-status')
-      statusEl.textContent = `正在连接 FunASR WebSocket (${wsUrl})…`
+      statusEl.textContent = `正在启动 Host FFmpeg→FunASR 实时字幕流 (${sourcePath} → ${wsUrl})…`
+
+      // 优先通过宿主侧 FFmpeg 抽取 MediaMTX 实时音轨 (16kHz PCM) 推送至 FunASR 2pass
+      const hostRes = await ctx.call<{
+        asr?: { running?: boolean; pid?: number | null; wsUrl?: string; error?: string | null }
+      }>('mediamtx.asr.stream.start', { sourcePath, wsUrl })
+      if (!active) return
+      if (!hostRes.error && hostRes.asr?.running) {
+        hostFunAsrActive = true
+        const pidInfo = hostRes.asr.pid ? `, PID ${hostRes.asr.pid}` : ''
+        statusEl.textContent = `● Host 实时音轨已接入 FunASR 2pass (${sourcePath} → ${hostRes.asr.wsUrl ?? wsUrl}${pidInfo})`
+        return
+      }
+
+      // 宿主侧不可用时自动降级为浏览器直连 FunASR WebSocket
+      const hostHint = hostRes.error?.message ? `（Host 桥未就绪：${hostRes.error.message}）` : ''
+      statusEl.textContent = `正在浏览器直连 FunASR WebSocket (${wsUrl})…${hostHint}`
       try {
         const ws = new WebSocket(wsUrl)
         funAsrWs = ws
         ws.addEventListener('open', () => {
-          const handshake = buildFunAsrStartMessage({
-            wavName: q<HTMLInputElement>('#asr-source-path').value.trim() || 'cam1',
-          })
+          const handshake = buildFunAsrStartMessage({ wavName: sourcePath })
           ws.send(JSON.stringify(handshake))
           statusEl.textContent = `● 已连接 FunASR 2pass (${wsUrl}) — 等待实时语音帧`
         })
@@ -334,6 +357,12 @@ const plugin: UiPanelDef = {
       for (const c of parseWhisperCppResponse(payload, elapsedSec())) ingestCue(c)
     })
 
+    const unsubHostAsr = ctx.on<{ raw?: string }>('mediamtx.asr.result', (payload) => {
+      if (!active || !payload || typeof payload.raw !== 'string') return
+      const cue = parseFunAsrMessage(payload.raw, elapsedSec())
+      if (cue) ingestCue(cue)
+    })
+
     const unsubPeak = ctx.on<{ peakDbfs?: number }>('xmedia:audio-peak', (payload) => {
       if (typeof payload?.peakDbfs !== 'number' || !Number.isFinite(payload.peakDbfs)) return
       latestPeakDbfs = payload.peakDbfs
@@ -372,7 +401,7 @@ const plugin: UiPanelDef = {
       active = true
       sessionStartMs = Date.now()
       if (provider === 'funasr-ws') {
-        connectFunAsr()
+        void connectFunAsr()
       } else {
         void runWhisperOffline()
       }
@@ -380,6 +409,7 @@ const plugin: UiPanelDef = {
     q<HTMLButtonElement>('#asr-stop-btn').addEventListener('click', () => {
       active = false
       closeFunAsrWs()
+      void stopHostFunAsr()
       q<HTMLElement>('#asr-status').textContent = '字幕监测已停止'
       q<HTMLElement>('#asr-meter-fill').style.width = '0%'
     })
@@ -454,7 +484,9 @@ const plugin: UiPanelDef = {
     ;(el as HTMLElement & { __asrCleanup?: () => void }).__asrCleanup = () => {
       active = false
       closeFunAsrWs()
+      void stopHostFunAsr()
       unsubAsr()
+      unsubHostAsr()
       unsubPeak()
     }
   },

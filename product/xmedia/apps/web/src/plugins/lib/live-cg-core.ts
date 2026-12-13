@@ -219,14 +219,21 @@ export function buildCgOverlayCommand(state: LiveCgState): {
   }
 }
 
-export function buildLiveCgUrlCommand(origin: string): {
+export function buildLiveCgUrlCommand(
+  origin: string,
+  version?: number,
+): {
   command: 'url'
   payload: { url: string }
 } {
   const clean = origin.replace(/\/+$/, '')
+  const suffix =
+    typeof version === 'number' && Number.isFinite(version) && version > 0
+      ? `?v=${Math.floor(version)}`
+      : ''
   return {
     command: 'url',
-    payload: { url: `${clean}/api/overlay/livecg` },
+    payload: { url: `${clean}/api/overlay/livecg${suffix}` },
   }
 }
 
