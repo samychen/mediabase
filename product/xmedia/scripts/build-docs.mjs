@@ -1710,19 +1710,27 @@ const DOC_INDEX = ${JSON.stringify(searchIndex)};
   let activeChapterId = DOC_INDEX[0]?.id || '01-overview';
   let scrollObserver = null;
 
-  function showChapter(id, anchorId) {
+  function showChapter(id, anchorId, syncHash) {
     const target = chapters.find(c => c.dataset.chapter === id) || chapters[0];
     if (!target) return;
     activeChapterId = target.dataset.chapter;
-    chapters.forEach(c => { c.hidden = (c !== target); });
+    chapters.forEach(c => {
+      const active = (c === target);
+      c.hidden = !active;
+      c.style.display = active ? 'block' : 'none';
+    });
     navLinks.forEach(a => { a.classList.toggle('active', a.dataset.chapter === activeChapterId); });
     sidebar.classList.remove('open');
     renderToc(activeChapterId);
+    if (syncHash) {
+      const nextHash = '#' + activeChapterId + (anchorId ? '/' + anchorId : '');
+      try { history.replaceState(null, '', nextHash); } catch {}
+    }
     if (anchorId) {
       const el = document.getElementById(anchorId);
       if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
     }
-    window.scrollTo({ top: 0, behavior: 'instant' });
+    try { window.scrollTo(0, 0); } catch {}
   }
 
   function renderToc(chapterId) {
@@ -1732,31 +1740,47 @@ const DOC_INDEX = ${JSON.stringify(searchIndex)};
       return;
     }
     tocList.innerHTML = meta.headings
-      .map(h => \`<li><a href="#\${chapterId}/\${h.id}" class="l\${h.level}" data-toc-id="\${h.id}">\${h.text}</a></li>\`)
+      .map(h => \`<li><a href="#\${chapterId}/\${h.id}" class="l\${h.level}" data-ch="\${chapterId}" data-toc-id="\${h.id}">\${h.text}</a></li>\`)
       .join('');
-    if (scrollObserver) scrollObserver.disconnect();
-    const tocLinks = Array.from(tocList.querySelectorAll('a'));
-    scrollObserver = new IntersectionObserver(entries => {
-      for (const e of entries) {
-        if (e.isIntersecting) {
-          tocLinks.forEach(a => a.classList.toggle('active', a.dataset.tocId === e.target.id));
+    if (scrollObserver) { scrollObserver.disconnect(); scrollObserver = null; }
+    if (typeof IntersectionObserver !== 'undefined') {
+      const tocLinks = Array.from(tocList.querySelectorAll('a'));
+      scrollObserver = new IntersectionObserver(entries => {
+        for (const e of entries) {
+          if (e.isIntersecting) {
+            tocLinks.forEach(a => a.classList.toggle('active', a.dataset.tocId === e.target.id));
+          }
         }
-      }
-    }, { rootMargin: '-70px 0px -70% 0px' });
-    meta.headings.forEach(h => {
-      const el = document.getElementById(h.id);
-      if (el) scrollObserver.observe(el);
-    });
+      }, { rootMargin: '-70px 0px -70% 0px' });
+      meta.headings.forEach(h => {
+        const el = document.getElementById(h.id);
+        if (el) scrollObserver.observe(el);
+      });
+    }
   }
 
-  function handleHash() {
-    const raw = location.hash.replace(/^#/, '');
-    if (!raw) { showChapter(DOC_INDEX[0].id); return; }
-    const [ch, anchor] = raw.split('/');
-    showChapter(ch, anchor);
+  function navigateFromHash(rawHash) {
+    const raw = String(rawHash || '').replace(/^#/, '');
+    if (!raw) { showChapter(DOC_INDEX[0].id, '', false); return; }
+    const parts = raw.split('/');
+    showChapter(parts[0], parts[1] || '', false);
   }
-  window.addEventListener('hashchange', handleHash);
-  handleHash();
+
+  // Direct click delegation so sidebar, pager, brand, TOC, and search links work everywhere
+  document.addEventListener('click', e => {
+    const link = e.target.closest('a.nav-link, a.pager-card, a.brand-wrap, .toc-list a, a.h-anchor, a.sr-item');
+    if (!link) return;
+    const href = link.getAttribute('href') || '';
+    if (!href.startsWith('#')) return;
+    e.preventDefault();
+    const raw = href.slice(1);
+    const parts = raw.split('/');
+    showChapter(parts[0], parts[1] || '', true);
+    if (link.classList.contains('sr-item')) closeSearch();
+  });
+
+  window.addEventListener('hashchange', () => navigateFromHash(location.hash));
+  navigateFromHash(location.hash);
 
   // Collapsible sidebar parts
   document.querySelectorAll('.nav-part-title').forEach(btn => {
