@@ -1052,40 +1052,65 @@ int main(int argc, char** argv) {
     cef_layer->SetHtmlData(args.data_json);
   }
 
-  FFmpegVideoEncoder::Params ep;
-  ep.codec_name = args.vcodec;
-  ep.width = drawable_w;
-  ep.height = drawable_h;
-  ep.fps_num = args.fps;
-  ep.fps_den = 1;
-  ep.gop = args.gop;
-  if (args.vcodec == "libx264") {
-    ep.preset = args.preset;
-  }
-  if (args.vbitrate_kbps > 0) {
-    const int max_kbps = std::max(args.vbitrate_kbps + 200, args.vbitrate_kbps * 12 / 10);
-    const int buf_kbps = args.vbitrate_kbps * 2;
-    ep.bit_rate = args.vbitrate_kbps * 1000;
-    ep.crf = -1;
-    ep.options["b"] = std::to_string(args.vbitrate_kbps) + "k";
-    ep.options["maxrate"] = std::to_string(max_kbps) + "k";
-    ep.options["bufsize"] = std::to_string(buf_kbps) + "k";
-  }
-  if (IsNetworkUrl(args.out)) {
-    if (args.vcodec == "libx264") {
-      ep.options["profile"] = "baseline";
-      ep.options["bf"] = "0";
-      ep.options["tune"] = "zerolatency";
-    } else if (args.vcodec == "h264_videotoolbox") {
-      ep.options["profile"] = "baseline";
-      ep.options["realtime"] = "1";
-      ep.options["allow_sw"] = "1";
-      ep.options["bf"] = "0";
+  auto build_encoder_params = [&](const std::string& codec_name) -> FFmpegVideoEncoder::Params {
+    FFmpegVideoEncoder::Params p;
+    p.codec_name = codec_name;
+    p.width = drawable_w;
+    p.height = drawable_h;
+    p.fps_num = args.fps;
+    p.fps_den = 1;
+    p.gop = args.gop;
+    if (codec_name == "libx264") {
+      p.preset = args.preset;
+    }
+    if (args.vbitrate_kbps > 0) {
+      const int max_kbps = std::max(args.vbitrate_kbps + 200, args.vbitrate_kbps * 12 / 10);
+      const int buf_kbps = args.vbitrate_kbps * 2;
+      p.bit_rate = args.vbitrate_kbps * 1000;
+      p.crf = -1;
+      p.options["b"] = std::to_string(args.vbitrate_kbps) + "k";
+      p.options["maxrate"] = std::to_string(max_kbps) + "k";
+      p.options["bufsize"] = std::to_string(buf_kbps) + "k";
+    }
+    if (codec_name == "h264_videotoolbox") {
+      p.options["profile"] = "baseline";
+      p.options["realtime"] = IsNetworkUrl(args.out) ? "1" : "0";
+      p.options["allow_sw"] = "1";
+      p.options["bf"] = "0";
+    } else if (IsNetworkUrl(args.out) && codec_name == "libx264") {
+      p.options["profile"] = "baseline";
+      p.options["bf"] = "0";
+      p.options["tune"] = "zerolatency";
+    }
+    return p;
+  };
+
+  FFmpegVideoEncoder encoder;
+  std::string active_vcodec = args.vcodec;
+  bool enc_ok = false;
+#if defined(__APPLE__)
+  const char* force_sw_env = std::getenv("XMEDIA_FORCE_SW_ENCODE");
+  const bool force_sw = force_sw_env && std::strcmp(force_sw_env, "1") == 0;
+  const bool want_h264 = args.vcodec.empty() || args.vcodec == "libx264" ||
+                         args.vcodec == "h264" || args.vcodec == "h264_videotoolbox";
+  if (!force_sw && want_h264) {
+    if (encoder.Initialize(build_encoder_params("h264_videotoolbox"))) {
+      active_vcodec = "h264_videotoolbox";
+      enc_ok = true;
+      std::fprintf(stderr, "[xmedia-composer] using hardware encoder h264_videotoolbox\n");
+    } else {
+      std::fprintf(stderr, "[xmedia-composer] h264_videotoolbox unavailable, falling back to libx264\n");
     }
   }
-  FFmpegVideoEncoder encoder;
-  if (!encoder.Initialize(ep)) {
-    std::fprintf(stderr, "xmedia-composer: encoder %s init failed\n", args.vcodec.c_str());
+#endif
+  if (!enc_ok) {
+    active_vcodec = (args.vcodec.empty() || args.vcodec == "h264_videotoolbox" || args.vcodec == "h264")
+                        ? "libx264"
+                        : args.vcodec;
+    enc_ok = encoder.Initialize(build_encoder_params(active_vcodec));
+  }
+  if (!enc_ok) {
+    std::fprintf(stderr, "xmedia-composer: encoder %s init failed\n", active_vcodec.c_str());
     if (cef_layer) cef_layer->Stop();
     base_reader.Close();
     return kExitFailure;
@@ -1109,7 +1134,7 @@ int main(int argc, char** argv) {
     return kExitFailure;
   }
   FFmpegEncodeMuxer::VideoStreamParams vsp;
-  vsp.codec_name = args.vcodec;
+  vsp.codec_name = active_vcodec;
   vsp.width = drawable_w;
   vsp.height = drawable_h;
   const AVRational tb = encoder.time_base();

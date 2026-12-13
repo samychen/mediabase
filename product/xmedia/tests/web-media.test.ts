@@ -121,4 +121,65 @@ describe('xmedia web media utilities', () => {
     draft.record = true
     expect(configDiff(cfg, draft)).toEqual({ record: true })
   })
+
+  it('fmp4CodecString parses H.264 + AAC init segment synchronously without mp4box', () => {
+    const ftyp = box('ftyp', new Uint8Array([0x69, 0x73, 0x6f, 0x35, 0x00, 0x00, 0x02, 0x00]))
+    const avcC = box('avcC', new Uint8Array([0x01, 0x64, 0x00, 0x1f, 0xff, 0xe1, 0x00, 0x00]))
+    const avc1Payload = new Uint8Array(78 + avcC.length)
+    avc1Payload.set(avcC, 78)
+    const stsdV = new Uint8Array(8 + 8 + avc1Payload.length)
+    stsdV[7] = 1
+    stsdV.set(box('avc1', avc1Payload), 8)
+    const trakV = box('trak', box('mdia', box('minf', box('stbl', box('stsd', stsdV)))))
+
+    // Real ISO-BMFF mp4a: 28-byte AudioSampleEntry header + esds box (version/flags=0, DecoderConfigDescriptor 0x04, len=0x0d, OTI=0x40 AAC-LC)
+    const esds = box('esds', new Uint8Array([0x00, 0x00, 0x00, 0x00, 0x03, 0x19, 0x00, 0x01, 0x00, 0x04, 0x0d, 0x40, 0x15, 0x00, 0x00, 0x00]))
+    const mp4aPayload = new Uint8Array(28 + esds.length)
+    mp4aPayload.set(esds, 28)
+    const stsdA = new Uint8Array(8 + 8 + mp4aPayload.length)
+    stsdA[7] = 1
+    stsdA.set(box('mp4a', mp4aPayload), 8)
+    const trakA = box('trak', box('mdia', box('minf', box('stbl', box('stsd', stsdA)))))
+
+    const init = concatBytes(ftyp, box('moov', concatBytes(trakV, trakA)))
+    expect(fmp4CodecString(init)).toBe('video/mp4; codecs="avc1.64001F,mp4a.40.2"')
+  })
+
+  it('setVisibleInterval skips hidden ticks, catches up on visible, and stops on dispose', async () => {
+    const { setVisibleInterval } = await import('../apps/web/src/plugins/lib/visible-interval.ts')
+    let hidden = false
+    const listeners = new Set<() => void>()
+    const origDoc = globalThis.document
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        get hidden() { return hidden },
+        addEventListener(ev: string, fn: () => void) { if (ev === 'visibilitychange') listeners.add(fn) },
+        removeEventListener(ev: string, fn: () => void) { if (ev === 'visibilitychange') listeners.delete(fn) },
+      },
+    })
+    try {
+      let ticks = 0
+      const handle = setVisibleInterval(() => { ticks += 1 }, 15)
+      await new Promise((r) => setTimeout(r, 40))
+      expect(ticks).toBeGreaterThanOrEqual(1)
+
+      hidden = true
+      const pausedAt = ticks
+      await new Promise((r) => setTimeout(r, 45))
+      expect(ticks).toBe(pausedAt)
+
+      hidden = false
+      for (const fn of listeners) fn()
+      expect(ticks).toBe(pausedAt + 1)
+
+      handle.dispose()
+      expect(listeners.size).toBe(0)
+      const disposedAt = ticks
+      await new Promise((r) => setTimeout(r, 35))
+      expect(ticks).toBe(disposedAt)
+    } finally {
+      Object.defineProperty(globalThis, 'document', { configurable: true, value: origDoc })
+    }
+  })
 })

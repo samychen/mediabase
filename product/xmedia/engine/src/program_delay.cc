@@ -390,6 +390,7 @@ void ProgramDelayRunner::ReaderLoop() {
 void ProgramDelayRunner::WriterLoop() {
   using Clock = std::chrono::steady_clock;
 
+  const bool is_network_out = output_.find("://") != std::string::npos;
   OutputHandle out;
   bool header_written = false;
   bool has_out_origin = false;
@@ -588,7 +589,7 @@ void ProgramDelayRunner::WriterLoop() {
 
     const int wr = av_interleaved_write_frame(out.fmt, item.pkt);
     av_packet_free(&item.pkt);
-    if (wr >= 0 && out.fmt->pb) {
+    if (wr >= 0 && is_network_out && out.fmt->pb) {
       avio_flush(out.fmt->pb);
     }
     if (wr < 0) {
