@@ -1,7 +1,7 @@
 import { chainOffsetMs, chainTotalMs, chainLocate } from "./lib/chain.js";
 import { M as MediaSlot } from "../assets/media-slot-Cf9VXe2O.js";
 import { b as fmtDur } from "../assets/_lib-Bu1zt2Zh.js";
-import { a as runClipExportFlow, i as isTypingTarget, P as PROXY_STREAM_SUFFIX, r as resolveMultiviewPath, e as escHtml } from "../assets/replay-tools-D2NRgFXX.js";
+import { a as runClipExportFlow, P as PROXY_STREAM_SUFFIX, r as resolveMultiviewPath, e as escHtml, i as isTypingTarget } from "../assets/replay-tools-D2NRgFXX.js";
 import { instantReplayTargetMs, chainPosToEpochMs, epochMsToChainPos, fmtTimecode } from "./lib/sync-math.js";
 import { s as setVisibleInterval } from "../assets/visible-interval-CLURG5pc.js";
 import "../whep.js";
@@ -1111,7 +1111,14 @@ const plugin = {
       startPvwPlayer(prevRelPos);
     };
     const stepPvwFrame = (deltaSec) => {
-      if (!pvwSlot.video || pvwSlot.isLive) return;
+      if (!pvwSlot.video) {
+        notifyToast("请先在多机位矩阵中选择一路带录像的机位");
+        return;
+      }
+      if (pvwSlot.isLive) {
+        notifyToast("逐帧审看仅在「录像模式」下可用，请先切到录像模式或点 -5s/-10s 即时回溯");
+        return;
+      }
       if (!pvwSlot.video.paused) pvwSlot.video.pause();
       const next = Math.max(0, (Number.isFinite(pvwSlot.video.currentTime) ? pvwSlot.video.currentTime : 0) + deltaSec);
       pvwSlot.video.currentTime = Number.isFinite(pvwSlot.video.duration) ? Math.min(pvwSlot.video.duration, next) : next;
@@ -1157,7 +1164,17 @@ const plugin = {
       void refreshSources();
     });
     $id("rp-pvw-mode").addEventListener("click", () => {
-      pvwMode = pvwMode === "recording" ? "live" : "recording";
+      const angle = getPvwAngle();
+      if (!angle) {
+        notifyToast("请先在多机位矩阵中选择一路机位");
+        return;
+      }
+      const nextMode = pvwMode === "recording" ? "live" : "recording";
+      if (nextMode === "recording" && angle.entries.length === 0) {
+        notifyToast(`${angle.label} 暂无可用录像，请先在直播台开启录制或点击右上角「刷新机位与录像」`);
+        return;
+      }
+      pvwMode = nextMode;
       startPvwPlayer();
     });
     $id("rp-pvw-resync").addEventListener("click", () => {
@@ -1207,7 +1224,14 @@ const plugin = {
     $id("rp-jog-p1").addEventListener("click", () => stepPvwFrame(0.04));
     $id("rp-jog-p5").addEventListener("click", () => stepPvwFrame(0.2));
     $id("rp-jog-play").addEventListener("click", () => {
-      if (!pvwSlot.video || pvwSlot.isLive) return;
+      if (!pvwSlot.video) {
+        notifyToast("请先在多机位矩阵中选择一路带录像的机位");
+        return;
+      }
+      if (pvwSlot.isLive) {
+        notifyToast("暂停/续播仅在「录像模式」下可用，请先切到录像模式或点 -5s/-10s 即时回溯");
+        return;
+      }
       if (pvwSlot.video.paused) {
         if (tbarSpeed === 0) applyTbarSpeed(100);
         else pvwSlot.video.play().catch(() => {
@@ -1392,7 +1416,7 @@ const plugin = {
         applyPlaylistState(res.playlist);
       }
     });
-    document.addEventListener("keydown", (e) => {
+    const onKeyDown = (e) => {
       var _a;
       if (((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) !== "replay" || isTypingTarget(e.target)) return;
       if (e.key === "i" || e.key === "I") {
@@ -1425,19 +1449,20 @@ const plugin = {
           e.preventDefault();
         }
       }
-    });
-    ctx.on("mediamtx.replay.playlist", (payload) => {
+    };
+    document.addEventListener("keydown", onKeyDown);
+    const unsubPlaylist = ctx.on("mediamtx.replay.playlist", (payload) => {
       if ((payload == null ? void 0 : payload.playlist) && payload.playlist.revision >= playlist.revision) {
         applyPlaylistState(payload.playlist);
       }
     });
-    ctx.on("mediamtx.replay.playout", (payload) => {
+    const unsubPlayout = ctx.on("mediamtx.replay.playout", (payload) => {
       if (payload == null ? void 0 : payload.playout) {
         playoutStatus = payload.playout;
         renderPlayoutBar();
       }
     });
-    setVisibleInterval(() => {
+    const pollHandle = setVisibleInterval(() => {
       var _a;
       if (((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) !== "replay") return;
       void ctx.call("mediamtx.replay.playlist.get").then((res) => {
@@ -1446,10 +1471,11 @@ const plugin = {
         }
       });
     }, 2e3);
-    document.addEventListener("visibilitychange", () => {
+    const onVisibilityChange = () => {
       syncMultiviewWall();
-    });
-    ctx.on("xmedia:view-activated", (p) => {
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const unsubView = ctx.on("xmedia:view-activated", (p) => {
       if ((p == null ? void 0 : p.id) === "replay") {
         void refreshSources();
       } else {
@@ -1460,6 +1486,22 @@ const plugin = {
     applyTbarSpeed(100);
     renderPlayoutBar();
     void refreshSources();
+    el.__rpCleanup = () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      unsubPlaylist();
+      unsubPlayout();
+      unsubView();
+      pollHandle.dispose();
+      if (toastTimer !== null) clearTimeout(toastTimer);
+      pvwSlot.teardown();
+      teardownAllPgm();
+      teardownMultiview();
+    };
+  },
+  unmount(el) {
+    var _a;
+    (_a = el.__rpCleanup) == null ? void 0 : _a.call(el);
   }
 };
 export {

@@ -1,0 +1,1068 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>xMedia 产品操作手册 — 广电级多机位导播与慢动作回放工作台</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --bg-panel: #111827;
+      --bg-card: #162032;
+      --bg-elev: #1e293b;
+      --border: #273549;
+      --text: #e2e8f0;
+      --text-dim: #94a3b8;
+      --accent: #38bdf8;
+      --pvw: #22c55e;
+      --pgm: #ef4444;
+      --warn: #f59e0b;
+      --purple: #a78bfa;
+      --radius: 10px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.65;
+      font-size: 15px;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: #0d1320;
+      border-right: 1px solid var(--border);
+      padding: 24px 18px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand-badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      color: #fff;
+      font-size: 15px;
+      letter-spacing: -0.5px;
+    }
+
+    .brand-title { font-weight: 700; font-size: 16px; line-height: 1.2; }
+    .brand-sub { font-size: 12px; color: var(--text-dim); }
+
+    .nav-group { margin-bottom: 18px; }
+    .nav-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-dim);
+      margin: 0 0 8px 8px;
+    }
+
+    .nav-list { list-style: none; margin: 0; padding: 0; }
+    .nav-list a {
+      display: block;
+      padding: 6px 10px;
+      border-radius: 6px;
+      color: #cbd5e1;
+      text-decoration: none;
+      font-size: 13.5px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav-list a:hover {
+      background: rgba(56, 189, 248, 0.12);
+      color: #fff;
+    }
+
+    .main {
+      max-width: 1080px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 36px 40px 80px;
+    }
+
+    .hero {
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.14), rgba(99, 102, 241, 0.12));
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 32px;
+      margin-bottom: 32px;
+    }
+
+    .hero h1 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      letter-spacing: -0.02em;
+    }
+
+    .hero p {
+      margin: 0 0 18px;
+      color: #cbd5e1;
+      max-width: 780px;
+    }
+
+    .pill-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid var(--border);
+      color: #e2e8f0;
+    }
+    .pill.live { border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }
+    .pill.pvw { border-color: rgba(34, 197, 94, 0.5); color: #86efac; }
+    .pill.info { border-color: rgba(56, 189, 248, 0.5); color: #7dd3fc; }
+
+    section { margin-bottom: 42px; scroll-margin-top: 24px; }
+    h2 {
+      font-size: 21px;
+      margin: 0 0 14px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      color: #f8fafc;
+    }
+    h3 { font-size: 16.5px; margin: 22px 0 10px; color: #e2e8f0; }
+
+    .card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      margin: 14px 0;
+    }
+
+    .callout {
+      border-left: 3px solid var(--accent);
+      background: rgba(56, 189, 248, 0.08);
+      padding: 12px 16px;
+      border-radius: 0 8px 8px 0;
+      margin: 14px 0;
+      font-size: 14px;
+    }
+    .callout.warn {
+      border-left-color: var(--warn);
+      background: rgba(245, 158, 11, 0.08);
+    }
+
+    code {
+      font-family: var(--mono);
+      font-size: 13px;
+      background: #1e293b;
+      padding: 2px 6px;
+      border-radius: 4px;
+      color: #7dd3fc;
+    }
+
+    pre {
+      background: #0a0f18;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.55;
+      color: #e2e8f0;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 14px 0;
+      font-size: 14px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: #151f30;
+      color: #f8fafc;
+      font-weight: 600;
+      font-size: 13px;
+    }
+
+    tr:last-child td { border-bottom: none; }
+
+    kbd {
+      display: inline-block;
+      padding: 2px 7px;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      background: #1e293b;
+      border: 1px solid #475569;
+      border-bottom-width: 2px;
+      border-radius: 5px;
+      color: #f8fafc;
+    }
+
+    .steps {
+      list-style: none;
+      counter-reset: step;
+      padding: 0;
+      margin: 14px 0;
+    }
+
+    .steps li {
+      counter-increment: step;
+      position: relative;
+      padding: 12px 16px 12px 50px;
+      margin-bottom: 10px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+
+    .steps li::before {
+      content: counter(step);
+      position: absolute;
+      left: 14px;
+      top: 12px;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: rgba(56, 189, 248, 0.18);
+      border: 1px solid var(--accent);
+      color: #7dd3fc;
+      font-weight: 700;
+      font-size: 12px;
+      display: grid;
+      place-items: center;
+    }
+
+    /* Visual UI Mockup Panels (1:1 Layout Diagrams) */
+    .ui-frame {
+      background: #090d16;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      overflow: hidden;
+      margin: 18px 0;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+    }
+
+    .ui-chrome {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      background: #131b2b;
+      border-bottom: 1px solid #263244;
+      font-size: 12px;
+      color: var(--text-dim);
+    }
+
+    .ui-dots { display: flex; gap: 6px; }
+    .ui-dots span {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #334155;
+      display: inline-block;
+    }
+    .ui-dots span:nth-child(1) { background: #ef4444; }
+    .ui-dots span:nth-child(2) { background: #f59e0b; }
+    .ui-dots span:nth-child(3) { background: #22c55e; }
+
+    .ui-body { padding: 16px; }
+
+    .arch-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      align-items: stretch;
+    }
+
+    .arch-box {
+      background: #121b2c;
+      border: 1px solid #2c3c54;
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 12.5px;
+    }
+    .arch-box h4 {
+      margin: 0 0 6px;
+      font-size: 13px;
+      color: #7dd3fc;
+    }
+    .arch-box ul {
+      margin: 0;
+      padding-left: 16px;
+      color: #cbd5e1;
+    }
+
+    .mixer-top {
+      display: grid;
+      grid-template-columns: 1fr 180px 1fr;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .monitor-box {
+      background: #0d1522;
+      border-radius: 8px;
+      padding: 10px;
+      border: 2px solid #334155;
+    }
+    .monitor-box.pvw { border-color: var(--pvw); }
+    .monitor-box.pgm { border-color: var(--pgm); }
+
+    .monitor-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11.5px;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+
+    .tag-pvw {
+      background: rgba(34, 197, 94, 0.2);
+      color: #86efac;
+      padding: 2px 7px;
+      border-radius: 4px;
+    }
+    .tag-pgm {
+      background: rgba(239, 68, 68, 0.22);
+      color: #fca5a5;
+      padding: 2px 7px;
+      border-radius: 4px;
+    }
+    .tag-proxy {
+      background: rgba(56, 189, 248, 0.18);
+      color: #7dd3fc;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-weight: 600;
+      font-size: 11px;
+    }
+
+    .screen-sim {
+      height: 92px;
+      border-radius: 6px;
+      background: linear-gradient(145deg, #172338, #0f172a);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      color: #94a3b8;
+      font-size: 12px;
+      border: 1px dashed #334155;
+    }
+
+    .mixer-ctrl {
+      background: #121b2c;
+      border: 1px solid #2c3c54;
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .btn-sim {
+      text-align: center;
+      padding: 7px 8px;
+      border-radius: 6px;
+      font-weight: 700;
+      font-size: 12px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #f8fafc;
+    }
+    .btn-sim.cut { background: #dc2626; border-color: #ef4444; }
+    .btn-sim.auto { background: #2563eb; border-color: #3b82f6; }
+
+    .matrix-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+
+    .cam-card {
+      background: #111927;
+      border: 1px solid #2b3a50;
+      border-radius: 8px;
+      padding: 8px;
+      font-size: 12px;
+    }
+    .cam-card.is-pvw { border-color: var(--pvw); box-shadow: inset 0 0 0 1px rgba(34, 197, 94, 0.4); }
+    .cam-card.is-pgm { border-color: var(--pgm); box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.4); }
+
+    .replay-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 12px;
+    }
+
+    .jog-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .jog-chip {
+      padding: 4px 8px;
+      border-radius: 5px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      font-size: 11.5px;
+      font-family: var(--mono);
+      color: #e2e8f0;
+    }
+
+    .screenshot-slot {
+      margin-top: 12px;
+      padding: 10px 14px;
+      border: 1px dashed #475569;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.6);
+      font-size: 12.5px;
+      color: var(--text-dim);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .wb-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+
+    .wb-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+
+    .wb-card h4 { margin: 0 0 6px; font-size: 15px; color: #7dd3fc; }
+    .wb-card p { margin: 0 0 8px; font-size: 13px; color: var(--text-dim); }
+    .wb-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+    .wb-tag {
+      font-size: 11.5px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: #1e293b;
+      color: #cbd5e1;
+      font-family: var(--mono);
+    }
+
+    .footer {
+      margin-top: 48px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--text-dim);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      .main { padding: 24px 18px 60px; }
+      .arch-grid, .mixer-top, .matrix-grid, .replay-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge">xM</div>
+        <div>
+          <div class="brand-title">xMedia 产品手册</div>
+          <div class="brand-sub">广电多机位导播 &amp; 回放工作台</div>
+        </div>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">快速入门</div>
+        <ul class="nav-list">
+          <li><a href="#overview">1. 产品概述与系统架构</a></li>
+          <li><a href="#quickstart">2. 环境启动与端口说明</a></li>
+          <li><a href="#workbenches">3. 五大工作台总览</a></li>
+        </ul>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">核心模块操作</div>
+        <ul class="nav-list">
+          <li><a href="#live-mixer">4. 导播台与多机位信号矩阵</a></li>
+          <li><a href="#monitor-stream">5. 多画面监看与推流管理</a></li>
+          <li><a href="#replay">6. 双人慢动作回放与 ASR</a></li>
+          <li><a href="#playback-mam">7. 录像检索、剪辑与媒资库</a></li>
+          <li><a href="#create">8. 创作工坊与直播图文包装</a></li>
+          <li><a href="#system-ai">9. 系统配置、插件市场与 AI Copilot</a></li>
+        </ul>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">参考与排障</div>
+        <ul class="nav-list">
+          <li><a href="#shortcuts">10. 快捷键速查表</a></li>
+          <li><a href="#faq">11. 常见问题与排障指南</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="hero">
+        <h1>xMedia 广电级直播导播与慢动作回放系统</h1>
+        <p>
+          面向赛事直播、演播室多机位制作与广电媒资管理的一体化 Web 工作台。集成了
+          MediaMTX 极低延迟拉流与录制、伴生代理流预览（<code>_proxy</code>）、PVW/PGM 导播切换、
+          EVS 风格双人慢动作回放、实时语音转写与 AI Copilot 智能控制。
+        </p>
+        <div class="pill-row">
+          <span class="pill info">Host Web 端口 :3092</span>
+          <span class="pill pvw">PVW 预监 · 伴生代理流加速</span>
+          <span class="pill live">PGM 播出 · CUT / AUTO 无缝切换</span>
+          <span class="pill">5 大工作台 · 12 个功能模块</span>
+        </div>
+      </header>
+
+      <!-- 1. 产品概述与系统架构 -->
+      <section id="overview">
+        <h2>1. 产品概述与系统架构</h2>
+        <p>
+          xMedia 采用前后端分离的插件化工作台架构：后端 Host（<code>@xmedia/host</code>）负责设备调度、
+          FFmpeg 编解码任务、MediaMTX 流媒体控制、OBS WebSocket 桥接与本地媒资索引；前端 Web 工作台
+          （<code>@xmedia/web</code>）通过低延迟 WebRTC WHEP / HLS 播放与 JSON-RPC 通信，实现浏览器内零插件导播。
+        </p>
+
+        <div class="ui-frame">
+          <div class="ui-chrome">
+            <div class="ui-dots"><span></span><span></span><span></span></div>
+            <div>图 1 · xMedia 系统数据流架构示意图</div>
+            <div>WebRTC WHEP &lt; 250ms</div>
+          </div>
+          <div class="ui-body">
+            <div class="arch-grid">
+              <div class="arch-box">
+                <h4>1. 信号采集与推流源</h4>
+                <ul>
+                  <li>4K HEVC / H.264 摄像机</li>
+                  <li>RTMP / RTSP / SRT 编码器</li>
+                  <li>测试信号与本地文件推流</li>
+                  <li>自动生成 <code>_proxy</code> 代理流</li>
+                </ul>
+              </div>
+              <div class="arch-box">
+                <h4>2. MediaMTX 流媒体核心</h4>
+                <ul>
+                  <li>API 控制面 <code>:9997</code></li>
+                  <li>WebRTC WHEP <code>:8889</code></li>
+                  <li>HLS / fMP4 <code>:8888</code></li>
+                  <li>RTSP <code>:8554</code> / RTMP <code>:1935</code></li>
+                </ul>
+              </div>
+              <div class="arch-box">
+                <h4>3. xMedia Host 引擎</h4>
+                <ul>
+                  <li>Web &amp; RPC 服务 <code>:3092</code></li>
+                  <li>OBS WebSocket 桥接 <code>:4455</code></li>
+                  <li>录像切片、转码与媒资库</li>
+                  <li>AI Copilot 指令编排</li>
+                </ul>
+              </div>
+              <div class="arch-box">
+                <h4>4. 浏览器工作台</h4>
+                <ul>
+                  <li>直播导播台（PVW / PGM）</li>
+                  <li>双人慢动作回放台</li>
+                  <li>多画面墙 &amp; 媒资剪辑</li>
+                  <li>图文包装 &amp; 插件扩展</li>
+                </ul>
+              </div>
+            </div>
+            <div class="screenshot-slot">
+              <span>实机截图预留槽位：<code>./screenshots/01-overview.png</code>（接入实机浏览器自动化或桌面控制后可直接替换为 <code>&lt;img&gt;</code>）</span>
+              <span>1:1 架构视图</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 环境启动与端口说明 -->
+      <section id="quickstart">
+        <h2>2. 环境启动与端口说明</h2>
+        <ol class="steps">
+          <li>
+            <strong>构建前端静态资源</strong>：在项目根目录执行构建命令，将 TypeScript 模块编译至
+            <code>product/xmedia/apps/web/dist/</code>，确保所有插件加载最新版本。
+            <pre>pnpm --filter @xmedia/web build</pre>
+          </li>
+          <li>
+            <strong>启动 xMedia Host 与流媒体服务</strong>：启动后 Host 将监听本地 <code>3092</code> 端口并自动托管前端页面与 API。
+            <pre>pnpm --filter @xmedia/host start</pre>
+          </li>
+          <li>
+            <strong>打开浏览器访问工作台</strong>：在 Chrome / Edge 中打开 <code>localhost:3092</code>，首次进入默认定位到“直播与推流台”。
+          </li>
+          <li>
+            <strong>校验服务连通性</strong>：在左侧导航进入“系统与扩展 → MediaMTX 配置”，确认 MediaMTX API（<code>:9997</code>）与推流通道处于在线状态。
+          </li>
+        </ol>
+
+        <table>
+          <thead>
+            <tr>
+              <th>服务组件</th>
+              <th>默认端口</th>
+              <th>协议 / 用途</th>
+              <th>备注</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>xMedia Host Web &amp; RPC</td>
+              <td><code>3092</code></td>
+              <td>HTTP / WebSocket</td>
+              <td>浏览器主入口及前后端控制指令</td>
+            </tr>
+            <tr>
+              <td>MediaMTX REST API</td>
+              <td><code>9997</code></td>
+              <td>HTTP JSON</td>
+              <td>流状态查询、动态路径管理与配置热更新</td>
+            </tr>
+            <tr>
+              <td>MediaMTX WebRTC (WHEP)</td>
+              <td><code>8889</code></td>
+              <td>HTTP / WebRTC</td>
+              <td>导播台、多画面墙与回放台的极低延迟播放</td>
+            </tr>
+            <tr>
+              <td>MediaMTX HLS / RTSP / RTMP</td>
+              <td><code>8888</code> / <code>8554</code> / <code>1935</code></td>
+              <td>拉流与推流接入</td>
+              <td>兼容标准广电推流器、FFmpeg 与播放器</td>
+            </tr>
+            <tr>
+              <td>OBS WebSocket（可选）</td>
+              <td><code>4455</code></td>
+              <td>WebSocket</td>
+              <td>用于导播台直连外部 OBS 场景切换与混音同步</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- 3. 五大工作台总览 -->
+      <section id="workbenches">
+        <h2>3. 五大工作台与 12 模块总览</h2>
+        <p>顶部一级导航栏将所有功能按制播流程划分为 5 大工作台，右上角常驻 AI Copilot 抽屉入口：</p>
+
+        <div class="wb-grid">
+          <div class="wb-card">
+            <h4>1. 直播与推流台</h4>
+            <p>负责直播推流发起、多机位导播切换、多画面墙监看与流通道管理。</p>
+            <div class="wb-tags">
+              <span class="wb-tag">live</span>
+              <span class="wb-tag">mixer</span>
+              <span class="wb-tag">monitor</span>
+              <span class="wb-tag">stream</span>
+            </div>
+          </div>
+          <div class="wb-card">
+            <h4>2. 慢动作回放台</h4>
+            <p>提供双人分工回放、多机位绝对时间戳同步、慢速播放与实时字幕。</p>
+            <div class="wb-tags">
+              <span class="wb-tag">replay</span>
+              <span class="wb-tag">asr</span>
+            </div>
+          </div>
+          <div class="wb-card">
+            <h4>3. 录像检索与剪辑</h4>
+            <p>支持录制文件回看、时间线打点粗剪以及媒资资产入库检索。</p>
+            <div class="wb-tags">
+              <span class="wb-tag">player</span>
+              <span class="wb-tag">mam</span>
+            </div>
+          </div>
+          <div class="wb-card">
+            <h4>4. 创作工坊</h4>
+            <p>集成轻量视频编排工作室与实时比分牌、字幕条等图文包装叠加。</p>
+            <div class="wb-tags">
+              <span class="wb-tag">studio</span>
+              <span class="wb-tag">livecg</span>
+            </div>
+          </div>
+          <div class="wb-card">
+            <h4>5. 系统与扩展</h4>
+            <p>管理插件市场扩展能力以及 MediaMTX 底层流媒体配置参数。</p>
+            <div class="wb-tags">
+              <span class="wb-tag">market</span>
+              <span class="wb-tag">mtxconfig</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 导播台与多机位信号矩阵 -->
+      <section id="live-mixer">
+        <h2>4. 导播台（Mixer）与多机位信号矩阵</h2>
+        <p>
+          导播台采用经典广电 <strong>PVW（预监）+ PGM（播出）</strong> 双监看结构，并在底层优先路由伴生
+          <code>_proxy</code> 代理流（例如主源为 4K HEVC 时自动以轻量 H.264 代理流预览），在保证极低 CPU 占用的同时避免浏览器黑屏。
+        </p>
+
+        <div class="ui-frame">
+          <div class="ui-chrome">
+            <div class="ui-dots"><span></span><span></span><span></span></div>
+            <div>图 2 · 导播台（Mixer）PVW / PGM 与多机位信号矩阵界面示意</div>
+            <div>代理流预监：已启用</div>
+          </div>
+          <div class="ui-body">
+            <div class="mixer-top">
+              <div class="monitor-box pvw">
+                <div class="monitor-head">
+                  <span class="tag-pvw">PVW 预监 · cam2</span>
+                  <span class="tag-proxy">代理流预监 · cam2_proxy</span>
+                </div>
+                <div class="screen-sim">
+                  <strong>CAM 2 · 全景机位</strong>
+                  <span>WHEP 低延迟预监画面（绿色边框）</span>
+                </div>
+              </div>
+
+              <div class="mixer-ctrl">
+                <div class="btn-sim cut">CUT 硬切</div>
+                <div class="btn-sim auto">AUTO 转场 (500ms)</div>
+                <div class="btn-sim">T-Bar / 转场样式</div>
+                <div style="font-size: 11px; color: #94a3b8; text-align: center;">
+                  已防快速连点重入冲突
+                </div>
+              </div>
+
+              <div class="monitor-box pgm">
+                <div class="monitor-head">
+                  <span class="tag-pgm">PGM 播出 · cam1</span>
+                  <span class="tag-proxy">代理流预监 · cam1_proxy</span>
+                </div>
+                <div class="screen-sim">
+                  <strong>CAM 1 · 主机位 ON AIR</strong>
+                  <span>当前播出信号（红色边框）</span>
+                </div>
+              </div>
+            </div>
+
+            <div style="font-size: 12px; color: #94a3b8; margin-bottom: 8px;">
+              多机位信号矩阵（单击进 PVW · 双击直接切 PGM）
+            </div>
+            <div class="matrix-grid">
+              <div class="cam-card is-pgm">
+                <strong>cam1</strong> <span class="tag-pgm">PGM</span>
+                <div style="color:#94a3b8; font-size:11px; margin-top:4px;">4K HEVC + 代理流</div>
+              </div>
+              <div class="cam-card is-pvw">
+                <strong>cam2</strong> <span class="tag-pvw">PVW</span>
+                <div style="color:#94a3b8; font-size:11px; margin-top:4px;">1080p60 + 代理流</div>
+              </div>
+              <div class="cam-card">
+                <strong>cam3</strong>
+                <div style="color:#94a3b8; font-size:11px; margin-top:4px;">特写机位 · 就绪</div>
+              </div>
+              <div class="cam-card">
+                <strong>cam4</strong>
+                <div style="color:#94a3b8; font-size:11px; margin-top:4px;">底线机位 · 就绪</div>
+              </div>
+            </div>
+
+            <div class="screenshot-slot">
+              <span>实机截图预留槽位：<code>./screenshots/02-mixer.png</code></span>
+              <span>对应模块：<code>plugins/mixer.ts</code></span>
+            </div>
+          </div>
+        </div>
+
+        <h3>分步操作说明</h3>
+        <ol class="steps">
+          <li>
+            <strong>开启直播源与伴生代理流</strong>：在“直播推流（live）”页选择预设（支持 4K HEVC 直播预设与 <code>autoProxy</code> 开关），启动推流后系统会自动并行生成 <code>&lt;path&gt;_proxy</code> 流供导播台预监使用。
+          </li>
+          <li>
+            <strong>单击选择预监（PVW）</strong>：在下方“多机位信号矩阵”中<strong>单击</strong>任意机位卡片，该卡片高亮绿框并切换至左侧 PVW 监视器；操作时仅更新状态样式，不销毁卡片 DOM，确保紧接着双击能准确触发。
+          </li>
+          <li>
+            <strong>执行播出切换（PGM）</strong>：
+            <br />• 方式 A：点击中间控制区的 <strong>CUT</strong>（立即硬切）或 <strong>AUTO</strong>（按设定时长平滑转场，快速连点会自动取消前一次未完成转场计时器，防止状态错乱）。
+            <br />• 方式 B：直接在信号矩阵卡片上<strong>双击</strong>，一步将目标机位切入 PGM 播出，界面顶部反馈条会明确提示切换结果。
+          </li>
+          <li>
+            <strong>同路信号保护提示</strong>：若 PVW 与 PGM 当前指向同一路信号，点击 CUT / AUTO 时会弹出黄色提示（“PVW 与 PGM 为同一路信号，请先选择其他机位”），避免误操作无反馈。
+          </li>
+          <li>
+            <strong>混音器与 OBS 联动</strong>：在导播台下方音频面板可独立调节各路音量、静音（Mute）与 AFV（音频跟随视频）；若配置了 OBS WebSocket（<code>:4455</code>），切换场景时自动向 OBS 发送同步指令。
+          </li>
+        </ol>
+      </section>
+
+      <!-- 5. 多画面监看与推流管理 -->
+      <section id="monitor-stream">
+        <h2>5. 多画面监看（Monitor）与流通道管理（Stream）</h2>
+        <ol class="steps">
+          <li>
+            <strong>打开多画面墙</strong>：在“直播与推流台”下切换到 <strong>多画面监看（monitor）</strong>，支持 2×2、3×3、4×4 等多宫格布局，自动订阅所有在线流。
+          </li>
+          <li>
+            <strong>识别伴生代理流标识</strong>：当通道启用 <code>autoProxy</code> 时，监看窗口角标会显示“代理流预监”标签，便于快速区分主码流与预览代理流。
+          </li>
+          <li>
+            <strong>管理推流与拉流通道</strong>：在 <strong>流通道（stream）</strong> 页查看实时码率、在线人数、编码格式（H.264 / HEVC / Opus），可一键复制 WHEP / RTSP / RTMP 地址或停用异常流。
+          </li>
+        </ol>
+      </section>
+
+      <!-- 6. 双人慢动作回放与 ASR -->
+      <section id="replay">
+        <h2>6. 慢动作回放台（Replay）与实时字幕（ASR）</h2>
+        <p>
+          回放台参考广电 EVS 工作流设计，支持 <strong>PVW 打点/审看</strong> 与 <strong>PGM 播出</strong> 独立控制、
+          多机位绝对时间戳同步切角、逐帧微调（±40ms）以及回放播放列表编排。
+        </p>
+
+        <div class="ui-frame">
+          <div class="ui-chrome">
+            <div class="ui-dots"><span></span><span></span><span></span></div>
+            <div>图 3 · 慢动作回放台（Replay）操作与打点界面示意</div>
+            <div>逐帧精度：40ms (25fps)</div>
+          </div>
+          <div class="ui-body">
+            <div class="replay-grid">
+              <div class="monitor-box pvw">
+                <div class="monitor-head">
+                  <span class="tag-pvw">回放 PVW · 录像审看模式</span>
+                  <span style="color:#94a3b8;">0.5× 慢动作</span>
+                </div>
+                <div class="screen-sim">
+                  <strong>回放打点与审看窗口</strong>
+                  <span>支持 Mark In [I] / Mark Out [O] 与多机位同步切角 [1-4]</span>
+                </div>
+                <div class="jog-bar">
+                  <span class="jog-chip">-5s</span>
+                  <span class="jog-chip">-1f (,)</span>
+                  <span class="jog-chip">Play/Pause (Space)</span>
+                  <span class="jog-chip">+1f (.)</span>
+                  <span class="jog-chip">Mark In (I)</span>
+                  <span class="jog-chip">Mark Out (O)</span>
+                </div>
+              </div>
+
+              <div class="monitor-box pgm">
+                <div class="monitor-head">
+                  <span class="tag-pgm">回放 PGM · 慢动作播出</span>
+                  <span style="color:#fca5a5;">TAKE [Enter]</span>
+                </div>
+                <div class="screen-sim">
+                  <strong>播出通道 / 片段队列</strong>
+                  <span>选中精彩片段后按 Enter 以 DISSOLVE 切入播出</span>
+                </div>
+                <div class="jog-bar">
+                  <span class="jog-chip">R: -10s 0.5× 即时回放</span>
+                  <span class="jog-chip">角度同步 1 / 2 / 3 / 4</span>
+                </div>
+              </div>
+            </div>
+            <div class="screenshot-slot">
+              <span>实机截图预留槽位：<code>./screenshots/03-replay.png</code></span>
+              <span>对应模块：<code>plugins/replay.ts</code></span>
+            </div>
+          </div>
+        </div>
+
+        <h3>分步操作说明</h3>
+        <ol class="steps">
+          <li>
+            <strong>切换实时流 / 录像审看模式</strong>：点击回放台左上角模式切换按钮，在“实时监看”与“录像打点”之间切换；若当前尚未产生录像文件，系统会弹出 Toast 引导提示（不再静默无反应）。
+          </li>
+          <li>
+            <strong>快速回溯与逐帧定位</strong>：精彩瞬间发生后，按下 <kbd>R</kbd> 键自动回跳 10 秒并以 <code>0.5×</code> 慢速播放；使用 <kbd>,</kbd> / <kbd>.</kbd> 或界面上的 <code>-1f</code> / <code>+1f</code> 按钮进行 40ms 级逐帧定位。
+          </li>
+          <li>
+            <strong>标记入点与出点并入库片段</strong>：按 <kbd>I</kbd> 标记入点（Mark In）、按 <kbd>O</kbd> 标记出点（Mark Out），保存为回放片段进入右侧片段列表（Playlist）。
+          </li>
+          <li>
+            <strong>多机位同步切角</strong>：在审看或播出期间按数字键 <kbd>1</kbd>–<kbd>4</kbd>，系统依据绝对时间戳自动对齐切换至对应机位角度。
+          </li>
+          <li>
+            <strong>推送播出（TAKE）</strong>：确认片段与倍速（0.25× / 0.5× / 0.75× / 1×）后，点击 <strong>TAKE</strong> 或按 <kbd>Enter</kbd> 以溶解转场（DISSOLVE）送入 PGM。
+          </li>
+          <li>
+            <strong>开启实时字幕（ASR）</strong>：切换到同工作台下的 <strong>ASR 语音转写</strong>，选择输入音频通道即可实时生成带时间戳的字幕文本，用于赛后检索或图文叠加。
+          </li>
+        </ol>
+      </section>
+
+      <!-- 7. 录像检索、剪辑与媒资库 -->
+      <section id="playback-mam">
+        <h2>7. 录像检索（Player）与媒资库（MAM）</h2>
+        <ol class="steps">
+          <li>
+            <strong>按时间线检索录像（Player）</strong>：在“录像检索与剪辑 → 录像播放器”中选择机位与日期区间，拖拽时间轴即可定位历史画面并导出指定时间段片段。
+          </li>
+          <li>
+            <strong>媒资库检索与预览（MAM）</strong>：在 <strong>媒资管理（mam）</strong> 中浏览已录制文件、回放片段与导出的成片，支持按关键词、机位标签过滤，点击卡片可预览播放、下载或执行删除。
+          </li>
+          <li>
+            <strong>安全反馈机制</strong>：在媒资库点击预览、删除或导出按钮时，若目标文件正在写入或缺失，界面会给出明确状态反馈，杜绝点击无反应。
+          </li>
+        </ol>
+      </section>
+
+      <!-- 8. 创作工坊与直播图文包装 -->
+      <section id="create">
+        <h2>8. 创作工坊（Studio）与直播图文包装（LiveCG）</h2>
+        <ol class="steps">
+          <li>
+            <strong>直播图文包装（LiveCG）</strong>：在“创作工坊 → 图文包装”中选择内置模板（赛事比分牌、下三分之一字幕条、角标 Logo），实时编辑文字、比分与配色后点击“上屏 / 下屏”推送至叠加层。
+          </li>
+          <li>
+            <strong>轻量视频编排（Studio）</strong>：在 <strong>创作工坊（studio）</strong> 中组合多个录像片段、字幕与转场，快速生成赛后集锦并自动归档至媒资库。
+          </li>
+        </ol>
+      </section>
+
+      <!-- 9. 系统配置、插件市场与 AI Copilot -->
+      <section id="system-ai">
+        <h2>9. 系统配置、插件市场与 AI Copilot</h2>
+        <ol class="steps">
+          <li>
+            <strong>MediaMTX 参数配置（mtxconfig）</strong>：可视化查看和调整推流协议端口、录制分段时长、路径模板与代理流策略，修改后即时生效无需手动编辑 YAML。
+          </li>
+          <li>
+            <strong>插件市场（market）</strong>：查看已加载的前端插件与状态；xMedia 前端动态加载插件时自动附加版本缓存破坏参数，升级构建后刷新页面即可生效。
+          </li>
+          <li>
+            <strong>使用 AI Copilot 智能助手</strong>：点击页面右上角 <strong>AI Copilot</strong> 按钮展开侧边抽屉，可用自然语言查询当前在线机位、排查推流异常或协助生成导播与回放操作指令。
+          </li>
+        </ol>
+      </section>
+
+      <!-- 10. 快捷键速查表 -->
+      <section id="shortcuts">
+        <h2>10. 慢动作回放快捷键速查表</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>快捷键</th>
+              <th>功能名称</th>
+              <th>适用场景</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></td>
+              <td>多机位绝对时间戳同步切角</td>
+              <td>回放台 PVW / PGM 机位切换</td>
+            </tr>
+            <tr>
+              <td><kbd>R</kbd></td>
+              <td>即时回放（回跳 -10s 并以 0.5× 播放）</td>
+              <td>赛事进球 / 关键动作发生后一键回看</td>
+            </tr>
+            <tr>
+              <td><kbd>I</kbd> / <kbd>O</kbd></td>
+              <td>Mark In（入点）/ Mark Out（出点）</td>
+              <td>录像审看模式下截取回放片段</td>
+            </tr>
+            <tr>
+              <td><kbd>,</kbd> / <kbd>.</kbd></td>
+              <td>后退 1 帧 / 前进 1 帧（±40ms）</td>
+              <td>精准定位慢动作起止画面</td>
+            </tr>
+            <tr>
+              <td><kbd>Space</kbd></td>
+              <td>播放 / 暂停</td>
+              <td>录像审看模式</td>
+            </tr>
+            <tr>
+              <td><kbd>Enter</kbd></td>
+              <td>DISSOLVE 切入 PGM 播出（TAKE）</td>
+              <td>确认片段后送出慢动作信号</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- 11. 常见问题与排障指南 -->
+      <section id="faq">
+        <h2>11. 常见问题与排障指南</h2>
+        <div class="card">
+          <h3>Q1：多机位信号矩阵单击正常，但双击没有切到 PGM？</h3>
+          <p>
+            请确认已运行 <code>pnpm --filter @xmedia/web build</code> 并强制刷新浏览器缓存。当前版本已修复单击重绘销毁 DOM 导致 <code>dblclick</code> 丢失的问题，并内置 DOM 自动化回归测试保障。
+          </p>
+        </div>
+        <div class="card">
+          <h3>Q2：4K HEVC 流在浏览器 PVW / PGM 中黑屏或卡顿？</h3>
+          <p>
+            请在“直播推流”中开启 <code>autoProxy</code> 伴生代理流选项。导播台会自动优先订阅 <code>&lt;path&gt;_proxy</code>（H.264 低码率代理流）用于浏览器预监，同时保留主码流用于高质量录制与推流。
+          </p>
+        </div>
+        <div class="card">
+          <h3>Q3：点击慢动作回放逐帧按钮或切换模式没有画面？</h3>
+          <p>
+            当目标机位尚未生成录像分段时，系统会通过顶部 Toast 明确提示当前无可用录像；请先在直播推流或 MediaMTX 配置中确认录制已开启。
+          </p>
+        </div>
+        <div class="callout warn">
+          <strong>实机截图替换说明：</strong>本文档当前内置 1:1 界面结构示意图（图 1–图 3），已在对应面板底部预留 <code>./screenshots/*.png</code> 槽位。如需替换为真实桌面截图，可在本地终端启用 <code>cua-driver</code> 或 Playwright 抓取各工作台页面并保存至 <code>docs/screenshots/</code> 目录即可。
+        </div>
+      </section>
+
+      <footer class="footer">
+        <span>xMedia Product Guide · 路径：<code>product/xmedia/docs/xmedia-product-guide.html</code></span>
+        <span>适用版本：@xmedia/web &amp; @xmedia/host 当前主线</span>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

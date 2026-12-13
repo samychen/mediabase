@@ -358,6 +358,7 @@ const plugin: UiPanelDef = {
     let renderedSourceSig = ''
     let renderedObsScenesSig = ''
     let feedbackTimer: ReturnType<typeof setTimeout> | null = null
+    let autoTransitionTimer: ReturnType<typeof setTimeout> | null = null
 
     // Audio engine state
     let standardId: LoudnessStandardId = 'ebu-r128'
@@ -1135,11 +1136,16 @@ const plugin: UiPanelDef = {
         performTake('AUTO')
         return
       }
+      if (autoTransitionTimer !== null) {
+        clearTimeout(autoTransitionTimer)
+        autoTransitionTimer = null
+      }
       const ms = Math.max(100, Math.min(3000, Number(q<HTMLInputElement>('#mx-trans-ms').value) || 450))
       const pgmStage = q<HTMLDivElement>('#mx-pgm-stage')
       pgmStage.style.transition = `opacity ${ms}ms ease`
       pgmStage.style.opacity = '0.25'
-      setTimeout(() => {
+      autoTransitionTimer = setTimeout(() => {
+        autoTransitionTimer = null
         performTake('AUTO')
         pgmStage.style.opacity = '1'
       }, Math.round(ms / 2))
@@ -1220,6 +1226,7 @@ const plugin: UiPanelDef = {
       pgmSlot.teardown()
       disconnectObs()
       if (feedbackTimer !== null) clearTimeout(feedbackTimer)
+      if (autoTransitionTimer !== null) clearTimeout(autoTransitionTimer)
       if (fallbackRaf) cancelAnimationFrame(fallbackRaf)
       if (workletBlobUrl) URL.revokeObjectURL(workletBlobUrl)
       if (audioCtx) void audioCtx.close()

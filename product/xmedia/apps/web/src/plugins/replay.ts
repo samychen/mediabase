@@ -1545,7 +1545,7 @@ const plugin: UiPanelDef = {
     })
 
     // Broadcast keyboard shortcuts (active only when Replay view is focused)
-    document.addEventListener('keydown', (e) => {
+    const onKeyDown = (e: KeyboardEvent): void => {
       if (ctx.activeView?.() !== 'replay' || isTypingTarget(e.target)) return
       if (e.key === 'i' || e.key === 'I') { markInMs = currentPvwPosMs(); paintMarkInfo(); e.preventDefault() }
       else if (e.key === 'o' || e.key === 'O') { markOutMs = currentPvwPosMs(); paintMarkInfo(); e.preventDefault() }
@@ -1558,23 +1558,24 @@ const plugin: UiPanelDef = {
         const cam = angles[Number(e.key) - 1]
         if (cam) { selectAngle(cam.path); e.preventDefault() }
       }
-    })
+    }
+    document.addEventListener('keydown', onKeyDown)
 
     // Real-time multi-operator sync via host WebSocket broadcast + lightweight poll fallback
-    ctx.on<{ playlist?: ReplayPlaylistState }>('mediamtx.replay.playlist', (payload) => {
+    const unsubPlaylist = ctx.on<{ playlist?: ReplayPlaylistState }>('mediamtx.replay.playlist', (payload) => {
       if (payload?.playlist && payload.playlist.revision >= playlist.revision) {
         applyPlaylistState(payload.playlist)
       }
     })
 
-    ctx.on<{ playout?: ReplayPlayoutStatus }>('mediamtx.replay.playout', (payload) => {
+    const unsubPlayout = ctx.on<{ playout?: ReplayPlayoutStatus }>('mediamtx.replay.playout', (payload) => {
       if (payload?.playout) {
         playoutStatus = payload.playout
         renderPlayoutBar()
       }
     })
 
-    setVisibleInterval(() => {
+    const pollHandle = setVisibleInterval(() => {
       if (ctx.activeView?.() !== 'replay') return
       void ctx.call<{ playlist?: ReplayPlaylistState }>('mediamtx.replay.playlist.get').then((res) => {
         if (res && 'playlist' in res && res.playlist && res.playlist.revision !== playlist.revision) {
@@ -1583,11 +1584,12 @@ const plugin: UiPanelDef = {
       })
     }, 2000)
 
-    document.addEventListener('visibilitychange', () => {
+    const onVisibilityChange = (): void => {
       syncMultiviewWall()
-    })
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
-    ctx.on<{ id?: string }>('xmedia:view-activated', (p) => {
+    const unsubView = ctx.on<{ id?: string }>('xmedia:view-activated', (p) => {
       if (p?.id === 'replay') {
         void refreshSources()
       } else {
@@ -1600,6 +1602,22 @@ const plugin: UiPanelDef = {
     applyTbarSpeed(100)
     renderPlayoutBar()
     void refreshSources()
+
+    ;(el as HTMLElement & { __rpCleanup?: () => void }).__rpCleanup = () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      unsubPlaylist()
+      unsubPlayout()
+      unsubView()
+      pollHandle.dispose()
+      if (toastTimer !== null) clearTimeout(toastTimer)
+      pvwSlot.teardown()
+      teardownAllPgm()
+      teardownMultiview()
+    }
+  },
+  unmount(el: HTMLElement) {
+    ;(el as HTMLElement & { __rpCleanup?: () => void }).__rpCleanup?.()
   },
 }
 

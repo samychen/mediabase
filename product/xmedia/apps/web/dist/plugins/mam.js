@@ -609,8 +609,16 @@ const plugin = {
       }
     });
     videoEl.addEventListener("timeupdate", () => drawWaveform(currentClip()));
-    q("#mam-set-in").addEventListener("click", () => {
+    const requireClip = () => {
       const clip = currentClip();
+      if (!clip) {
+        q("#mam-export-status").textContent = "当前未选中片段，请先同步 MediaMTX 录像或添加本地片段";
+        return null;
+      }
+      return clip;
+    };
+    q("#mam-set-in").addEventListener("click", () => {
+      const clip = requireClip();
       if (!clip) return;
       trimIn = Math.max(0, Math.min(trimOut - 0.5, videoEl.currentTime || 0));
       clip.startSec = Number(trimIn.toFixed(2));
@@ -619,7 +627,7 @@ const plugin = {
       drawWaveform(clip);
     });
     q("#mam-set-out").addEventListener("click", () => {
-      const clip = currentClip();
+      const clip = requireClip();
       if (!clip) return;
       const cur = videoEl.currentTime || clip.durationSec;
       trimOut = Math.max(trimIn + 0.5, cur);
@@ -629,7 +637,7 @@ const plugin = {
       drawWaveform(clip);
     });
     q("#mam-save-meta").addEventListener("click", () => {
-      const clip = currentClip();
+      const clip = requireClip();
       if (!clip) return;
       clip.tags = parseTagInput(q("#mam-edit-tags").value);
       clip.rating = Number(q("#mam-edit-rating").value) || 3;
@@ -639,7 +647,7 @@ const plugin = {
     });
     q("#mam-del-clip").addEventListener("click", () => {
       var _a2;
-      const clip = currentClip();
+      const clip = requireClip();
       if (!clip) return;
       clips = clips.filter((c) => c.id !== clip.id);
       selectedId = ((_a2 = clips[0]) == null ? void 0 : _a2.id) ?? "";
@@ -715,7 +723,7 @@ const plugin = {
       updateExportPreview(currentClip());
     });
     q("#mam-export-btn").addEventListener("click", async () => {
-      const clip = currentClip();
+      const clip = requireClip();
       if (!clip) return;
       const outPath = q("#mam-out-path").value.trim();
       const params = buildClipExportParams(clip, {
@@ -738,7 +746,7 @@ const plugin = {
       pollClipExport(jobId, String(params["output"]));
     });
     q("#mam-to-replay").addEventListener("click", async () => {
-      const clip = currentClip();
+      const clip = requireClip();
       if (!clip) return;
       const payload = buildMamReplayPayload(clip, trimIn, trimOut, 0.5);
       const res = await ctx.call("mediamtx.replay.playlist.add", payload);
