@@ -17,6 +17,7 @@ extern "C" {
 #include <libavfilter/buffersink.h>
 #include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
+#include <libavutil/audio_fifo.h>
 #include <libavutil/avutil.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
@@ -279,6 +280,8 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
   int sws_in_w = 0;
   int sws_in_h = 0;
   int sws_in_fmt = -1;
+  // Keep AAC sample timeline monotonic across source reconnects.
+  int64_t audio_pts_samples = 0;
 
   while (!cancel_.load(std::memory_order_relaxed)) {
     AVFormatContext* in_fmt = avformat_alloc_context();
@@ -340,12 +343,12 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
       continue;
     }
 
-    // Optional audio decode -> resample (48kHz stereo FLTP) -> AAC encode for input 0.
+    // Optional audio decode -> resample (48kHz stereo FLTP) -> AVAudioFifo -> AAC encode for input 0.
     int a_idx = -1;
     AVCodecContext* actx = nullptr;
     AVCodecContext* aenc = nullptr;
     SwrContext* swr = nullptr;
-    int64_t audio_pts_samples = 0;
+    AVAudioFifo* afifo = nullptr;
     if (capture_audio) {
       a_idx = av_find_best_stream(in_fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
       if (a_idx >= 0) {
@@ -366,13 +369,23 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
             if (avcodec_open2(aenc, enc, nullptr) >= 0) {
               AVChannelLayout out_layout;
               av_channel_layout_default(&out_layout, 2);
+              AVChannelLayout in_layout;
+              if (actx->ch_layout.nb_channels > 0) {
+                av_channel_layout_copy(&in_layout, &actx->ch_layout);
+              } else {
+                av_channel_layout_default(&in_layout, 2);
+              }
               swr_alloc_set_opts2(
                   &swr, &out_layout, AV_SAMPLE_FMT_FLTP, 48000,
-                  &actx->ch_layout, actx->sample_fmt, actx->sample_rate, 0, nullptr);
+                  &in_layout, actx->sample_fmt, actx->sample_rate, 0, nullptr);
               if (swr && swr_init(swr) < 0) {
                 swr_free(&swr);
               }
+              av_channel_layout_uninit(&in_layout);
               av_channel_layout_uninit(&out_layout);
+              if (swr) {
+                afifo = av_audio_fifo_alloc(AV_SAMPLE_FMT_FLTP, 2, 4096);
+              }
             } else {
               avcodec_free_context(&aenc);
             }
@@ -432,14 +445,15 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
             av_frame_unref(dec_frame);
           }
         }
-      } else if (capture_audio && a_idx >= 0 && pkt->stream_index == a_idx && actx && aenc && swr) {
+      } else if (capture_audio && a_idx >= 0 && pkt->stream_index == a_idx && actx && aenc && swr && afifo) {
         if (avcodec_send_packet(actx, pkt) >= 0) {
+          const int enc_frame_size = aenc->frame_size > 0 ? aenc->frame_size : 1024;
           while (avcodec_receive_frame(actx, a_dec) >= 0) {
             const int out_nb = static_cast<int>(av_rescale_rnd(
                 swr_get_delay(swr, actx->sample_rate) + a_dec->nb_samples,
                 48000, actx->sample_rate, AV_ROUND_UP));
             AVFrame* resampled = av_frame_alloc();
-            if (resampled) {
+            if (resampled && out_nb > 0) {
               resampled->nb_samples = out_nb;
               av_channel_layout_default(&resampled->ch_layout, 2);
               resampled->format = AV_SAMPLE_FMT_FLTP;
@@ -447,33 +461,53 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
               if (av_frame_get_buffer(resampled, 0) >= 0) {
                 const int converted = swr_convert(
                     swr, resampled->data, out_nb,
-                    const_cast<const uint8_t**>(a_dec->data), a_dec->nb_samples);
+                    const_cast<const uint8_t**>(a_dec->extended_data), a_dec->nb_samples);
                 if (converted > 0) {
-                  resampled->nb_samples = converted;
-                  resampled->pts = audio_pts_samples;
-                  audio_pts_samples += converted;
-                  if (avcodec_send_frame(aenc, resampled) >= 0) {
-                    while (avcodec_receive_packet(aenc, a_enc_pkt) >= 0) {
-                      AVPacket* cloned = av_packet_clone(a_enc_pkt);
-                      if (cloned) {
-                        const int64_t pts_ms = av_rescale_q(
-                            cloned->pts != AV_NOPTS_VALUE ? cloned->pts : audio_pts_samples,
-                            aenc->time_base, kMsTimeBase);
-                        std::lock_guard<std::mutex> alk(audio_mu_);
-                        if (audio_queue_.size() >= kMaxQueuedAudioPkts) {
-                          av_packet_free(&audio_queue_.front().pkt);
-                          audio_queue_.pop_front();
-                        }
-                        audio_queue_.push_back({cloned, pts_ms});
-                      }
-                      av_packet_unref(a_enc_pkt);
-                    }
+                  const int needed = av_audio_fifo_size(afifo) + converted;
+                  if (av_audio_fifo_realloc(afifo, needed) >= 0) {
+                    av_audio_fifo_write(afifo, reinterpret_cast<void**>(resampled->data), converted);
                   }
                 }
               }
-              av_frame_free(&resampled);
             }
+            if (resampled) av_frame_free(&resampled);
             av_frame_unref(a_dec);
+
+            // Drain fixed-size AAC frames (1024 samples @ 48kHz stereo FLTP) so
+            // heterogeneous input rates (44.1kHz, 16kHz, Opus 960) never fail encoding.
+            while (av_audio_fifo_size(afifo) >= enc_frame_size) {
+              AVFrame* enc_frame = av_frame_alloc();
+              if (!enc_frame) break;
+              enc_frame->nb_samples = enc_frame_size;
+              av_channel_layout_default(&enc_frame->ch_layout, 2);
+              enc_frame->format = AV_SAMPLE_FMT_FLTP;
+              enc_frame->sample_rate = 48000;
+              if (av_frame_get_buffer(enc_frame, 0) < 0 ||
+                  av_audio_fifo_read(afifo, reinterpret_cast<void**>(enc_frame->data), enc_frame_size) < enc_frame_size) {
+                av_frame_free(&enc_frame);
+                break;
+              }
+              enc_frame->pts = audio_pts_samples;
+              audio_pts_samples += enc_frame_size;
+              if (avcodec_send_frame(aenc, enc_frame) >= 0) {
+                while (avcodec_receive_packet(aenc, a_enc_pkt) >= 0) {
+                  AVPacket* cloned = av_packet_clone(a_enc_pkt);
+                  if (cloned) {
+                    const int64_t pts_ms = av_rescale_q(
+                        cloned->pts != AV_NOPTS_VALUE ? cloned->pts : audio_pts_samples,
+                        aenc->time_base, kMsTimeBase);
+                    std::lock_guard<std::mutex> alk(audio_mu_);
+                    if (audio_queue_.size() >= kMaxQueuedAudioPkts) {
+                      av_packet_free(&audio_queue_.front().pkt);
+                      audio_queue_.pop_front();
+                    }
+                    audio_queue_.push_back({cloned, pts_ms});
+                  }
+                  av_packet_unref(a_enc_pkt);
+                }
+              }
+              av_frame_free(&enc_frame);
+            }
           }
         }
       }
@@ -484,6 +518,7 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
     av_packet_free(&a_enc_pkt);
     av_frame_free(&dec_frame);
     av_frame_free(&a_dec);
+    if (afifo) av_audio_fifo_free(afifo);
     if (swr) swr_free(&swr);
     if (aenc) avcodec_free_context(&aenc);
     if (actx) avcodec_free_context(&actx);

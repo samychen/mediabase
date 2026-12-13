@@ -36,12 +36,15 @@ file(REMOVE_RECURSE "${work_dir}")
 file(MAKE_DIRECTORY "${work_dir}")
 
 set(sample_mp4 "${work_dir}/sample.mp4")
+# Synthesize 44.1 kHz mono AAC input so AudioExtract (16 kHz mono WAV) and
+# MultiInputComposite (48 kHz stereo AAC via AVAudioFifo) both exercise real
+# sample-rate + channel-layout resampling.
 execute_process(
     COMMAND "${_ffmpeg_bin}" -y -v error
             -f lavfi -i "testsrc2=size=320x180:rate=30:duration=1.5"
-            -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1.5"
+            -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=1.5"
             -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 15
-            -c:a aac -ar 48000 -ac 2
+            -c:a aac -ar 44100 -ac 1
             "${sample_mp4}"
     RESULT_VARIABLE gen_res
     ERROR_VARIABLE gen_err)
@@ -178,6 +181,11 @@ async function main() {
   if (!rMix.status.ok) throw new Error(`MultiInputCompositeRunner failed: ${rMix.status.error}`)
   const mixBytes = statSync(mixOut).size
   if (mixBytes < 2048) throw new Error(`MultiInputCompositeRunner FLV too small: ${mixBytes}`)
+  // Verify FLV header flags byte (offset 4) has both video (0x01) and audio (0x04) bits set.
+  const mixHdr = readFileSync(mixOut).subarray(0, 9)
+  if (mixHdr.subarray(0, 3).toString('ascii') !== 'FLV' || (mixHdr[4] & 0x05) !== 0x05) {
+    throw new Error(`MultiInputCompositeRunner FLV missing video+audio flags: 0x${mixHdr[4]?.toString(16)}`)
+  }
 
   // 4. ProgramDelayRunner (1s delay -> FLV)
   const delayOut = `${workDir}/delay.flv`
