@@ -44,6 +44,7 @@ export default defineConfig({
         'plugins/studio': resolve(__dirname, 'src/plugins/studio.ts'),
         'plugins/livecg': resolve(__dirname, 'src/plugins/livecg.ts'),
         'plugins/market': resolve(__dirname, 'src/plugins/market.ts'),
+        'plugins/ops': resolve(__dirname, 'src/plugins/ops.ts'),
         'plugins/lib/mse': resolve(__dirname, 'src/plugins/lib/mse.ts'),
         'plugins/lib/sync-math': resolve(__dirname, 'src/plugins/lib/sync-math.ts'),
         'plugins/lib/chain': resolve(__dirname, 'src/plugins/lib/chain.ts'),

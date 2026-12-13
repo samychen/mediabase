@@ -12,6 +12,7 @@
     "config.js",
     "studio.js",
     "livecg.js",
-    "market.js"
+    "market.js",
+    "ops.js"
   ]
 }
