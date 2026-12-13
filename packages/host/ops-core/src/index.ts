@@ -8,6 +8,7 @@ import { parse, z, type Schema } from '@mediabase/schema'
 import type {} from '@mediabase/api'
 import type {} from '@mediabase/log'
 import type {} from '@mediabase/tools'
+import type { AlertStatus, OpsAlert, OpsDiagnosticBundle } from './alerts.js'
 import {
   OpsGateway,
   type ExecCommandOptions,
@@ -65,6 +66,16 @@ export {
   type PortForwardPolicyOptions,
 } from './security.js'
 export {
+  AlertEngine,
+  buildDiagnosticContext,
+  type AlertEngineOptions,
+  type AlertSeverity,
+  type AlertStatus,
+  type AlertThresholds,
+  type OpsAlert,
+  type OpsDiagnosticBundle,
+} from './alerts.js'
+export {
   OpsGateway,
   type ExecCommandOptions,
   type ExecCommandResult,
@@ -97,6 +108,9 @@ export interface OpsService {
   latestMetrics(nodeId?: string): NodeMetricSample | Record<string, NodeMetricSample> | undefined
   metricsHistory(nodeId: string, limit?: number): NodeMetricSample[]
   listAudit(options?: { nodeId?: string; limit?: number }): OpsAuditEntry[]
+  listAlerts(options?: { nodeId?: string; status?: AlertStatus; limit?: number }): OpsAlert[]
+  resolveAlert(alertId: string): boolean
+  buildDiagnosticBundle(nodeId: string, recentLogs?: string[]): OpsDiagnosticBundle | null
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -183,6 +197,12 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     gateway.on('node-timeout', ({ nodeId }: { nodeId: string }) => {
       log.warn(`ops node heartbeat timeout: ${nodeId}`)
     })
+    gateway.on('alert', (alert: OpsAlert) => {
+      log.warn(`ops alert [${alert.severity}] ${alert.nodeId}/${alert.ruleId}: ${alert.message}`)
+    })
+    gateway.on('alert-resolved', (alert: OpsAlert) => {
+      log.info(`ops alert resolved ${alert.nodeId}/${alert.ruleId}`)
+    })
 
     void gateway
       .start()
@@ -261,6 +281,15 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     },
     listAudit(options?: { nodeId?: string; limit?: number }): OpsAuditEntry[] {
       return gateway ? gateway.audit.list(options) : []
+    },
+    listAlerts(options?: { nodeId?: string; status?: AlertStatus; limit?: number }): OpsAlert[] {
+      return gateway ? gateway.alerts.list(options) : []
+    },
+    resolveAlert(alertId: string): boolean {
+      return gateway ? gateway.alerts.resolveById(alertId) : false
+    },
+    buildDiagnosticBundle(nodeId: string, recentLogs?: string[]): OpsDiagnosticBundle | null {
+      return gateway ? gateway.buildDiagnosticBundle(nodeId, recentLogs) : null
     },
   }
 
@@ -361,6 +390,46 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
           limit: p.limit,
         }),
     }),
+    ctx.api.register({
+      name: 'ops.alerts.list',
+      description: '查询运维节点的告警历史与当前触发中的告警',
+      params: z.object({
+        nodeId: z.string().description('可选节点 ID 过滤'),
+        status: z.string().description('可选告警状态过滤（firing | resolved）'),
+        limit: z.number().default(100).description('返回最近条数'),
+      }),
+      handler: (p) =>
+        service.listAlerts({
+          ...(p.nodeId !== undefined ? { nodeId: p.nodeId } : {}),
+          ...(p.status === 'firing' || p.status === 'resolved' ? { status: p.status } : {}),
+          limit: p.limit,
+        }),
+    }),
+    ctx.api.register({
+      name: 'ops.alerts.resolve',
+      description: '手动确认并消除指定告警',
+      mutates: true,
+      params: z.object({
+        alertId: z.string().required().description('告警 ID'),
+      }),
+      handler: (p) => ({
+        alertId: p.alertId,
+        resolved: service.resolveAlert(p.alertId),
+      }),
+    }),
+    ctx.api.register({
+      name: 'ops.diagnose.context',
+      description: '汇总指定节点的在线状态、活跃告警、指标趋势与审计记录，用于 AI 根因诊断',
+      params: z.object({
+        nodeId: z.string().required().description('节点唯一标识'),
+        recentLogs: z.array(z.string()).description('可选附带的最近日志行'),
+      }),
+      handler: (p) => {
+        const bundle = service.buildDiagnosticBundle(p.nodeId, p.recentLogs)
+        if (!bundle) throw new RpcError(RpcCode.UNAVAILABLE, 'ops-core gateway is not enabled')
+        return bundle
+      },
+    }),
     ctx.tools.register({
       name: 'ops.status',
       description: '查看 mediabase 运维网关（ops-core）当前状态与在线节点数',
@@ -398,12 +467,42 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
           ...(typeof p['limit'] === 'number' ? { limit: p['limit'] } : {}),
         }),
     }),
+    ctx.tools.register({
+      name: 'ops.alerts.list',
+      description: '查看当前触发中或历史运维告警（CPU/内存/磁盘阈值、探针异常、心跳超时）',
+      mutates: false,
+      params: z.object({
+        nodeId: z.string().description('可选节点 ID'),
+        status: z.string().description('可选告警状态（firing | resolved）'),
+        limit: z.number().default(50).description('返回条数'),
+      }),
+      execute: (p) =>
+        service.listAlerts({
+          ...(typeof p['nodeId'] === 'string' ? { nodeId: p['nodeId'] } : {}),
+          ...(p['status'] === 'firing' || p['status'] === 'resolved' ? { status: p['status'] } : {}),
+          ...(typeof p['limit'] === 'number' ? { limit: p['limit'] } : {}),
+        }),
+    }),
+    ctx.tools.register({
+      name: 'ops.diagnose.context',
+      description: '获取指定节点的结构化故障诊断上下文（节点快照、活跃告警、指标趋势与审计记录）',
+      mutates: false,
+      params: z.object({
+        nodeId: z.string().required().description('节点唯一标识'),
+      }),
+      execute: (p) => {
+        const nodeId = typeof p['nodeId'] === 'string' ? p['nodeId'] : ''
+        const bundle = service.buildDiagnosticBundle(nodeId)
+        if (!bundle) return { error: 'ops-core gateway is not enabled' }
+        return bundle
+      },
+    }),
   ]
 
   ctx.capabilities.register({
     id: 'ops-core',
     title: '基础框架运维网关',
-    description: '跨产品共享的 TLS/mTLS 节点长连接网关、多路复用信道、时序指标、受控终端与审计能力',
+    description: '跨产品共享的 TLS/mTLS 节点长连接网关、多路复用信道、时序指标、受控终端、告警与 AI 诊断能力',
     services: ['ops'],
     api: [
       'ops.status',
@@ -415,6 +514,9 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       'ops.metrics.history',
       'ops.terminal.exec',
       'ops.audit.list',
+      'ops.alerts.list',
+      'ops.alerts.resolve',
+      'ops.diagnose.context',
     ],
   })
 

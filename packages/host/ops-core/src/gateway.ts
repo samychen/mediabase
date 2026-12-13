@@ -6,6 +6,13 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import net from 'node:net'
 import tls from 'node:tls'
+import {
+  AlertEngine,
+  buildDiagnosticContext,
+  type AlertEngineOptions,
+  type OpsAlert,
+  type OpsDiagnosticBundle,
+} from './alerts.js'
 import { verifyClientCertificate, verifyToken } from './auth.js'
 import { MetricsRingBuffer, type NodeMetricSample } from './metrics.js'
 import {
@@ -47,6 +54,7 @@ export interface OpsGatewayOptions {
   maxMetricSamplesPerNode?: number
   commandPolicy?: CommandPolicyOptions
   auditLogPath?: string
+  alerts?: AlertEngineOptions
 }
 
 export interface ExecCommandOptions {
@@ -108,6 +116,7 @@ export class OpsGateway extends EventEmitter {
   readonly metrics: MetricsRingBuffer
   readonly commandPolicy: CommandPolicy
   readonly audit: OpsAuditLog
+  readonly alerts: AlertEngine
 
   constructor(options: OpsGatewayOptions = {}) {
     super()
@@ -127,6 +136,9 @@ export class OpsGateway extends EventEmitter {
     this.audit = new OpsAuditLog(
       options.auditLogPath !== undefined ? { filePath: options.auditLogPath } : {},
     )
+    this.alerts = new AlertEngine(options.alerts)
+    this.alerts.on('alert', (alert: OpsAlert) => this.emit('alert', alert))
+    this.alerts.on('alert-resolved', (alert: OpsAlert) => this.emit('alert-resolved', alert))
   }
 
   get address(): OpsGatewayAddress | null {
@@ -396,6 +408,22 @@ export class OpsGateway extends EventEmitter {
   }
 
   /**
+   * Assemble a structured diagnostic bundle (node status, alerts, metrics trend, audit, logs)
+   * for AI Agent root-cause analysis.
+   */
+  buildDiagnosticBundle(nodeId: string, recentLogs?: string[]): OpsDiagnosticBundle {
+    return buildDiagnosticContext({
+      nodeId,
+      node: this.getNode(nodeId) ?? null,
+      latestMetrics: this.metrics.latest(nodeId) ?? null,
+      recentMetrics: this.metrics.history(nodeId, 20),
+      activeAlerts: this.alerts.activeForNode(nodeId),
+      recentAudit: this.audit.list({ nodeId, limit: 20 }),
+      ...(recentLogs !== undefined ? { recentLogs } : {}),
+    })
+  }
+
+  /**
    * Attach an already-connected transport stream (e.g. Unix socket, custom tunnel,
    * or in-memory Duplex pair in unit tests) to the gateway handshake & mux pipeline.
    */
@@ -527,6 +555,7 @@ export class OpsGateway extends EventEmitter {
               // Bind nodeId to authenticated session identity to prevent spoofing.
               const sample: NodeMetricSample = { ...parsed, nodeId: auth.nodeId }
               this.metrics.push(sample)
+              this.alerts.evaluateMetrics(sample)
               this.emit('metrics', sample)
             } catch {
               // ignore malformed metric frames
@@ -544,6 +573,7 @@ export class OpsGateway extends EventEmitter {
         }
       })
 
+      this.alerts.clearHeartbeatTimeout(auth.nodeId)
       this.emit('node-connected', { ...snapshot })
     }
 
@@ -564,6 +594,7 @@ export class OpsGateway extends EventEmitter {
         rec.snapshot.status = 'stale'
         rec.session.close()
         this.nodes.delete(nodeId)
+        this.alerts.recordHeartbeatTimeout(nodeId)
         this.emit('node-timeout', { nodeId, sessionId: rec.snapshot.sessionId })
       } else if (elapsed > this.heartbeatIntervalMs * 1.5) {
         rec.snapshot.status = 'stale'
