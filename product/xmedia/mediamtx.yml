@@ -21,6 +21,10 @@ logLevel: info
 # Docker Compose enables file logging via MTX_LOGDESTINATIONS / MTX_LOGFILE env vars.
 logDestinations: [stdout]
 
+# Increase write queue buffer from default 512 to 2048 so 4K (25-35 Mbps) bursts
+# and multi-reader fan-out do not drop packets under brief network jitter.
+writeQueueSize: 2048
+
 # The v3 API is enabled ONLY so verify.mjs can assert that a publisher really
 # arrived (path.ready). It is not used by the product's control plane.
 #
@@ -81,7 +85,8 @@ hlsVariant: mpegts
 hlsAlwaysRemux: true
 hlsSegmentDuration: 1s
 
-# SRT remote contribution / low-latency ingest
+# SRT remote contribution / low-latency ingest (supports 4K H.264 & HEVC MPEG-TS:
+# srt://<host>:8890?streamid=publish:<path>&pkt_size=1316)
 srt: true
 srtAddress: :8890
 

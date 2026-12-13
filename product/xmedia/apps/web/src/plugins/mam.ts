@@ -172,6 +172,7 @@ const plugin: UiPanelDef = {
                     <option value="9:16">9:16 竖屏 (social_9x16 · 1080×1920)</option>
                     <option value="1:1">1:1 方形 (archive_1080p · 1080×1080)</option>
                     <option value="16:9">16:9 横屏 (archive_1080p · 1920×1080)</option>
+                    <option value="16:9-4k">16:9 4K HEVC (archive_4k · 3840×2160)</option>
                   </select>
                   <span style="font-size:11px;color:var(--xm-muted)">横向焦点</span>
                   <input id="mam-focus" type="range" min="0" max="1" step="0.05" value="0.5" style="width:110px" />
@@ -607,8 +608,11 @@ const plugin: UiPanelDef = {
       }
     })
 
+    let exportUhd4k = false
     q<HTMLSelectElement>('#mam-aspect').addEventListener('change', (e) => {
-      exportAspect = (e.target as HTMLSelectElement).value as ClipAspect
+      const val = (e.target as HTMLSelectElement).value
+      exportUhd4k = val === '16:9-4k'
+      exportAspect = (exportUhd4k ? '16:9' : val) as ClipAspect
       updateExportPreview(currentClip())
     })
     q<HTMLInputElement>('#mam-focus').addEventListener('input', (e) => {
@@ -627,6 +631,7 @@ const plugin: UiPanelDef = {
         inSec: trimIn,
         outSec: trimOut,
         outputPath: outPath,
+        uhd4k: exportUhd4k,
       })
       const statusEl = q<HTMLElement>('#mam-export-status')
       statusEl.textContent = `正在提交 ${exportAspect} (${String(params['preset'])}) 离线导出任务…`

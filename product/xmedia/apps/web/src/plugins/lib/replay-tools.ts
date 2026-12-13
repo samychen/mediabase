@@ -184,7 +184,30 @@ export function attachPanZoom(
   }
 }
 
-export type ClipExportPreset = 'lossless' | 'archive_1080p' | 'social_9x16'
+export type ClipExportPreset = 'lossless' | 'archive_1080p' | 'archive_4k' | 'social_9x16'
+
+export const PROXY_STREAM_SUFFIX = '_proxy'
+
+/**
+ * Resolves the optimal live MediaMTX path for a Multiview tile:
+ * if a companion `<path>_proxy` sub-stream (e.g. 720p proxy for a 4K camera)
+ * is ready in MediaMTX, route the multiview tile to `<path>_proxy` so the
+ * browser avoids decoding 4x 4K streams simultaneously while PVW/PGM/recording
+ * remain on full-resolution `<path>`.
+ */
+export function resolveMultiviewPath(
+  path: string,
+  readyPaths?: ReadonlySet<string> | readonly string[],
+): { path: string; isProxy: boolean } {
+  if (!path || path.endsWith(PROXY_STREAM_SUFFIX) || !readyPaths) {
+    return { path, isProxy: false }
+  }
+  const proxyPath = `${path}${PROXY_STREAM_SUFFIX}`
+  const hasProxy = readyPaths instanceof Set
+    ? readyPaths.has(proxyPath)
+    : Array.isArray(readyPaths) && readyPaths.includes(proxyPath)
+  return hasProxy ? { path: proxyPath, isProxy: true } : { path, isProxy: false }
+}
 
 export interface ClipExportStatusRes {
   jobId?: string

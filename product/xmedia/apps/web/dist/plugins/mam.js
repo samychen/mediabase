@@ -72,9 +72,10 @@ function buildVerticalCropFilter(aspect, focusX = 0.5, targetWidth, targetHeight
   const h = 1080;
   return `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
 }
-function mapAspectToClipPreset(aspect, lossless = false) {
+function mapAspectToClipPreset(aspect, lossless = false, uhd4k = false) {
   if (aspect === "9:16") return "social_9x16";
   if (lossless && aspect === "16:9") return "lossless";
+  if (uhd4k && aspect === "16:9") return "archive_4k";
   return "archive_1080p";
 }
 function buildClipExportParams(clip, opts) {
@@ -83,7 +84,7 @@ function buildClipExportParams(clip, opts) {
   const durationSec = rawOut > inSec ? Number((rawOut - inSec).toFixed(3)) : Math.max(1, clip.durationSec);
   const rawOutput = (opts.outputPath ?? "").trim() || deriveAspectExportPath(clip.path, opts.aspect);
   const output = rawOutput.startsWith("/") ? rawOutput : `/tmp/xmedia-clips/${rawOutput.replace(/^\.?\//, "")}`;
-  const preset = mapAspectToClipPreset(opts.aspect, opts.lossless === true);
+  const preset = mapAspectToClipPreset(opts.aspect, opts.lossless === true, opts.uhd4k === true);
   const base = {
     jobId: `mam-export-${Date.now()}`,
     output,
@@ -308,6 +309,7 @@ const plugin = {
                     <option value="9:16">9:16 竖屏 (social_9x16 · 1080×1920)</option>
                     <option value="1:1">1:1 方形 (archive_1080p · 1080×1080)</option>
                     <option value="16:9">16:9 横屏 (archive_1080p · 1920×1080)</option>
+                    <option value="16:9-4k">16:9 4K HEVC (archive_4k · 3840×2160)</option>
                   </select>
                   <span style="font-size:11px;color:var(--xm-muted)">横向焦点</span>
                   <input id="mam-focus" type="range" min="0" max="1" step="0.05" value="0.5" style="width:110px" />
@@ -700,8 +702,11 @@ const plugin = {
         q("#mam-export-status").textContent = `导入失败：${e instanceof Error ? e.message : String(e)}`;
       }
     });
+    let exportUhd4k = false;
     q("#mam-aspect").addEventListener("change", (e) => {
-      exportAspect = e.target.value;
+      const val = e.target.value;
+      exportUhd4k = val === "16:9-4k";
+      exportAspect = exportUhd4k ? "16:9" : val;
       updateExportPreview(currentClip());
     });
     q("#mam-focus").addEventListener("input", (e) => {
@@ -717,7 +722,8 @@ const plugin = {
         aspect: exportAspect,
         inSec: trimIn,
         outSec: trimOut,
-        outputPath: outPath
+        outputPath: outPath,
+        uhd4k: exportUhd4k
       });
       const statusEl = q("#mam-export-status");
       statusEl.textContent = `正在提交 ${exportAspect} (${String(params["preset"])}) 离线导出任务…`;

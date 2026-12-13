@@ -52,6 +52,7 @@ export const BAKE_PRESETS: readonly BakePreset[] = [
   { id: '720p24', label: '720p · 24fps · 5s', width: 1280, height: 720, fps: 24, seconds: 5 },
   { id: '1080p30', label: '1080p · 30fps · 10s', width: 1920, height: 1080, fps: 30, seconds: 10 },
   { id: '1080p60', label: '1080p · 60fps · 5s', width: 1920, height: 1080, fps: 60, seconds: 5 },
+  { id: '4k30', label: '4K UHD · 30fps · 5s', width: 3840, height: 2160, fps: 30, seconds: 5 },
   { id: 'portrait30', label: '竖屏 1080×1920 · 30fps', width: 1080, height: 1920, fps: 30, seconds: 10 },
 ]
 

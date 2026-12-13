@@ -130,6 +130,15 @@ function attachPanZoom(container, target, onScaleChange) {
     }
   };
 }
+const PROXY_STREAM_SUFFIX = "_proxy";
+function resolveMultiviewPath(path, readyPaths) {
+  if (!path || path.endsWith(PROXY_STREAM_SUFFIX) || !readyPaths) {
+    return { path, isProxy: false };
+  }
+  const proxyPath = `${path}${PROXY_STREAM_SUFFIX}`;
+  const hasProxy = readyPaths instanceof Set ? readyPaths.has(proxyPath) : Array.isArray(readyPaths) && readyPaths.includes(proxyPath);
+  return hasProxy ? { path: proxyPath, isProxy: true } : { path, isProxy: false };
+}
 async function runClipExportFlow(opts) {
   const { call, markers, preset, statusEl, activate } = opts;
   const valid = markers.filter((m) => typeof m.startIso === "string" && m.startIso !== "" && m.path !== "");
@@ -314,9 +323,11 @@ async function pushPlaybackToLive(opts) {
   }
 }
 export {
+  PROXY_STREAM_SUFFIX as P,
   addClipMarker as a,
   attachPanZoom as b,
   removeClipMarker as c,
+  resolveMultiviewPath as d,
   escHtml as e,
   isTypingTarget as i,
   loadClipMarkers as l,

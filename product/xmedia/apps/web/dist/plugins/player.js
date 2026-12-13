@@ -2,10 +2,10 @@ import { startWhep, nativeHlsSupported } from "../whep.js";
 import { i as isHlsSupported, s as startHls } from "../assets/hls-DDIHzLDG.js";
 import { isSafariWebKit, MsePlayer } from "./lib/mse.js";
 import { chainOffsetMs } from "./lib/chain.js";
-import { t as tuneWhepLowLatency } from "../assets/media-slot-DoZfQ60D.js";
+import { t as tuneWhepLowLatency } from "../assets/media-slot-rY2Kp8Tb.js";
 import { SYNC_MAX_SLOTS, firstFreeSlot, locateInChain, syncRange, chainSeconds, parseSyncPayload, locateInSlot } from "./lib/sync-math.js";
 import { b as fmtDur, a as fmtClock } from "../assets/_lib-Bu1zt2Zh.js";
-import { l as loadClipMarkers, r as runClipExportFlow, a as addClipMarker, i as isTypingTarget, b as attachPanZoom, p as pushPlaybackToLive, c as removeClipMarker } from "../assets/replay-tools-C0Y7udJE.js";
+import { l as loadClipMarkers, r as runClipExportFlow, a as addClipMarker, i as isTypingTarget, b as attachPanZoom, p as pushPlaybackToLive, c as removeClipMarker } from "../assets/replay-tools-BY9mRjuB.js";
 import "../assets/preload-helper-BbOs9S9B.js";
 const SYNC_DEADBAND_S = 0.08;
 const HARD_SEEK_S = 1.5;
@@ -91,6 +91,7 @@ const plugin = {
           <select id="sy-export-preset" class="btn" title="剪辑导出预设模板">
             <option value="lossless">无损快剪 (lossless)</option>
             <option value="archive_1080p">1080p 归档 (archive_1080p)</option>
+            <option value="archive_4k">4K HEVC 归档 (archive_4k)</option>
             <option value="social_9x16">竖屏 9:16 (social_9x16)</option>
           </select>
           <button id="sy-export-selected" class="btn" type="button">✂️ 导出选中 / 合成集锦</button>
@@ -718,7 +719,7 @@ const plugin = {
     };
     const syExportPreset = () => {
       const v = $id("sy-export-preset").value;
-      return v === "archive_1080p" || v === "social_9x16" ? v : "lossless";
+      return v === "archive_1080p" || v === "archive_4k" || v === "social_9x16" ? v : "lossless";
     };
     $id("sy-export-selected").addEventListener("click", () => {
       const checkedIds = Array.from(el.querySelectorAll("input[data-sy-chk]:checked")).map((c) => c.dataset.syChk).filter((x) => Boolean(x));

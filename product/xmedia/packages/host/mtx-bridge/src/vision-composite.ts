@@ -71,7 +71,7 @@ export function buildVisionCompositeArgs(opts: BuildCompositeArgsOptions): strin
     throw new RpcError(RpcCode.INVALID_PARAMS, '导播台合成推流至少需要 1 路输入源')
   }
   const fps = Math.max(15, Math.min(60, Math.round(opts.fps ?? 30)))
-  const bitrateKbps = Math.max(500, Math.min(20000, Math.round(opts.videoBitrateKbps ?? 4000)))
+  const bitrateKbps = Math.max(500, Math.min(50000, Math.round(opts.videoBitrateKbps ?? 4000)))
 
   const args: string[] = ['-hide_banner', '-loglevel', 'warning', '-nostdin']
   for (const url of opts.inputUrls) {
@@ -328,7 +328,7 @@ export class VisionCompositeRouter {
     const engState = xmedia?.engineState()
     if (xmedia && engState?.running) {
       const fps = Math.max(15, Math.min(60, Math.round(opts.fps ?? 30)))
-      const bitrateKbps = Math.max(500, Math.min(20000, Math.round(opts.videoBitrateKbps ?? 4000)))
+      const bitrateKbps = Math.max(500, Math.min(50000, Math.round(opts.videoBitrateKbps ?? 4000)))
       const jobId = `mixer-${randomUUID().slice(0, 8)}`
       const startedAt = new Date().toISOString()
 

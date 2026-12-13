@@ -141,7 +141,20 @@ describe('MAM clip library filtering, waveform & 9:16 vertical export', () => {
 
     expect(mapAspectToClipPreset('9:16')).toBe('social_9x16')
     expect(mapAspectToClipPreset('16:9', true)).toBe('lossless')
+    expect(mapAspectToClipPreset('16:9', false, true)).toBe('archive_4k')
     expect(mapAspectToClipPreset('1:1')).toBe('archive_1080p')
+
+    const params4k = buildClipExportParams(sampleClips[0]!, {
+      aspect: '16:9',
+      uhd4k: true,
+      inSec: 12,
+      outSec: 20,
+    })
+    expect(params4k).toMatchObject({
+      preset: 'archive_4k',
+      startSec: 12,
+      durationSec: 8,
+    })
 
     const params = buildClipExportParams(sampleClips[0]!, {
       aspect: '9:16',

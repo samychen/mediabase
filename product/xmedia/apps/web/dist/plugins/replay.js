@@ -1,7 +1,7 @@
 import { chainOffsetMs, chainTotalMs, chainLocate } from "./lib/chain.js";
-import { M as MediaSlot } from "../assets/media-slot-DoZfQ60D.js";
+import { M as MediaSlot } from "../assets/media-slot-rY2Kp8Tb.js";
 import { b as fmtDur } from "../assets/_lib-Bu1zt2Zh.js";
-import { r as runClipExportFlow, i as isTypingTarget, e as escHtml } from "../assets/replay-tools-C0Y7udJE.js";
+import { r as runClipExportFlow, i as isTypingTarget, P as PROXY_STREAM_SUFFIX, d as resolveMultiviewPath, e as escHtml } from "../assets/replay-tools-BY9mRjuB.js";
 import { instantReplayTargetMs, chainPosToEpochMs, epochMsToChainPos, fmtTimecode } from "./lib/sync-math.js";
 import { s as setVisibleInterval } from "../assets/visible-interval-CLURG5pc.js";
 import "../whep.js";
@@ -364,6 +364,7 @@ const plugin = {
                 <select id="rp-export-preset" class="btn" style="flex:1; font-size:12px; padding:5px 8px">
                   <option value="lossless">无损快剪 (lossless)</option>
                   <option value="archive_1080p">1080p 归档 (archive_1080p)</option>
+                  <option value="archive_4k">4K HEVC 归档 (archive_4k)</option>
                   <option value="social_9x16">竖屏 9:16 (social_9x16)</option>
                 </select>
                 <button id="rp-export-pl" class="btn" type="button" style="font-size:12px; padding:5px 10px">✂️ 导出播单集锦</button>
@@ -379,6 +380,7 @@ const plugin = {
     let multiviewEnabled = sessionStorage.getItem(MULTIVIEW_STORAGE_KEY) === "1";
     let endpoints = { hls: null, webrtc: null, playback: null };
     let angles = [];
+    let readyProxyPaths = /* @__PURE__ */ new Set();
     let pvwAnglePath = null;
     let pvwMode = "recording";
     const pvwSlot = new MediaSlot();
@@ -828,12 +830,16 @@ const plugin = {
         return;
       }
       grid.style.display = "";
-      const nextKey = top4.map((a) => `${a.path}:${a.ready ? "1" : "0"}`).join("|");
+      const resolvedList = top4.map((a) => ({
+        cam: a,
+        resolved: resolveMultiviewPath(a.path, readyProxyPaths)
+      }));
+      const nextKey = resolvedList.map(({ cam, resolved }) => `${cam.path}:${cam.ready ? "1" : "0"}:${resolved.path}`).join("|");
       const activeItem = playlist.items.find((i) => i.id === playlist.activeItemId);
       if (nextKey !== mvPathsKey) {
         teardownMultiview();
         mvPathsKey = nextKey;
-        top4.forEach((cam, idx) => {
+        resolvedList.forEach(({ cam, resolved }, idx) => {
           const tile = document.createElement("div");
           tile.className = "rp-mv-tile";
           tile.dataset.mvCam = cam.path;
@@ -844,7 +850,8 @@ const plugin = {
           leftChip.textContent = `[${idx + 1}] ${cam.label} · ${cam.path}`;
           const rightChip = document.createElement("span");
           rightChip.className = "rp-hud-chip";
-          rightChip.textContent = cam.ready ? "WHEP" : "IDLE";
+          const proxyTag = resolved.isProxy ? "PROXY " : "";
+          rightChip.textContent = cam.ready ? `${proxyTag}WHEP` : "IDLE";
           overlay.append(leftChip, rightChip);
           tile.appendChild(overlay);
           tile.addEventListener("click", () => selectAngle(cam.path));
@@ -852,12 +859,12 @@ const plugin = {
           if (cam.ready) {
             const slot = new MediaSlot();
             mvSlots.set(cam.path, slot);
-            slot.attachLive(tile, overlay, cam.path, endpoints, {
+            slot.attachLive(tile, overlay, resolved.path, endpoints, {
               onTransport: (proto) => {
-                rightChip.textContent = slot.fps > 0 ? `${proto} ${slot.fps.toFixed(0)}fps` : proto;
+                rightChip.textContent = slot.fps > 0 ? `${proxyTag}${proto} ${slot.fps.toFixed(0)}fps` : `${proxyTag}${proto}`;
               },
               onFps: (fps) => {
-                rightChip.textContent = `${slot.transport} ${fps.toFixed(0)}fps`;
+                rightChip.textContent = `${proxyTag}${slot.transport} ${fps.toFixed(0)}fps`;
               },
               onError: () => {
                 rightChip.textContent = "OFFLINE";
@@ -1029,21 +1036,29 @@ const plugin = {
       }
       if (plRes && "playlist" in plRes && plRes.playlist) applyPlaylistState(plRes.playlist);
       const pathMap = /* @__PURE__ */ new Map();
+      const nextProxies = /* @__PURE__ */ new Set();
       const rawPaths = Array.isArray(pathsRes == null ? void 0 : pathsRes.paths) ? pathsRes.paths : [];
-      rawPaths.forEach((p, i) => {
-        if (p.name === "pgm-replay") return;
+      let camIdx = 0;
+      for (const p of rawPaths) {
+        if (p.name === "pgm-replay") continue;
+        if (p.name.endsWith(PROXY_STREAM_SUFFIX)) {
+          if (p.ready) nextProxies.add(p.name);
+          continue;
+        }
+        camIdx += 1;
         pathMap.set(p.name, {
           path: p.name,
-          label: `CAM ${i + 1}`,
+          label: `CAM ${camIdx}`,
           ready: Boolean(p.ready),
           record: Boolean(p.record),
           hasRecordings: false,
           entries: []
         });
-      });
+      }
+      readyProxyPaths = nextProxies;
       const rawRecs = Array.isArray(recRes == null ? void 0 : recRes.recordings) ? recRes.recordings : [];
       for (const r of rawRecs) {
-        if (!(r == null ? void 0 : r.name) || r.name === "pgm-replay") continue;
+        if (!(r == null ? void 0 : r.name) || r.name === "pgm-replay" || r.name.endsWith(PROXY_STREAM_SUFFIX)) continue;
         const existing = pathMap.get(r.name);
         if (existing) {
           existing.hasRecordings = true;
@@ -1292,7 +1307,7 @@ const plugin = {
         createdAt: it.updatedAt
       }));
       const v = $id("rp-export-preset").value;
-      const preset = v === "archive_1080p" || v === "social_9x16" ? v : "lossless";
+      const preset = v === "archive_1080p" || v === "archive_4k" || v === "social_9x16" ? v : "lossless";
       void runClipExportFlow({
         call: ctx.call,
         markers,

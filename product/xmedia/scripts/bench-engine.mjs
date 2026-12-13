@@ -31,6 +31,8 @@ const CONCURRENCY = Math.max(1, Number(readOpt('--concurrency', '4')) || 4)
 const MAX_CLIP_SLOTS = readOpt('--max-clip-slots', '')
 const hwOnly = hasFlag('--hw-only')
 const swOnly = hasFlag('--sw-only')
+const run4k = hasFlag('--4k')
+const only4k = hasFlag('--4k-only')
 const modes = hwOnly ? [false] : swOnly ? [true] : [false, true]
 
 function resolveFfmpeg() {
@@ -60,15 +62,19 @@ function parseTimeL(stderr) {
   const user = stderr.match(/([\d.]+)\s+user/)?.[1]
   const sys = stderr.match(/([\d.]+)\s+sys/)?.[1]
   const rss = stderr.match(/(\d+)\s+maximum resident set size/)?.[1]
-  const vtFailed = /h264_videotoolbox.*cannot create compression session|avcodec_open2 failed for "h264_videotoolbox"/.test(stderr)
+  const vtFailed = /(h264|hevc)_videotoolbox.*cannot create compression session|avcodec_open2 failed for "(h264|hevc)_videotoolbox"/.test(stderr)
+  const hevcFallbackH264 = /falling back to 4K H\.264/.test(stderr)
   const usedLibx264 = /\[libx264 @/.test(stderr)
+  const usedLibx265 = /\[libx265 @|x265 \[info\]/.test(stderr)
   return {
     realSec: real ? Number(real) : 0,
     userSec: user ? Number(user) : 0,
     sysSec: sys ? Number(sys) : 0,
     peakRssMB: rss ? Number(rss) / (1024 * 1024) : 0,
     vtFailed,
+    hevcFallbackH264,
     usedLibx264,
+    usedLibx265,
   }
 }
 
@@ -104,8 +110,11 @@ function runScenario({ name, mediaSec, jobs, pollVerb, stopAfterMs = 0, forceSw 
       const bytes = jobs.reduce((acc, j) => {
         try { return acc + statSync(j.out).size } catch { return acc }
       }, 0)
-      let encoderNote = forceSw ? 'libx264 (forced)' : 'VT-hw'
-      if (!forceSw && stats.vtFailed) encoderNote = 'libx264 (VT fallback)'
+      const swName = name.includes('HEVC') ? 'libx265' : 'libx264'
+      let encoderNote = forceSw ? `${swName} (forced)` : 'VT-hw'
+      if (stats.hevcFallbackH264) encoderNote = 'libx264 (HEVC->H264 fallback)'
+      else if (!forceSw && stats.vtFailed) encoderNote = `${swName} (VT fallback)`
+      else if (!forceSw && stats.usedLibx265) encoderNote = 'libx265'
       else if (!forceSw && stats.usedLibx264) encoderNote = 'libx264'
       if (name.includes('copy')) encoderNote = 'stream-copy'
       resolvePromise({
@@ -182,20 +191,21 @@ async function main() {
     console.log(`Bridge: ${BRIDGE}`)
     console.log(`Slots:  ${MAX_CLIP_SLOTS || 'default (2)'} | Concurrent clip burst: ${CONCURRENCY}\n`)
 
-    execFileSync(
-      ffmpeg,
-      [
-        '-y', '-v', 'error',
-        '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30:duration=4',
-        '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=4',
-        '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30',
-        '-c:a', 'aac', '-ar', '48000', '-ac', '2',
-        src,
-      ],
-      { stdio: 'inherit' },
-    )
-
     const results = []
+
+    if (!only4k) {
+      execFileSync(
+        ffmpeg,
+        [
+          '-y', '-v', 'error',
+          '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30:duration=4',
+          '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=4',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30',
+          '-c:a', 'aac', '-ar', '48000', '-ac', '2',
+          src,
+        ],
+        { stdio: 'inherit' },
+      )
 
     for (const forceSw of modes) {
       const out = join(workDir, `clip1080p_${forceSw ? 'sw' : 'hw'}.mp4`)
@@ -280,6 +290,76 @@ async function main() {
         stopAfterMs: 3200,
         jobs: [{ id: 'd1', out, cmd: `publish.start\td1\t${src}\t${out}\tflv\tcopy\tcopy\t1\t{"delaySec":2}` }],
       }))
+    }
+    }
+
+    if (run4k || only4k) {
+      const src4k = join(workDir, 'src_4k.mp4')
+      execFileSync(
+        ffmpeg,
+        [
+          '-y', '-v', 'error',
+          '-f', 'lavfi', '-i', 'testsrc2=size=3840x2160:rate=30:duration=2',
+          '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=2',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30',
+          '-c:a', 'aac', '-ar', '48000', '-ac', '2',
+          src4k,
+        ],
+        { stdio: 'inherit' },
+      )
+
+      for (const forceSw of modes) {
+        const out = join(workDir, `clip4k_${forceSw ? 'sw' : 'hw'}.mp4`)
+        results.push(await runScenario({
+          name: '6. ClipExport 4K HEVC (2s)',
+          mediaSec: 2,
+          pollVerb: 'clip.status',
+          forceSw,
+          maxWaitMs: 120000,
+          jobs: [{ id: 'c4k1', out, cmd: `clip.export\tc4k1\t${JSON.stringify([src4k])}\t${out}\tarchive_4k\t{}` }],
+        }))
+      }
+
+      for (const forceSw of modes) {
+        const jobs = [0, 1].map((i) => {
+          const out = join(workDir, `conc4k_${i}_${forceSw ? 'sw' : 'hw'}.mp4`)
+          return {
+            id: `cc4k${i}`,
+            out,
+            cmd: `clip.export\tcc4k${i}\t${JSON.stringify([src4k])}\t${out}\tarchive_4k\t{}`,
+          }
+        })
+        results.push(await runScenario({
+          name: '7. 2x Concurrent ClipExport 4K HEVC (2x2s)',
+          mediaSec: 4,
+          pollVerb: 'clip.status',
+          forceSw,
+          maxWaitMs: 180000,
+          jobs,
+        }))
+      }
+
+      for (const forceSw of modes) {
+        const out = join(workDir, `mix4k_${forceSw ? 'sw' : 'hw'}.flv`)
+        const opts = JSON.stringify({
+          multiInput: true,
+          extraInputs: [src4k],
+          filterComplex: '[0:v]scale=960:540[v0];[1:v]scale=960:540[v1];[v0][v1]hstack=inputs=2[vout]',
+          width: 1920,
+          height: 540,
+          fps: 30,
+          videoBitrate: 6000,
+        })
+        results.push(await runScenario({
+          name: '8. MultiInputComposite 2x4K->1080p+AAC (3s)',
+          mediaSec: 3,
+          pollVerb: 'publish.status',
+          forceSw,
+          stopAfterMs: 3000,
+          maxWaitMs: 60000,
+          jobs: [{ id: 'm4k', out, cmd: `publish.start\tm4k\t${src4k}\t${out}\tflv\tlibx264\taac\t1\t${opts}` }],
+        }))
+      }
     }
 
     console.log('| Scenario | Mode | Encoder | Wall (s) | Speed | CPU | Peak RSS | Out (KB) | Status |')

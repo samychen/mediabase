@@ -31,6 +31,7 @@ extern "C" {
 
 #include "base/logging.h"
 #include "media/transcode/flv_rtmp_reassembler.h"
+#include "video_decoder_helper.h"
 #include "video_encoder_helper.h"
 
 namespace xmedia_bridge {
@@ -176,7 +177,7 @@ MultiInputCompositeRunner::MultiInputCompositeRunner(
   cfg_.fps = std::clamp(cfg_.fps > 0 ? cfg_.fps : 30, 10, 60);
   cfg_.gop = cfg_.gop > 0 ? cfg_.gop : cfg_.fps;
   cfg_.video_bitrate_kbps = std::clamp(
-      cfg_.video_bitrate_kbps > 0 ? cfg_.video_bitrate_kbps : 4000, 500, 20000);
+      cfg_.video_bitrate_kbps > 0 ? cfg_.video_bitrate_kbps : 4000, 500, 50000);
   cfg_.width = cfg_.width > 0 ? ((cfg_.width + 1) & ~1) : 1280;
   cfg_.height = cfg_.height > 0 ? ((cfg_.height + 1) & ~1) : 720;
 }
@@ -336,9 +337,25 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
 
     const AVCodec* vdec = avcodec_find_decoder(in_fmt->streams[v_idx]->codecpar->codec_id);
     AVCodecContext* vctx = vdec ? avcodec_alloc_context3(vdec) : nullptr;
-    if (!vctx || avcodec_parameters_to_context(vctx, in_fmt->streams[v_idx]->codecpar) < 0 ||
-        avcodec_open2(vctx, vdec, nullptr) < 0) {
+    HwVideoDecoder hw_dec;
+    bool vdec_ok = false;
+    if (vctx && avcodec_parameters_to_context(vctx, in_fmt->streams[v_idx]->codecpar) >= 0) {
+      const bool hw_attached = hw_dec.Attach(vctx, vdec, "multi-composite");
+      if (avcodec_open2(vctx, vdec, nullptr) >= 0) {
+        vdec_ok = true;
+      } else if (hw_attached) {
+        avcodec_free_context(&vctx);
+        hw_dec.Reset();
+        vctx = avcodec_alloc_context3(vdec);
+        if (vctx && avcodec_parameters_to_context(vctx, in_fmt->streams[v_idx]->codecpar) >= 0 &&
+            avcodec_open2(vctx, vdec, nullptr) >= 0) {
+          vdec_ok = true;
+        }
+      }
+    }
+    if (!vdec_ok) {
       if (vctx) avcodec_free_context(&vctx);
+      hw_dec.Reset();
       avformat_close_input(&in_fmt);
       SleepInterruptibleMs(500);
       continue;
@@ -402,6 +419,7 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
 
     AVPacket* pkt = av_packet_alloc();
     AVFrame* dec_frame = av_frame_alloc();
+    AVFrame* sw_frame = av_frame_alloc();
     AVFrame* a_dec = av_frame_alloc();
     AVPacket* a_enc_pkt = av_packet_alloc();
     // Reusable audio frames avoid 90+ heap alloc/free cycles per second in the hot loop.
@@ -429,13 +447,17 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
       if (pkt->stream_index == v_idx) {
         if (avcodec_send_packet(vctx, pkt) >= 0) {
           while (avcodec_receive_frame(vctx, dec_frame) >= 0) {
-            if (dec_frame->width <= 0 || dec_frame->height <= 0) continue;
+            AVFrame* src = hw_dec.EnsureSwFrame(dec_frame, sw_frame);
+            if (!src || src->width <= 0 || src->height <= 0) {
+              av_frame_unref(dec_frame);
+              continue;
+            }
             // Zero-copy fast path: skip sws_scale entirely when decoded frame already
             // matches canvas dimensions and YUV420P layout.
-            if (dec_frame->width == dst_w && dec_frame->height == dst_h &&
-                dec_frame->format == AV_PIX_FMT_YUV420P) {
+            if (src->width == dst_w && src->height == dst_h &&
+                src->format == AV_PIX_FMT_YUV420P) {
               AVFrame* ref_frame = av_frame_alloc();
-              if (ref_frame && av_frame_ref(ref_frame, dec_frame) >= 0) {
+              if (ref_frame && av_frame_ref(ref_frame, src) >= 0) {
                 std::lock_guard<std::mutex> lk(slots_[index]->mu);
                 if (slots_[index]->latest_yuv) av_frame_free(&slots_[index]->latest_yuv);
                 slots_[index]->latest_yuv = ref_frame;
@@ -447,17 +469,17 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
               continue;
             }
 
-            if (!sws || sws_in_w != dec_frame->width || sws_in_h != dec_frame->height ||
-                sws_in_fmt != dec_frame->format) {
+            if (!sws || sws_in_w != src->width || sws_in_h != src->height ||
+                sws_in_fmt != src->format) {
               if (sws) sws_freeContext(sws);
               sws = sws_getContext(
-                  dec_frame->width, dec_frame->height,
-                  static_cast<AVPixelFormat>(dec_frame->format),
+                  src->width, src->height,
+                  static_cast<AVPixelFormat>(src->format),
                   dst_w, dst_h, AV_PIX_FMT_YUV420P,
                   SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
-              sws_in_w = dec_frame->width;
-              sws_in_h = dec_frame->height;
-              sws_in_fmt = dec_frame->format;
+              sws_in_w = src->width;
+              sws_in_h = src->height;
+              sws_in_fmt = src->format;
             }
             if (sws) {
               AVFrame*& slot_buf = scale_pool[scale_pool_idx & 1];
@@ -474,8 +496,8 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
                 }
               }
               if (slot_buf && av_frame_make_writable(slot_buf) >= 0) {
-                sws_scale(sws, dec_frame->data, dec_frame->linesize, 0,
-                          dec_frame->height, slot_buf->data, slot_buf->linesize);
+                sws_scale(sws, src->data, src->linesize, 0,
+                          src->height, slot_buf->data, slot_buf->linesize);
                 AVFrame* shared = av_frame_clone(slot_buf);
                 if (shared) {
                   std::lock_guard<std::mutex> lk(slots_[index]->mu);
@@ -558,12 +580,14 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
     av_packet_free(&pkt);
     av_packet_free(&a_enc_pkt);
     av_frame_free(&dec_frame);
+    av_frame_free(&sw_frame);
     av_frame_free(&a_dec);
     if (afifo) av_audio_fifo_free(afifo);
     if (swr) swr_free(&swr);
     if (aenc) avcodec_free_context(&aenc);
     if (actx) avcodec_free_context(&actx);
     avcodec_free_context(&vctx);
+    hw_dec.Reset();
     avformat_close_input(&in_fmt);
 
     if (!cancel_.load(std::memory_order_relaxed)) {

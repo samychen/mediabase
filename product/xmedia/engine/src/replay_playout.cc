@@ -27,6 +27,7 @@ extern "C" {
 
 #include "base/logging.h"
 #include "media/transcode/flv_rtmp_reassembler.h"
+#include "video_decoder_helper.h"
 #include "video_encoder_helper.h"
 
 namespace xmedia_bridge {
@@ -152,8 +153,10 @@ struct ClipInput {
   std::string url;
   AVFormatContext* fmt = nullptr;
   AVCodecContext* dec = nullptr;
+  HwVideoDecoder hw_dec;
   AVPacket* pkt = nullptr;
   AVFrame* pending_frame = nullptr;
+  AVFrame* hw_scratch = nullptr;
   int video_idx = -1;
   AVRational time_base{1, 90000};
   AVRational frame_rate{30, 1};
@@ -169,8 +172,10 @@ struct ClipInput {
 
   void Close() {
     if (pending_frame) av_frame_free(&pending_frame);
+    if (hw_scratch) av_frame_free(&hw_scratch);
     if (pkt) av_packet_free(&pkt);
     if (dec) avcodec_free_context(&dec);
+    hw_dec.Reset();
     if (fmt) avformat_close_input(&fmt);
   }
 
@@ -186,6 +191,17 @@ struct ClipInput {
     while (true) {
       const int recv = avcodec_receive_frame(dec, out_frame);
       if (recv == 0) {
+        if (hw_dec.active()) {
+          AVFrame* sw = hw_dec.EnsureSwFrame(out_frame, hw_scratch);
+          if (!sw) {
+            av_frame_unref(out_frame);
+            continue;
+          }
+          if (sw == hw_scratch) {
+            av_frame_unref(out_frame);
+            av_frame_move_ref(out_frame, hw_scratch);
+          }
+        }
         if (out_frame->pts == AV_NOPTS_VALUE) {
           out_frame->pts = out_frame->best_effort_timestamp;
         }
@@ -251,7 +267,7 @@ ReplayPlayoutRunner::ReplayPlayoutRunner(
   cfg_.fps = std::clamp(cfg_.fps > 0 ? cfg_.fps : 30, 15, 60);
   cfg_.gop = cfg_.gop > 0 ? cfg_.gop : cfg_.fps;
   cfg_.video_bitrate_kbps = std::clamp(
-      cfg_.video_bitrate_kbps > 0 ? cfg_.video_bitrate_kbps : 4000, 500, 20000);
+      cfg_.video_bitrate_kbps > 0 ? cfg_.video_bitrate_kbps : 4000, 500, 50000);
   cfg_.width = cfg_.width > 0 ? ((cfg_.width + 1) & ~1) : 1280;
   cfg_.height = cfg_.height > 0 ? ((cfg_.height + 1) & ~1) : 720;
 }
@@ -362,14 +378,28 @@ void ReplayPlayoutRunner::WorkerLoop() {
     AVStream* st = clip->fmt->streams[clip->video_idx];
     const AVCodec* vdec = avcodec_find_decoder(st->codecpar->codec_id);
     clip->dec = vdec ? avcodec_alloc_context3(vdec) : nullptr;
-    if (!clip->dec ||
-        avcodec_parameters_to_context(clip->dec, st->codecpar) < 0 ||
-        avcodec_open2(clip->dec, vdec, nullptr) < 0) {
+    bool dec_ok = false;
+    if (clip->dec && avcodec_parameters_to_context(clip->dec, st->codecpar) >= 0) {
+      const bool hw_attached = clip->hw_dec.Attach(clip->dec, vdec, "replay-playout");
+      if (avcodec_open2(clip->dec, vdec, nullptr) >= 0) {
+        dec_ok = true;
+      } else if (hw_attached) {
+        avcodec_free_context(&clip->dec);
+        clip->hw_dec.Reset();
+        clip->dec = avcodec_alloc_context3(vdec);
+        if (clip->dec && avcodec_parameters_to_context(clip->dec, st->codecpar) >= 0 &&
+            avcodec_open2(clip->dec, vdec, nullptr) >= 0) {
+          dec_ok = true;
+        }
+      }
+    }
+    if (!dec_ok) {
       fail_and_exit("open video decoder failed for clip[" + std::to_string(i) + "]");
       return;
     }
 
     clip->pkt = av_packet_alloc();
+    clip->hw_scratch = av_frame_alloc();
     clip->time_base = (st->time_base.num > 0 && st->time_base.den > 0)
         ? st->time_base
         : AVRational{1, 90000};

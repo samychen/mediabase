@@ -1707,7 +1707,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
       width: z.number().min(320).max(3840),
       height: z.number().min(180).max(2160),
       fps: z.number().min(15).max(60),
-      videoBitrateKbps: z.number().min(500).max(20000),
+      videoBitrateKbps: z.number().min(500).max(50000),
     }),
     result: ReplayPlayoutResultS,
     handler: async (p) => {
@@ -1781,7 +1781,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
       filterComplex: z.string().min(1).required(),
       outputPath: z.string().max(120),
       fps: z.number().min(15).max(60),
-      videoBitrateKbps: z.number().min(500).max(20000),
+      videoBitrateKbps: z.number().min(500).max(50000),
       includeAudio: z.boolean(),
     }),
     result: VisionCompositeResultS,

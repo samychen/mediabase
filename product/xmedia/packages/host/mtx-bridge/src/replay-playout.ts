@@ -85,7 +85,7 @@ export function buildReplayPlayoutPlan(
   const width = Math.max(320, Math.min(3840, Math.round(opts.width ?? 1280)))
   const height = Math.max(180, Math.min(2160, Math.round(opts.height ?? 720)))
   const fps = Math.max(15, Math.min(60, Math.round(opts.fps ?? 30)))
-  const bitrateKbps = Math.max(500, Math.min(20000, Math.round(opts.videoBitrateKbps ?? 4000)))
+  const bitrateKbps = Math.max(500, Math.min(50000, Math.round(opts.videoBitrateKbps ?? 4000)))
 
   const resolved: Array<{ item: ReplayPlaylistItem; input: string; outDurSec: number }> = []
   for (const item of items) {

@@ -167,35 +167,51 @@ bool IsNetworkUrl(std::string_view url) {
   return scheme != std::string_view::npos && scheme > 0;
 }
 
+bool IsSrtUrl(std::string_view url) {
+  if (url.size() < 6) return false;
+  return (url[0] == 's' || url[0] == 'S') && (url[1] == 'r' || url[1] == 'R') &&
+         (url[2] == 't' || url[2] == 'T') && url[3] == ':' && url[4] == '/' &&
+         url[5] == '/';
+}
+
+bool IsHevcCodec(std::string_view vcodec) {
+  return vcodec == "libx265" || vcodec == "hevc" || vcodec == "h265" ||
+         vcodec == "hevc_videotoolbox";
+}
+
 bool ShouldPreferHardwareVideoEncode(std::string_view vcodec) {
   const char* force_sw = std::getenv("XMEDIA_FORCE_SW_ENCODE");
   if (force_sw && std::string_view(force_sw) == "1") return false;
   return vcodec == "libx264" || vcodec == "h264" || vcodec == "avc" ||
-         vcodec == "libx265" || vcodec == "hevc" || vcodec == "h265";
+         IsHevcCodec(vcodec);
 }
 
-// Bounds concurrent offline ClipExport jobs (default 2, override via
-// XMEDIA_MAX_CONCURRENT_CLIPS=1..8) to cap peak RSS under burst exports.
+// Bounds concurrent offline ClipExport jobs (default 2 units, override via
+// XMEDIA_MAX_CONCURRENT_CLIPS=1..8) with resolution weighting: 4K exports
+// consume 2 units (serialized on default 2-unit budget) while 1080p/9:16
+// exports consume 1 unit, preventing OOM under burst 4K exports.
 class ClipSlotGate {
  public:
   ClipSlotGate() : limit_(ResolveLimit()) {}
 
-  bool Acquire(const xmedia::media::TranscodeCancelToken* cancel) {
+  bool Acquire(const xmedia::media::TranscodeCancelToken* cancel, int weight = 1) {
+    const int w = std::max(1, std::min(weight, limit_));
     std::unique_lock<std::mutex> lock(mu_);
-    cv_.wait(lock, [this, cancel]() {
-      return active_ < limit_ || (cancel && cancel->IsCancelled());
+    cv_.wait(lock, [this, cancel, w]() {
+      return (active_ + w <= limit_) || (cancel && cancel->IsCancelled());
     });
     if (cancel && cancel->IsCancelled()) return false;
-    ++active_;
+    active_ += w;
     return true;
   }
 
-  void Release() {
+  void Release(int weight = 1) {
+    const int w = std::max(1, std::min(weight, limit_));
     {
       std::lock_guard<std::mutex> lock(mu_);
-      if (active_ > 0) --active_;
+      active_ = std::max(0, active_ - w);
     }
-    cv_.notify_one();
+    cv_.notify_all();
   }
 
   void WakeAll() {
@@ -773,7 +789,7 @@ class Bridge {
     const std::string jobId = Col(parts, xmedia_protocol::PublishStartReq::kJobId, "");
     const std::string input = Col(parts, xmedia_protocol::PublishStartReq::kInput, "");
     const std::string output = Col(parts, xmedia_protocol::PublishStartReq::kOutput, "");
-    const std::string format = Col(parts, xmedia_protocol::PublishStartReq::kFormat, "");
+    std::string format = Col(parts, xmedia_protocol::PublishStartReq::kFormat, "");
     const std::string vcodec = Col(parts, xmedia_protocol::PublishStartReq::kVcodec, "copy");
     const std::string acodec = Col(parts, xmedia_protocol::PublishStartReq::kAcodec, "copy");
     const bool realtime = Col(parts, xmedia_protocol::PublishStartReq::kRealtime, "1") != "0";
@@ -783,8 +799,11 @@ class Bridge {
       return Err("INVALID_PARAMS",
                  "publish.start requires <jobId> <input> <output> [format] [vcodec] [acodec] [realtime] [optionsJson]");
     }
+    if (format.empty() && IsSrtUrl(output)) {
+      format = "mpegts";
+    }
     if (IsNetworkUrl(output) && format.empty()) {
-      return Err("INVALID_PARAMS", "a network output needs an explicit format (flv for rtmp)");
+      return Err("INVALID_PARAMS", "a network output needs an explicit format (flv for rtmp, mpegts for srt)");
     }
 
     Job* raw = nullptr;
@@ -832,6 +851,9 @@ class Bridge {
       if (vcodec == "libx264") {
         params.video_codec.options.emplace_back("profile", "baseline");
         params.video_codec.options.emplace_back("bf", "0");
+      } else if (IsHevcCodec(vcodec)) {
+        params.video_codec.options.emplace_back("profile", "main");
+        params.video_codec.options.emplace_back("bf", "0");
       }
     }
     int opt_width = static_cast<int>(JsonNumberField(options_json, "width", 0));
@@ -851,16 +873,26 @@ class Bridge {
     if (!opt_preset.empty()) params.video_codec.preset = opt_preset;
     const std::string opt_profile = JsonStringField(options_json, "profile");
     if (!opt_profile.empty()) {
-      if (!IsNetworkUrl(output) || opt_profile == "baseline") {
+      const bool allow_net_profile =
+          opt_profile == "baseline" || (IsHevcCodec(vcodec) && opt_profile == "main");
+      if (!IsNetworkUrl(output) || allow_net_profile) {
         params.video_codec.options.emplace_back("profile", opt_profile);
       }
     }
     const std::string opt_tune = JsonStringField(options_json, "ffmpegTune");
     if (!opt_tune.empty()) params.video_codec.options.emplace_back("tune", opt_tune);
     const int opt_vbitrate = static_cast<int>(JsonNumberField(options_json, "videoBitrate", 0));
+    int default_net_kbps = 2500;
+    if (opt_width >= 3840 || opt_height >= 2160) {
+      default_net_kbps = IsHevcCodec(vcodec) ? 18000 : 25000;
+    } else if (opt_width >= 2560 || opt_height >= 1440) {
+      default_net_kbps = IsHevcCodec(vcodec) ? 10000 : 14000;
+    } else if (opt_width >= 1920 || opt_height >= 1080) {
+      default_net_kbps = IsHevcCodec(vcodec) ? 5000 : 6000;
+    }
     const int target_kbps = opt_vbitrate > 0
         ? opt_vbitrate
-        : ((IsNetworkUrl(output) && vcodec != "copy" && vcodec != "none") ? 2500 : 0);
+        : ((IsNetworkUrl(output) && vcodec != "copy" && vcodec != "none") ? default_net_kbps : 0);
     if (target_kbps > 0 && vcodec != "copy" && vcodec != "none") {
       const int max_kbps = std::max(target_kbps + 200, target_kbps * 12 / 10);
       const int buf_kbps = target_kbps * 2;
@@ -1109,7 +1141,8 @@ class Bridge {
     if (!backup_out.empty()) {
       xmedia::media::TranscodeParams backup_params = params;
       backup_params.output_path = backup_out;
-      backup_params.output_format = IsNetworkUrl(backup_out) ? "flv" : "mp4";
+      backup_params.output_format =
+          IsSrtUrl(backup_out) ? "mpegts" : (IsNetworkUrl(backup_out) ? "flv" : "mp4");
       backup_params.finalize_on_cancel = !IsNetworkUrl(backup_out);
       raw->backup_job = std::make_unique<xmedia::media::TranscodeJob>();
       const bool backup_started = raw->backup_job->Start(
@@ -1906,9 +1939,31 @@ class Bridge {
     return ClipStatusOf(jobId);
   }
 
-  static void ApplyClipPreset(const std::string& preset, xmedia::media::TranscodeParams* params) {
+  static void ApplyClipPreset(const std::string& preset,
+                              xmedia::media::TranscodeParams* params,
+                              bool fallback_h264_4k = false) {
     params->muxer_options.emplace_back("movflags", "+faststart");
-    if (preset == "archive_1080p") {
+    if (preset == "archive_4k") {
+      if (fallback_h264_4k) {
+        params->video_codec.codec = "libx264";
+        params->video_codec.bit_rate = 28000000;
+        params->video_codec.preset = "veryfast";
+      } else {
+        params->video_codec.codec = "libx265";
+        params->video_codec.bit_rate = 22000000;
+        params->video_codec.preset = "veryfast";
+        params->video_codec.options.emplace_back("profile", "main");
+      }
+      if (ShouldPreferHardwareVideoEncode(params->video_codec.codec)) {
+        params->video_codec.prefer_hardware = true;
+        params->video_codec.options.emplace_back("allow_sw", "1");
+      }
+      params->audio_codec.codec = "aac";
+      params->audio_codec.bit_rate = 256000;
+      params->filter_complex =
+          "[0:v]scale=3840:2160:force_original_aspect_ratio=decrease,"
+          "pad=3840:2160:(ow-iw)/2:(oh-ih)/2,format=yuv420p";
+    } else if (preset == "archive_1080p") {
       params->video_codec.codec = "libx264";
       params->video_codec.bit_rate = 6000000;
       params->video_codec.preset = "veryfast";
@@ -2005,14 +2060,39 @@ class Bridge {
     }
 
     ClipSlotGate* slots = &clip_slots_;
-    raw->worker = std::thread([raw, slots, jobId, inputs, output, preset, active_stage, start_sec, duration_sec]() {
+    const int slot_weight = (preset == "archive_4k") ? 2 : 1;
+    raw->worker = std::thread([raw, slots, slot_weight, jobId, inputs, output, preset, active_stage, start_sec, duration_sec]() {
       struct SlotGuard {
         ClipSlotGate* gate;
-        ~SlotGuard() { if (gate) gate->Release(); }
+        int weight;
+        ~SlotGuard() { if (gate) gate->Release(weight); }
+      };
+      auto run_transcode = [&](const std::string& src, double start_s, double dur_s,
+                               auto on_progress) -> xmedia::media::Status {
+        xmedia::media::TranscodeParams params;
+        params.output_path = output;
+        params.start_time_seconds = std::max(0.0, start_s);
+        params.duration_seconds = std::max(0.0, dur_s);
+        ApplyClipPreset(preset, &params, /*fallback_h264_4k=*/false);
+        xmedia::media::Status st =
+            xmedia::media::Transcode(src, params, on_progress, &raw->cancel_token);
+        if (!st && !raw->cancel_token.IsCancelled() && preset == "archive_4k") {
+          LOG(WARNING) << "[xmedia-bridge] archive_4k HEVC encode failed ("
+                       << st.error().ToString()
+                       << "); falling back to 4K H.264 (28 Mbps)";
+          RemoveFileQuiet(output);
+          xmedia::media::TranscodeParams fb_params;
+          fb_params.output_path = output;
+          fb_params.start_time_seconds = std::max(0.0, start_s);
+          fb_params.duration_seconds = std::max(0.0, dur_s);
+          ApplyClipPreset(preset, &fb_params, /*fallback_h264_4k=*/true);
+          st = xmedia::media::Transcode(src, fb_params, on_progress, &raw->cancel_token);
+        }
+        return st;
       };
       xmedia::media::Status status = xmedia::media::OkStatus();
-      if (slots->Acquire(&raw->cancel_token)) {
-        SlotGuard slot_guard{slots};
+      if (slots->Acquire(&raw->cancel_token, slot_weight)) {
+        SlotGuard slot_guard{slots, slot_weight};
         {
           xb::AutoLock l(raw->lock);
           raw->snap.stage = active_stage;
@@ -2021,18 +2101,10 @@ class Bridge {
         if (preset == "lossless" && start_sec <= 0.0 && duration_sec <= 0.0 && !IsNetworkUrl(inputs[0])) {
           status = xmedia::media::RemuxContainer(inputs[0], output);
         } else {
-          xmedia::media::TranscodeParams params;
-          params.output_path = output;
-          params.start_time_seconds = std::max(0.0, start_sec);
-          params.duration_seconds = std::max(0.0, duration_sec);
-          ApplyClipPreset(preset, &params);
-          status = xmedia::media::Transcode(
-              inputs[0], params,
-              [raw](int percent) {
-                xb::AutoLock l(raw->lock);
-                raw->snap.progress = std::max(0, std::min(100, percent));
-              },
-              &raw->cancel_token);
+          status = run_transcode(inputs[0], start_sec, duration_sec, [raw](int percent) {
+            xb::AutoLock l(raw->lock);
+            raw->snap.progress = std::max(0, std::min(100, percent));
+          });
         }
       } else {
         if (preset == "lossless") {
@@ -2055,16 +2127,10 @@ class Bridge {
               raw->snap.stage = "transcode";
               raw->snap.progress = 50;
             }
-            xmedia::media::TranscodeParams params;
-            params.output_path = output;
-            ApplyClipPreset(preset, &params);
-            status = xmedia::media::Transcode(
-                tmp_concat, params,
-                [raw](int percent) {
-                  xb::AutoLock l(raw->lock);
-                  raw->snap.progress = 50 + std::max(0, std::min(50, percent / 2));
-                },
-                &raw->cancel_token);
+            status = run_transcode(tmp_concat, 0.0, 0.0, [raw](int percent) {
+              xb::AutoLock l(raw->lock);
+              raw->snap.progress = 50 + std::max(0, std::min(50, percent / 2));
+            });
           }
           RemoveFileQuiet(tmp_concat);
         }

@@ -16,6 +16,7 @@ import {
   instantReplayTargetMs,
   type PlaybackEntry,
 } from '../apps/web/src/plugins/lib/sync-math.js'
+import { resolveMultiviewPath } from '../apps/web/src/plugins/lib/replay-tools.js'
 
 const CONFLICT = -32004
 const NOT_FOUND = -32001
@@ -218,6 +219,18 @@ describe('buildReplayPlayoutPlan & resolvePlayoutItemInput (Server-side FFmpeg P
     expect(fc).toContain('[m1][v2]concat=n=2:v=1:a=0[m2]')
     expect(fc).toContain('[m2]realtime[vout]')
     expect(plan.totalDurationSec).toBe(10.55)
+  })
+
+  it('supports 4K bitrates up to 50 Mbps and routes multiview tiles to _proxy when ready', () => {
+    const plan = buildReplayPlayoutPlan([makeItem()], { playbackBase, rtmpUrl, videoBitrateKbps: 35000 })
+    expect(plan.videoBitrateKbps).toBe(35000)
+    const capped = buildReplayPlayoutPlan([makeItem()], { playbackBase, rtmpUrl, videoBitrateKbps: 90000 })
+    expect(capped.videoBitrateKbps).toBe(50000)
+
+    const readyProxies = new Set(['cam1_proxy'])
+    expect(resolveMultiviewPath('cam1', readyProxies)).toEqual({ path: 'cam1_proxy', isProxy: true })
+    expect(resolveMultiviewPath('cam2', readyProxies)).toEqual({ path: 'cam2', isProxy: false })
+    expect(resolveMultiviewPath('cam1_proxy', readyProxies)).toEqual({ path: 'cam1_proxy', isProxy: false })
   })
 
   it('throws INVALID_PARAMS when no playable items can be resolved', () => {

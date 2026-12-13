@@ -300,7 +300,7 @@ export interface XmediaComposeResult extends XmediaComposeStatus {
   viewers: XmediaViewers
 }
 
-export type XmediaClipPreset = 'lossless' | 'archive_1080p' | 'social_9x16'
+export type XmediaClipPreset = 'lossless' | 'archive_1080p' | 'archive_4k' | 'social_9x16'
 
 export interface XmediaClipSegment {
   url?: string | undefined
@@ -677,8 +677,8 @@ const ClipExportParamsS = z.object({
   inputs: z.array(z.string()).description('直接传入的输入 URI 列表（单段快剪或多段拼接）'),
   clips: z.array(ClipSegmentS).description('结构化录像片段列表（自动展开为 MediaMTX playback URL）'),
   output: z.string().description('输出 MP4 绝对路径;省略则输出到宿主临时导出目录'),
-  preset: z.union([z.const('lossless'), z.const('archive_1080p'), z.const('social_9x16')])
-    .description('导出模板:lossless(无损快剪)/archive_1080p(1080p归档)/social_9x16(竖屏9:16)'),
+  preset: z.union([z.const('lossless'), z.const('archive_1080p'), z.const('archive_4k'), z.const('social_9x16')])
+    .description('导出模板:lossless(无损快剪)/archive_1080p(1080p归档)/archive_4k(4K HEVC归档)/social_9x16(竖屏9:16)'),
   startSec: z.number().min(0).description('单段本地文件裁切起始秒数（可选）'),
   durationSec: z.number().min(0).description('单段本地文件裁切时长秒数（可选）'),
 })
@@ -1339,7 +1339,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     }
     const live = isNetworkUrl(output)
     // A network URL has no extension for FFmpeg to infer a container from.
-    const format = options.format ?? (live ? 'flv' : '')
+    const format = options.format ?? (live ? (/^srt:\/\//i.test(output) ? 'mpegts' : 'flv') : '')
     const realtime = options.realtime ?? live
     // Live outputs are RE-ENCODED by default (see Config.liveVideoCodec): a
     // stream-copied long-GOP source never gives MediaMTX an IDR to start a
@@ -1807,7 +1807,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     const viewers = viewerUrls(options.path ?? config.publishPath)
     const output = options.output ?? viewers.publish
     const live = isNetworkUrl(output)
-    const format = options.format ?? (live ? 'flv' : 'mp4')
+    const format = options.format ?? (live ? (/^srt:\/\//i.test(output) ? 'mpegts' : 'flv') : 'mp4')
     const codec = options.codec ?? (config.liveVideoCodec || 'libx264')
     const controlSock = live ? join(COMPOSER_RUN_DIR, `${jobId}.sock`) : ''
     if (controlSock) {
@@ -2911,7 +2911,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   }))
   disposers.push(ctx.api.register({
     name: 'xmedia.clip.export',
-    description: '离线剪辑/集锦合成导出（支持无损快剪 lossless、1080p 归档 archive_1080p 与竖屏 9:16 social_9x16）',
+    description: '离线剪辑/集锦合成导出（支持无损快剪 lossless、1080p 归档 archive_1080p、4K HEVC 归档 archive_4k 与竖屏 9:16 social_9x16）',
     mutates: true,
     params: ClipExportParamsS,
     handler: (p) => clipExport({
@@ -3131,7 +3131,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
   })
   tool({
     name: 'xmedia.clip.export',
-    description: '导出单段录像快剪或多段打点集锦 MP4（支持 lossless / archive_1080p / social_9x16 模板）',
+    description: '导出单段录像快剪或多段打点集锦 MP4（支持 lossless / archive_1080p / archive_4k / social_9x16 模板）',
     mutates: true,
     params: ClipExportParamsS,
     execute: (a) => clipExport({

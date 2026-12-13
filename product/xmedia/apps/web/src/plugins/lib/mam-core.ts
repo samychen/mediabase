@@ -128,14 +128,17 @@ export interface ClipExportOptions {
   outSec?: number
   outputPath?: string
   lossless?: boolean
+  uhd4k?: boolean
 }
 
 export function mapAspectToClipPreset(
   aspect: ClipAspect,
   lossless = false,
-): 'lossless' | 'archive_1080p' | 'social_9x16' {
+  uhd4k = false,
+): 'lossless' | 'archive_1080p' | 'archive_4k' | 'social_9x16' {
   if (aspect === '9:16') return 'social_9x16'
   if (lossless && aspect === '16:9') return 'lossless'
+  if (uhd4k && aspect === '16:9') return 'archive_4k'
   return 'archive_1080p'
 }
 
@@ -151,7 +154,7 @@ export function buildClipExportParams(
   const durationSec = rawOut > inSec ? Number((rawOut - inSec).toFixed(3)) : Math.max(1, clip.durationSec)
   const rawOutput = (opts.outputPath ?? '').trim() || deriveAspectExportPath(clip.path, opts.aspect)
   const output = rawOutput.startsWith('/') ? rawOutput : `/tmp/xmedia-clips/${rawOutput.replace(/^\.?\//, '')}`
-  const preset = mapAspectToClipPreset(opts.aspect, opts.lossless === true)
+  const preset = mapAspectToClipPreset(opts.aspect, opts.lossless === true, opts.uhd4k === true)
 
   const base: Record<string, unknown> = {
     jobId: `mam-export-${Date.now()}`,
