@@ -1,0 +1,52 @@
+appId: com.mediabase.xmedia
+productName: XMedia
+copyright: Copyright © 2026 XMedia
+asar: true
+
+directories:
+  output: ../../release/linux/dist
+  buildResources: assets
+
+files:
+  - src/**/*
+  - assets/**/*
+  - package.json
+
+extraResources:
+  - from: ${env.XMEDIA_STAGE_DIR}
+    to: xmedia
+    filter:
+      - "**/*"
+
+linux:
+  executableName: xmedia
+  icon: assets/icon.svg
+  category: AudioVideo
+  maintainer: XMedia Maintainers <dev@xmedia.local>
+  desktop:
+    Name: XMedia
+    Comment: XMedia Live Streaming, Transcoding & Replay Client
+    Categories: AudioVideo;Video;Recorder;
+    StartupWMClass: xmedia
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+
+appImage:
+  artifactName: "XMedia-${version}-${arch}-${env.XMEDIA_TIER}.AppImage"
+
+deb:
+  artifactName: "xmedia_${version}_${arch}_${env.XMEDIA_TIER}.deb"
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
