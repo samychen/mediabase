@@ -515,8 +515,17 @@ const plugin: UiPanelDef = {
     })
     videoEl.addEventListener('timeupdate', () => drawWaveform(currentClip()))
 
-    q<HTMLButtonElement>('#mam-set-in').addEventListener('click', () => {
+    const requireClip = (): MamClip | null => {
       const clip = currentClip()
+      if (!clip) {
+        q<HTMLElement>('#mam-export-status').textContent = '当前未选中片段，请先同步 MediaMTX 录像或添加本地片段'
+        return null
+      }
+      return clip
+    }
+
+    q<HTMLButtonElement>('#mam-set-in').addEventListener('click', () => {
+      const clip = requireClip()
       if (!clip) return
       trimIn = Math.max(0, Math.min(trimOut - 0.5, videoEl.currentTime || 0))
       clip.startSec = Number(trimIn.toFixed(2))
@@ -525,7 +534,7 @@ const plugin: UiPanelDef = {
       drawWaveform(clip)
     })
     q<HTMLButtonElement>('#mam-set-out').addEventListener('click', () => {
-      const clip = currentClip()
+      const clip = requireClip()
       if (!clip) return
       const cur = videoEl.currentTime || clip.durationSec
       trimOut = Math.max(trimIn + 0.5, cur)
@@ -536,7 +545,7 @@ const plugin: UiPanelDef = {
     })
 
     q<HTMLButtonElement>('#mam-save-meta').addEventListener('click', () => {
-      const clip = currentClip()
+      const clip = requireClip()
       if (!clip) return
       clip.tags = parseTagInput(q<HTMLInputElement>('#mam-edit-tags').value)
       clip.rating = Number(q<HTMLSelectElement>('#mam-edit-rating').value) || 3
@@ -545,7 +554,7 @@ const plugin: UiPanelDef = {
       q<HTMLElement>('#mam-export-status').textContent = '✓ 已保存标签与评分'
     })
     q<HTMLButtonElement>('#mam-del-clip').addEventListener('click', () => {
-      const clip = currentClip()
+      const clip = requireClip()
       if (!clip) return
       clips = clips.filter((c) => c.id !== clip.id)
       selectedId = clips[0]?.id ?? ''
@@ -622,7 +631,7 @@ const plugin: UiPanelDef = {
     })
 
     q<HTMLButtonElement>('#mam-export-btn').addEventListener('click', async () => {
-      const clip = currentClip()
+      const clip = requireClip()
       if (!clip) return
       const outPath = q<HTMLInputElement>('#mam-out-path').value.trim()
       const params = buildClipExportParams(clip, {
@@ -647,7 +656,7 @@ const plugin: UiPanelDef = {
     })
 
     q<HTMLButtonElement>('#mam-to-replay').addEventListener('click', async () => {
-      const clip = currentClip()
+      const clip = requireClip()
       if (!clip) return
       const payload = buildMamReplayPayload(clip, trimIn, trimOut, 0.5)
       const res = await ctx.call('mediamtx.replay.playlist.add', payload)

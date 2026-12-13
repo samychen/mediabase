@@ -55,6 +55,10 @@ const MIXER_STYLES = `
 #view-mixer .xm-mx-pill.pvw { border-color:rgba(34,197,94,.45); color:#22c55e; background:rgba(34,197,94,.08); }
 #view-mixer .xm-mx-pill.pgm { border-color:rgba(239,68,68,.55); color:#ef4444; background:rgba(239,68,68,.1); }
 #view-mixer .xm-mx-pill.replay { border-color:rgba(245,158,11,.55); color:#f59e0b; background:rgba(245,158,11,.12); }
+#view-mixer .xm-mx-feedback { display:none; padding:7px 12px; border-radius:8px; font-size:12px; border:1px solid var(--xm-border); background:var(--xm-surface-2); color:var(--xm-text); }
+#view-mixer .xm-mx-feedback.show { display:block; }
+#view-mixer .xm-mx-feedback.ok { border-color:rgba(34,197,94,.45); background:rgba(34,197,94,.08); color:#22c55e; }
+#view-mixer .xm-mx-feedback.warn { border-color:rgba(245,158,11,.5); background:rgba(245,158,11,.1); color:#f59e0b; }
 
 #view-mixer .xm-mx-tabs { display:inline-flex; gap:4px; padding:4px; border-radius:10px; background:var(--xm-surface-2); border:1px solid var(--xm-border); align-self:flex-start; }
 #view-mixer .xm-mx-tab { border:none; background:transparent; color:var(--xm-muted); padding:6px 14px; border-radius:7px; font-size:12px; font-weight:600; cursor:pointer; transition:all .15s; }
@@ -175,6 +179,8 @@ const plugin: UiPanelDef = {
             <button type="button" id="mx-refresh-btn" class="secondary">↻ 刷新信号源</button>
           </div>
         </div>
+
+        <div id="mx-feedback" class="xm-mx-feedback" role="status" aria-live="polite"></div>
 
         <div class="xm-mx-tabs" role="tablist">
           <button type="button" class="xm-mx-tab active" data-tab="vision">🎬 导播切换台</button>
@@ -349,6 +355,9 @@ const plugin: UiPanelDef = {
     const pgmSlot = new MediaSlot()
     let attachedPvw = ''
     let attachedPgm = ''
+    let renderedSourceSig = ''
+    let renderedObsScenesSig = ''
+    let feedbackTimer: ReturnType<typeof setTimeout> | null = null
 
     // Audio engine state
     let standardId: LoudnessStandardId = 'ebu-r128'
@@ -386,6 +395,14 @@ const plugin: UiPanelDef = {
     }
 
     const q = <T extends HTMLElement>(sel: string) => el.querySelector(sel) as T
+
+    const notifyMixer = (msg: string, tone: 'ok' | 'warn' = 'ok'): void => {
+      const box = q<HTMLDivElement>('#mx-feedback')
+      box.textContent = msg
+      box.className = `xm-mx-feedback show ${tone}`
+      if (feedbackTimer !== null) clearTimeout(feedbackTimer)
+      feedbackTimer = setTimeout(() => { box.classList.remove('show') }, 3600)
+    }
 
     // ── Sub-tab switching ─────────────────────────────────────────────────
     el.querySelectorAll<HTMLButtonElement>('.xm-mx-tab').forEach((btn) => {
@@ -507,51 +524,49 @@ const plugin: UiPanelDef = {
       const grid = q<HTMLDivElement>('#mx-source-grid')
       q<HTMLSpanElement>('#mx-src-count').textContent = `${state.sources.length} 路信号`
       if (state.sources.length === 0) {
+        renderedSourceSig = ''
         grid.innerHTML = '<div style="font-size:12px;color:var(--xm-muted)">暂无活跃 MediaMTX 流路径。可先在「直播与推流台」启动推流，再点击「刷新信号源」。</div>'
       } else {
-        grid.innerHTML = state.sources
-          .map((s) => {
-            const isPvw = s.path === state.pvwPath
-            const isPgm = s.path === state.pgmPath
-            const cls = isPgm ? 'is-pgm' : isPvw ? 'is-pvw' : ''
-            const hasProxy = readyProxyPaths.has(`${s.path}${MIXER_PROXY_SUFFIX}`)
-            const badge = isPgm ? '🔴 PGM' : isPvw ? '🟢 PVW' : s.ready ? '● READY' : '○ IDLE'
-            return `
-              <div class="xm-mx-src ${cls}" data-path="${escHtml(s.path)}">
-                <div class="xm-mx-src-top">
-                  <span>${escHtml(s.label)}${hasProxy ? ' <small style="color:var(--xm-accent);font-weight:600">PROXY</small>' : ''}</span>
-                  <span style="font-size:11px">${badge}</span>
+        const nextSig = state.sources
+          .map((s) => `${s.path}|${s.label}|${s.ready ? 1 : 0}|${s.readers}|${readyProxyPaths.has(`${s.path}${MIXER_PROXY_SUFFIX}`) ? 1 : 0}`)
+          .join(';')
+        if (nextSig !== renderedSourceSig) {
+          renderedSourceSig = nextSig
+          grid.innerHTML = state.sources
+            .map((s) => {
+              const hasProxy = readyProxyPaths.has(`${s.path}${MIXER_PROXY_SUFFIX}`)
+              return `
+                <div class="xm-mx-src" data-path="${escHtml(s.path)}">
+                  <div class="xm-mx-src-top">
+                    <span>${escHtml(s.label)}${hasProxy ? ' <small style="color:var(--xm-accent);font-weight:600">PROXY</small>' : ''}</span>
+                    <span data-role="badge" style="font-size:11px"></span>
+                  </div>
+                  <div class="xm-mx-src-meta">
+                    <span>路径: ${escHtml(s.path)}</span>
+                    <span>读者: ${s.readers}</span>
+                  </div>
+                  <div class="xm-mx-btn-row">
+                    <button type="button" class="secondary" data-act="pvw" data-path="${escHtml(s.path)}" style="padding:3px 8px;font-size:11px">设 PVW</button>
+                    <button type="button" class="secondary" data-act="pgm" data-path="${escHtml(s.path)}" style="padding:3px 8px;font-size:11px">切 PGM</button>
+                  </div>
                 </div>
-                <div class="xm-mx-src-meta">
-                  <span>路径: ${escHtml(s.path)}</span>
-                  <span>读者: ${s.readers}</span>
-                </div>
-                <div class="xm-mx-btn-row">
-                  <button type="button" class="secondary" data-act="pvw" data-path="${escHtml(s.path)}" style="padding:3px 8px;font-size:11px">设 PVW</button>
-                  <button type="button" class="secondary" data-act="pgm" data-path="${escHtml(s.path)}" style="padding:3px 8px;font-size:11px">切 PGM</button>
-                </div>
-              </div>
-            `
-          })
-          .join('')
-
-        grid.querySelectorAll<HTMLElement>('.xm-mx-src').forEach((card) => {
-          const p = card.dataset.path ?? ''
-          card.addEventListener('click', (ev) => {
-            const target = ev.target as HTMLElement
-            const act = target.dataset.act
-            if (act === 'pgm') {
-              applyProgramSwitch(cutDirectlyToProgram(state, p))
-              return
-            }
-            state = selectPreview(state, p)
-            renderVision()
-            syncObsPreviewIfEnabled(p)
-          })
-          card.addEventListener('dblclick', () => {
-            applyProgramSwitch(cutDirectlyToProgram(state, p))
-          })
-        })
+              `
+            })
+            .join('')
+        }
+        // 原地更新 class 与状态徽标，保留卡片 DOM 节点，避免第 1 次单击重建 DOM 导致第 2 次点击的 dblclick 丢失
+        for (const s of state.sources) {
+          const card = grid.querySelector<HTMLElement>(`.xm-mx-src[data-path="${CSS.escape(s.path)}"]`)
+          if (!card) continue
+          const isPvw = s.path === state.pvwPath
+          const isPgm = s.path === state.pgmPath
+          card.classList.toggle('is-pgm', isPgm)
+          card.classList.toggle('is-pvw', !isPgm && isPvw)
+          const badgeEl = card.querySelector<HTMLElement>('[data-role="badge"]')
+          if (badgeEl) {
+            badgeEl.textContent = isPgm ? '🔴 PGM' : isPvw ? '🟢 PVW' : s.ready ? '● READY' : '○ IDLE'
+          }
+        }
       }
 
       attachMonitor('pvw', state.pvwPath)
@@ -825,31 +840,27 @@ const plugin: UiPanelDef = {
       q<HTMLElement>('#obs-status').textContent = obs.statusText
       const box = q<HTMLDivElement>('#obs-scenes')
       if (!obs.connected) {
+        renderedObsScenesSig = ''
         box.innerHTML = '<span style="font-size:12px;color:var(--xm-muted)">连接 OBS 后自动加载场景列表</span>'
         return
       }
       if (obs.scenes.length === 0) {
+        renderedObsScenesSig = ''
         box.innerHTML = '<span style="font-size:12px;color:var(--xm-muted)">OBS 中暂无场景</span>'
         return
       }
-      box.innerHTML = obs.scenes
-        .map((name) => {
-          const cls = name === obs.currentPgm ? 'pgm' : name === obs.currentPvw ? 'pvw' : ''
-          return `<button type="button" class="xm-obs-scene ${cls}" data-scene="${escHtml(name)}">${escHtml(name)}</button>`
-        })
-        .join('')
+      const nextSig = obs.scenes.join('\u0000')
+      if (nextSig !== renderedObsScenesSig) {
+        renderedObsScenesSig = nextSig
+        box.innerHTML = obs.scenes
+          .map((name) => `<button type="button" class="xm-obs-scene" data-scene="${escHtml(name)}">${escHtml(name)}</button>`)
+          .join('')
+      }
+      // 原地更新 .pgm/.pvw 类名，保留按钮 DOM 以确保 dblclick 切输出可靠触发
       box.querySelectorAll<HTMLButtonElement>('[data-scene]').forEach((b) => {
-        const sceneName = b.dataset.scene ?? ''
-        b.addEventListener('click', () => {
-          sendObs(buildObsRequest('SetCurrentPreviewScene', { sceneName }))
-          obs.currentPvw = sceneName
-          renderObsScenes()
-        })
-        b.addEventListener('dblclick', () => {
-          sendObs(buildObsRequest('SetCurrentProgramScene', { sceneName }))
-          obs.currentPgm = sceneName
-          renderObsScenes()
-        })
+        const name = b.dataset.scene ?? ''
+        b.classList.toggle('pgm', name === obs.currentPgm)
+        b.classList.toggle('pvw', name !== obs.currentPgm && name === obs.currentPvw)
       })
     }
 
@@ -1032,24 +1043,104 @@ const plugin: UiPanelDef = {
     }
 
     // ── Event bindings ────────────────────────────────────────────────────
+    const performTake = (mode: 'CUT' | 'AUTO' | 'T-Bar'): boolean => {
+      if (state.sources.length === 0 || !state.pvwPath) {
+        notifyMixer('暂无可用信号源，请先在「直播与推流台」启动推流并点击「刷新信号源」', 'warn')
+        return false
+      }
+      if (state.pvwPath === state.pgmPath) {
+        const hint = state.sources.length < 2
+          ? `当前仅有 1 路信号（${state.pgmPath}），需至少 2 路信号才能在 PVW/PGM 间切换`
+          : `PVW 与 PGM 当前为同一路信号（${state.pgmPath}），请先在下方矩阵单击另一路机位进 PVW`
+        notifyMixer(hint, 'warn')
+        return false
+      }
+      const next = takePreviewToProgram(state)
+      applyProgramSwitch(next)
+      notifyMixer(`${mode} 已切换：PGM → ${next.pgmPath}（PVW → ${next.pvwPath || '—'}）`, 'ok')
+      return true
+    }
+
+    // 多机位信号矩阵委托事件（单击进 PVW · 双击直接切 PGM）
+    const sourceGrid = q<HTMLDivElement>('#mx-source-grid')
+    sourceGrid.addEventListener('click', (ev) => {
+      const target = ev.target as HTMLElement | null
+      const actBtn = target?.closest<HTMLElement>('[data-act]')
+      const card = target?.closest<HTMLElement>('.xm-mx-src')
+      const p = actBtn?.dataset.path ?? card?.dataset.path ?? ''
+      if (!p) return
+      if (actBtn?.dataset.act === 'pgm') {
+        if (state.pgmPath === p) {
+          notifyMixer(`PGM 当前已是 ${p}`, 'warn')
+          return
+        }
+        applyProgramSwitch(cutDirectlyToProgram(state, p))
+        notifyMixer(`已直接切 PGM → ${p}`, 'ok')
+        return
+      }
+      state = selectPreview(state, p)
+      renderVision()
+      syncObsPreviewIfEnabled(p)
+    })
+    sourceGrid.addEventListener('dblclick', (ev) => {
+      const target = ev.target as HTMLElement | null
+      if (target?.closest('[data-act]')) return
+      const card = target?.closest<HTMLElement>('.xm-mx-src')
+      const p = card?.dataset.path ?? ''
+      if (!p) return
+      if (state.pgmPath === p) {
+        notifyMixer(`PGM 当前已是 ${p}`, 'warn')
+        return
+      }
+      applyProgramSwitch(cutDirectlyToProgram(state, p))
+      notifyMixer(`双击已直接切 PGM → ${p}`, 'ok')
+    })
+
+    // OBS 场景列表委托事件（单击设预监 · 双击切输出）
+    const obsScenesBox = q<HTMLDivElement>('#obs-scenes')
+    obsScenesBox.addEventListener('click', (ev) => {
+      const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-scene]')
+      const sceneName = btn?.dataset.scene ?? ''
+      if (!sceneName) return
+      sendObs(buildObsRequest('SetCurrentPreviewScene', { sceneName }))
+      obs.currentPvw = sceneName
+      renderObsScenes()
+    })
+    obsScenesBox.addEventListener('dblclick', (ev) => {
+      const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-scene]')
+      const sceneName = btn?.dataset.scene ?? ''
+      if (!sceneName) return
+      sendObs(buildObsRequest('SetCurrentProgramScene', { sceneName }))
+      obs.currentPgm = sceneName
+      renderObsScenes()
+      notifyMixer(`OBS 已切主输出 → ${sceneName}`, 'ok')
+    })
+
     q<HTMLInputElement>('#mx-proxy-preview').addEventListener('change', (e) => {
       preferProxyPreview = (e.target as HTMLInputElement).checked
       renderVision()
     })
     q<HTMLButtonElement>('#mx-refresh-btn').addEventListener('click', () => { void refreshSources() })
     q<HTMLButtonElement>('#mx-replay-btn').addEventListener('click', () => {
-      applyProgramSwitch(state.inReplay ? returnFromReplay(state) : cutToReplay(state, 'pgm-replay'))
+      const goingReplay = !state.inReplay
+      const next = goingReplay ? cutToReplay(state, 'pgm-replay') : returnFromReplay(state)
+      applyProgramSwitch(next)
+      notifyMixer(goingReplay ? '已切入慢动作回放输出 (pgm-replay)' : `已切回主信号 (${next.pgmPath || '—'})`, 'ok')
     })
     q<HTMLButtonElement>('#mx-cut-btn').addEventListener('click', () => {
-      applyProgramSwitch(takePreviewToProgram(state))
+      performTake('CUT')
     })
     q<HTMLButtonElement>('#mx-auto-btn').addEventListener('click', () => {
+      if (state.sources.length === 0 || !state.pvwPath || state.pvwPath === state.pgmPath) {
+        performTake('AUTO')
+        return
+      }
       const ms = Math.max(100, Math.min(3000, Number(q<HTMLInputElement>('#mx-trans-ms').value) || 450))
       const pgmStage = q<HTMLDivElement>('#mx-pgm-stage')
       pgmStage.style.transition = `opacity ${ms}ms ease`
       pgmStage.style.opacity = '0.25'
       setTimeout(() => {
-        applyProgramSwitch(takePreviewToProgram(state))
+        performTake('AUTO')
         pgmStage.style.opacity = '1'
       }, Math.round(ms / 2))
     })
@@ -1060,7 +1151,7 @@ const plugin: UiPanelDef = {
       const v = Number(tbar.value)
       tbarVal.textContent = `${v}%`
       if (v >= 100) {
-        applyProgramSwitch(takePreviewToProgram(state))
+        performTake('T-Bar')
         tbar.value = '0'
         tbarVal.textContent = '0%'
       }
@@ -1099,6 +1190,10 @@ const plugin: UiPanelDef = {
     q<HTMLButtonElement>('#obs-conn-btn').addEventListener('click', connectObs)
     q<HTMLButtonElement>('#obs-disc-btn').addEventListener('click', disconnectObs)
     q<HTMLButtonElement>('#obs-refresh-scenes').addEventListener('click', () => {
+      if (!obs.connected) {
+        notifyMixer('尚未连接 OBS，请先填写地址并点击「连接 OBS」', 'warn')
+        return
+      }
       sendObs(buildObsRequest('GetSceneList', undefined, 'get-scenes'))
     })
     q<HTMLInputElement>('#obs-autosync').addEventListener('change', (e) => {
@@ -1124,6 +1219,7 @@ const plugin: UiPanelDef = {
       pvwSlot.teardown()
       pgmSlot.teardown()
       disconnectObs()
+      if (feedbackTimer !== null) clearTimeout(feedbackTimer)
       if (fallbackRaf) cancelAnimationFrame(fallbackRaf)
       if (workletBlobUrl) URL.revokeObjectURL(workletBlobUrl)
       if (audioCtx) void audioCtx.close()

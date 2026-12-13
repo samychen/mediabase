@@ -1263,7 +1263,14 @@ const plugin: UiPanelDef = {
     }
 
     const stepPvwFrame = (deltaSec: number): void => {
-      if (!pvwSlot.video || pvwSlot.isLive) return
+      if (!pvwSlot.video) {
+        notifyToast('请先在多机位矩阵中选择一路带录像的机位')
+        return
+      }
+      if (pvwSlot.isLive) {
+        notifyToast('逐帧审看仅在「录像模式」下可用，请先切到录像模式或点 -5s/-10s 即时回溯')
+        return
+      }
       if (!pvwSlot.video.paused) pvwSlot.video.pause()
       const next = Math.max(0, (Number.isFinite(pvwSlot.video.currentTime) ? pvwSlot.video.currentTime : 0) + deltaSec)
       pvwSlot.video.currentTime = Number.isFinite(pvwSlot.video.duration) ? Math.min(pvwSlot.video.duration, next) : next
@@ -1301,7 +1308,17 @@ const plugin: UiPanelDef = {
     $id('rp-refresh').addEventListener('click', () => { void refreshSources() })
 
     $id('rp-pvw-mode').addEventListener('click', () => {
-      pvwMode = pvwMode === 'recording' ? 'live' : 'recording'
+      const angle = getPvwAngle()
+      if (!angle) {
+        notifyToast('请先在多机位矩阵中选择一路机位')
+        return
+      }
+      const nextMode = pvwMode === 'recording' ? 'live' : 'recording'
+      if (nextMode === 'recording' && angle.entries.length === 0) {
+        notifyToast(`${angle.label} 暂无可用录像，请先在直播台开启录制或点击右上角「刷新机位与录像」`)
+        return
+      }
+      pvwMode = nextMode
       startPvwPlayer()
     })
     $id('rp-pvw-resync').addEventListener('click', () => {
@@ -1342,7 +1359,14 @@ const plugin: UiPanelDef = {
     $id('rp-jog-p1').addEventListener('click', () => stepPvwFrame(0.04))
     $id('rp-jog-p5').addEventListener('click', () => stepPvwFrame(0.2))
     $id('rp-jog-play').addEventListener('click', () => {
-      if (!pvwSlot.video || pvwSlot.isLive) return
+      if (!pvwSlot.video) {
+        notifyToast('请先在多机位矩阵中选择一路带录像的机位')
+        return
+      }
+      if (pvwSlot.isLive) {
+        notifyToast('暂停/续播仅在「录像模式」下可用，请先切到录像模式或点 -5s/-10s 即时回溯')
+        return
+      }
       if (pvwSlot.video.paused) {
         if (tbarSpeed === 0) applyTbarSpeed(100)
         else pvwSlot.video.play().catch(() => {})
