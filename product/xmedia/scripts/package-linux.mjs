@@ -4,13 +4,13 @@
  *
  * Unified Linux desktop client packager for XMedia.
  * - Builds the closed-runtime Node host bundle (xmedia-host.cjs, sandbox.cjs,
- *   plugins/*.cjs, plugins.json, shared @mediabase/rpc, bundles/) directly
+ *   ops-agent.cjs, plugins/*.cjs, plugins.json, shared @mediabase/rpc, bundles/) directly
  *   under product/xmedia/release/linux/<tier>/stage/runtime (zero writes outside product/xmedia).
  * - Stages Web dist, mediamtx.yml, Linux native binaries (xmedia-bridge, mediamtx,
  *   plus xmedia-bake & xmedia-composer + CEF runtime when --tier full).
  * - Produces:
  *     1) Portable bundle: release/linux/dist/xmedia-linux-<arch>-<tier>-<version>.tar.gz
- *        (with xmedia-launcher.sh, install-desktop.sh, xmedia.desktop, icon.svg)
+ *        (with xmedia-launcher.sh, install-desktop.sh, xmedia.desktop, icon.svg, ops/)
  *     2) Electron standalone desktop client: AppImage + .deb via electron-builder
  *
  * Usage:
@@ -124,6 +124,23 @@ function buildClosedRuntime(runtimeDir) {
     ],
     { stdio: 'inherit', cwd: REPO_ROOT },
   );
+
+  const opsAgentEntry = path.join(REPO_ROOT, 'packages/host/ops-agent/src/cli.ts');
+  if (fs.existsSync(opsAgentEntry)) {
+    execFileSync(
+      esbuildBin,
+      [
+        opsAgentEntry,
+        '--bundle',
+        '--platform=node',
+        '--format=cjs',
+        `--define:import.meta.url=${JSON.stringify(pathToFileURL(opsAgentEntry).href)}`,
+        `--outfile=${path.join(runtimeDir, 'ops-agent.cjs')}`,
+        '--log-level=warning',
+      ],
+      { stdio: 'inherit', cwd: REPO_ROOT },
+    );
+  }
 
   const bundleLayers = [
     path.join(REPO_ROOT, 'packages/bundle/app/cordis.patch.yml'),
@@ -376,6 +393,47 @@ function buildPortableArchive({ stageDir, outBaseDir, opts }) {
     fs.copyFileSync(iconSrc, path.join(bundleDir, 'icon.svg'));
   }
 
+  if (fs.existsSync(path.join(bundleDir, 'runtime/ops-agent.cjs'))) {
+    const opsServiceDir = path.join(bundleDir, 'ops');
+    fs.mkdirSync(opsServiceDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(opsServiceDir, 'xmedia-ops-agent.service'),
+      [
+        '[Unit]',
+        'Description=XMedia Ops Agent Daemon',
+        'After=network-online.target',
+        'Wants=network-online.target',
+        '',
+        '[Service]',
+        'Type=simple',
+        'EnvironmentFile=-/etc/xmedia/ops-agent.env',
+        'ExecStart=/usr/bin/node /opt/xmedia/runtime/ops-agent.cjs',
+        'Restart=always',
+        'RestartSec=5',
+        'NoNewPrivileges=yes',
+        'PrivateTmp=yes',
+        'ProtectSystem=strict',
+        '',
+        '[Install]',
+        'WantedBy=multi-user.target',
+        '',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(opsServiceDir, 'ops-agent.env.example'),
+      [
+        '# Copy to /etc/xmedia/ops-agent.env and adjust for your ops-core gateway',
+        'OPS_SERVER_HOST=127.0.0.1',
+        'OPS_SERVER_PORT=9443',
+        '# OPS_TOKEN=replace-with-shared-token',
+        '# OPS_TLS=1',
+        'OPS_METRICS=1',
+        'OPS_METRICS_INTERVAL_MS=5000',
+        '',
+      ].join('\n'),
+    );
+  }
+
   fs.writeFileSync(
     path.join(bundleDir, 'README.txt'),
     [
@@ -386,6 +444,11 @@ function buildPortableArchive({ stageDir, outBaseDir, opts }) {
       '  ./xmedia-launcher.sh --headless   # Run headless server without opening a browser window',
       '  ./install-desktop.sh              # Register XMedia in Linux desktop application menu',
       '  ./install-desktop.sh --uninstall  # Remove desktop menu entry',
+      '',
+      'Optional Ops Agent Daemon:',
+      '  node ./runtime/ops-agent.cjs --help',
+      '  ops/xmedia-ops-agent.service      # Ready-to-install systemd unit template',
+      '  ops/ops-agent.env.example         # Environment config template',
       '',
       'Runtime Data & Logs:',
       '  ~/.local/share/xmedia/            # Writable mediamtx.yml, host logs, browser app profile',

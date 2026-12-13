@@ -35,6 +35,14 @@ export {
   createPortForwardChannelHandler,
   type PortForwardHandlerOptions,
 } from './portfwd.js'
+export {
+  renderEnvTemplate,
+  renderLaunchdPlist,
+  renderSystemdUnit,
+  writeServiceFiles,
+  type OpsServiceOptions,
+  type WrittenServiceFiles,
+} from './service.js'
 
 export interface OpsAgentTlsOptions {
   enabled?: boolean
