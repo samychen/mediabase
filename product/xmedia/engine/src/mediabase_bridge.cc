@@ -67,6 +67,7 @@
 #include "media/transcode/ffmpeg_concat_job.h"
 #include "media/transcode/ffmpeg_remuxer.h"
 #include "media/transcode/ffmpeg_transcode_job.h"
+#include "multi_input_composite.h"
 #include "player/public/global.h"
 #include "program_delay.h"
 #include "sandbox.h"
@@ -252,6 +253,7 @@ struct Job {
   std::unique_ptr<xmedia::media::TranscodeJob> job;
   std::unique_ptr<xmedia::media::TranscodeJob> backup_job;
   std::unique_ptr<xmedia_bridge::ProgramDelayRunner> delay_job;
+  std::unique_ptr<xmedia_bridge::MultiInputCompositeRunner> composite_job;
 };
 
 struct BakeSnapshot {
@@ -425,6 +427,18 @@ std::vector<std::string> JsonStringArray(const std::string& json) {
     if (!item.empty()) out.push_back(std::move(item));
   }
   return out;
+}
+
+std::vector<std::string> JsonStringArrayField(const std::string& json, const std::string& key) {
+  const std::string needle = "\"" + key + "\":";
+  size_t at = json.find(needle);
+  if (at == std::string::npos) {
+    at = json.find("\"" + key + "\": ");
+    if (at == std::string::npos) return {};
+  }
+  const size_t open = json.find('[', at + needle.size());
+  if (open == std::string::npos) return {};
+  return JsonStringArray(json.substr(open));
 }
 
 std::string JsonStringField(const std::string& json, const std::string& key) {
@@ -649,6 +663,7 @@ class Bridge {
     {
       xb::AutoLock lk(jobs_lock_);
       for (auto& [id, job] : jobs_) {
+        if (job->composite_job) job->composite_job->Cancel();
         if (job->delay_job) job->delay_job->Cancel();
         if (job->job) job->job->Cancel();
         if (job->backup_job) job->backup_job->Cancel();
@@ -813,6 +828,57 @@ class Bridge {
     }
     params.finalize_on_cancel = !IsNetworkUrl(output);
 
+    const std::vector<std::string> extra_inputs = JsonStringArrayField(options_json, "extraInputs");
+    const bool opt_multi_input = JsonBoolField(options_json, "multiInput", false);
+    if ((opt_multi_input || !extra_inputs.empty()) && !opt_filter.empty()) {
+      xmedia_bridge::MultiInputCompositeConfig mcfg;
+      mcfg.inputs.push_back(input);
+      for (const auto& extra : extra_inputs) mcfg.inputs.push_back(extra);
+      mcfg.filter_complex = opt_filter;
+      mcfg.output = output;
+      mcfg.format = format.empty() ? "flv" : format;
+      mcfg.video_codec = (vcodec.empty() || vcodec == "copy") ? "libx264" : vcodec;
+      mcfg.preset = opt_preset.empty() ? "veryfast" : opt_preset;
+      mcfg.tune = opt_tune.empty() ? "zerolatency" : opt_tune;
+      mcfg.profile = opt_profile.empty() ? "baseline" : opt_profile;
+      mcfg.width = opt_width > 0 ? opt_width : 1280;
+      mcfg.height = opt_height > 0 ? opt_height : 720;
+      mcfg.fps = opt_fps > 0 ? opt_fps : 30;
+      mcfg.gop = opt_gop > 0 ? opt_gop : mcfg.fps;
+      mcfg.video_bitrate_kbps = target_kbps > 0 ? target_kbps : 4000;
+      mcfg.include_audio = !acodec.empty() && acodec != "none";
+      raw->composite_job = std::make_unique<xmedia_bridge::MultiInputCompositeRunner>(
+          std::move(mcfg),
+          [raw](int percent) {
+            xb::AutoLock l(raw->lock);
+            raw->snap.progress = percent;
+          },
+          [raw, jobId](bool ok, std::string reason) {
+            {
+              xb::AutoLock l(raw->lock);
+              raw->snap.running = false;
+              raw->snap.done = true;
+              raw->snap.ok = ok;
+              raw->snap.error = reason;
+              raw->snap.finished_at = xb::TimeTicks::Now();
+              if (ok) raw->snap.progress = 100;
+            }
+            QueueEvent(std::string("{\"type\":\"PublishDone\",\"jobId\":\"") +
+                       JsonEscape(jobId) + "\",\"ok\":" + (ok ? "true" : "false") +
+                       ",\"error\":\"" + JsonEscape(reason) + "\"}");
+          },
+          [raw](std::string diag) {
+            xb::AutoLock l(raw->lock);
+            if (raw->snap.running) raw->snap.error = std::move(diag);
+          });
+      raw->composite_job->Start();
+      LOG(INFO) << "[xmedia-bridge] multi-composite " << (1 + extra_inputs.size())
+                << " inputs -> " << output << " (audio="
+                << ((!acodec.empty() && acodec != "none") ? 1 : 0) << ")";
+      xb::AutoLock l(raw->lock);
+      return Ok({StatusJson(raw->snap, g_sandboxed, jobId)});
+    }
+
     const int opt_delay_sec = static_cast<int>(JsonNumberField(options_json, "delaySec", 0));
     if (opt_delay_sec > 0) {
       const bool include_audio = !acodec.empty() && acodec != "none";
@@ -928,6 +994,7 @@ class Bridge {
   std::string PublishStop(const std::vector<std::string>& parts) {
     const std::string jobId = Col(parts, xmedia_protocol::PublishStopReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
+      if (raw->composite_job) raw->composite_job->Cancel();
       if (raw->job) raw->job->Cancel();
       if (raw->backup_job) raw->backup_job->Cancel();
       if (raw->delay_job) raw->delay_job->Cancel();
@@ -942,6 +1009,7 @@ class Bridge {
   std::string PublishPause(const std::vector<std::string>& parts) {
     const std::string jobId = Col(parts, xmedia_protocol::PublishPauseReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
+      if (raw->composite_job) raw->composite_job->Pause();
       if (raw->job) raw->job->Pause();
       if (raw->backup_job) raw->backup_job->Pause();
       if (raw->delay_job) raw->delay_job->Pause();
@@ -965,6 +1033,7 @@ class Bridge {
   std::string PublishResume(const std::vector<std::string>& parts) {
     const std::string jobId = Col(parts, xmedia_protocol::PublishResumeReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
+      if (raw->composite_job) raw->composite_job->Resume();
       if (raw->job) raw->job->Resume();
       if (raw->backup_job) raw->backup_job->Resume();
       if (raw->delay_job) raw->delay_job->Resume();

@@ -930,19 +930,30 @@ const plugin: UiPanelDef = {
       renderObsScenes()
     }
 
-    // ── Host RPC Discovery & FFmpeg Publish ───────────────────────────────
-    type MixerStatusWire = { phase?: string; outputPath?: string; inputs?: string[]; pid?: number | null; error?: string | null }
+    // ── Host RPC Discovery & Composite Publish ────────────────────────────
+    type MixerStatusWire = {
+      phase?: string
+      outputPath?: string
+      inputs?: string[]
+      pid?: number | null
+      error?: string | null
+      engine?: 'xmedia-kit' | 'ffmpeg-cli' | string
+    }
+    const engineLabel = (eng?: string): string =>
+      eng === 'xmedia-kit' ? ' [xmedia-kit C++]' : eng === 'ffmpeg-cli' ? ' [FFmpeg CLI]' : ''
+
     const applyMixerStatus = (m: MixerStatusWire | undefined): void => {
       if (!m) return
       const statusEl = q<HTMLDivElement>('#mx-pub-status')
       const okRunning = m.phase === 'running'
+      const tag = engineLabel(m.engine)
       if (okRunning) {
         const inputInfo = Array.isArray(m.inputs) && m.inputs.length > 0 ? `${m.inputs.length} 路输入` : '多路输入'
-        statusEl.textContent = `● 正在合成推流至 ${m.outputPath ?? 'pgm-live'} (${inputInfo}${m.pid ? ` · PID ${m.pid}` : ''})`
+        statusEl.textContent = `● 正在合成推流至 ${m.outputPath ?? 'pgm-live'}${tag} (${inputInfo}${m.pid ? ` · PID ${m.pid}` : ''})`
       } else if (m.phase === 'error') {
-        statusEl.textContent = `合成推流异常退出：${m.error || '未知错误'}`
+        statusEl.textContent = `合成推流异常退出${tag}：${m.error || '未知错误'}`
       } else if (m.phase === 'stopped') {
-        statusEl.textContent = '合成推流已停止'
+        statusEl.textContent = `合成推流已停止${tag}`
       }
     }
 
@@ -990,9 +1001,10 @@ const plugin: UiPanelDef = {
       } else {
         const m = res.mixer
         const okRunning = m?.phase === 'running'
+        const tag = engineLabel(m?.engine)
         statusEl.textContent = okRunning
-          ? `● 正在合成推流至 ${m?.outputPath ?? outPath} (${inputs.join(' + ')}${m?.pid ? ` · PID ${m.pid}` : ''}${includeAudio ? ' · AAC' : ''})`
-          : `合成推流未就绪 (${m?.phase ?? 'unknown'})${m?.error ? `：${m.error}` : ''}`
+          ? `● 正在合成推流至 ${m?.outputPath ?? outPath}${tag} (${inputs.join(' + ')}${m?.pid ? ` · PID ${m.pid}` : ''}${includeAudio ? ' · AAC' : ''})`
+          : `合成推流未就绪${tag} (${m?.phase ?? 'unknown'})${m?.error ? `：${m.error}` : ''}`
       }
     }
 

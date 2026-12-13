@@ -26,6 +26,8 @@ file(WRITE "${input}"
     "publish.pause\tjob-smoke\n"
     "publish.resume\tjob-smoke\n"
     "publish.pause\tunknown-id\n"
+    "publish.start\tjob-mixer\t/tmp/cam1.mp4\t/tmp/pgm.flv\tflv\tlibx264\t\t1\t{\"multiInput\":true,\"extraInputs\":[\"/tmp/cam2.mp4\"],\"filterComplex\":\"[0:v]scale=640:360[v0];[1:v]scale=640:360[v1];[v0][v1]hstack=inputs=2[vout]\"}\n"
+    "publish.stop\tjob-mixer\n"
     "publish.list\n"
     "events\n"
     "quit\n")
@@ -42,12 +44,15 @@ if(NOT result EQUAL 0)
 endif()
 
 # One reply line per request, strictly in order.
+# Escape semicolons inside JSON payloads (e.g. FFmpeg filter_complex) before
+# splitting on newlines, since CMake uses ';' as its list separator.
 string(STRIP "${stdout}" trimmed)
 string(REPLACE "\r" "" trimmed "${trimmed}")
+string(REPLACE ";" "__SEMI__" trimmed "${trimmed}")
 string(REPLACE "\n" ";" lines "${trimmed}")
 list(LENGTH lines count)
-if(NOT count EQUAL 14)
-  message(FATAL_ERROR "expected 14 response lines, got ${count}: ${trimmed}")
+if(NOT count EQUAL 16)
+  message(FATAL_ERROR "expected 16 response lines, got ${count}: ${trimmed}")
 endif()
 
 list(GET lines 0 hello)
@@ -61,9 +66,11 @@ list(GET lines 7 stopped)
 list(GET lines 8 paused)
 list(GET lines 9 resumed)
 list(GET lines 10 pause_unknown)
-list(GET lines 11 listed)
-list(GET lines 12 events)
-list(GET lines 13 quit)
+list(GET lines 11 mixer_started)
+list(GET lines 12 mixer_stopped)
+list(GET lines 13 listed)
+list(GET lines 14 events)
+list(GET lines 15 quit)
 
 if(NOT hello MATCHES "^hello\t1\t")
   message(FATAL_ERROR "hello reply must announce protocol 1: '${hello}'")
@@ -104,6 +111,12 @@ if(NOT resumed MATCHES "\"paused\":false")
 endif()
 if(NOT pause_unknown MATCHES "^ok\t\\{\"running\":false")
   message(FATAL_ERROR "publish.pause on an unknown id must answer the idle snapshot: '${pause_unknown}'")
+endif()
+if(NOT mixer_started MATCHES "^ok\t\\{\"running\":true.*\"jobId\":\"job-mixer\"")
+  message(FATAL_ERROR "multi-input composite publish.start must start cleanly: '${mixer_started}'")
+endif()
+if(NOT mixer_stopped MATCHES "^ok\t\\{\"running\":")
+  message(FATAL_ERROR "multi-input composite publish.stop must answer a status: '${mixer_stopped}'")
 endif()
 if(NOT listed MATCHES "^ok\t\\[\\{")
   message(FATAL_ERROR "publish.list must answer a JSON array of job snapshots: '${listed}'")

@@ -50,7 +50,7 @@ import {
 } from '@xmedia/mtx-protocol'
 import { ReplayPlaylistStore } from './replay-playlist.js'
 import { ReplayPlayoutManager } from './replay-playout.js'
-import { VisionCompositeManager } from './vision-composite.js'
+import { VisionCompositeRouter, type XmediaMixerEngine } from './vision-composite.js'
 import { FunAsrBridgeManager, probeAsrCapabilities, transcribeWithWhisperCli } from './asr-adapter.js'
 
 export const name = 'mediamtx'
@@ -1476,8 +1476,21 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
   const replayPlayout = new ReplayPlayoutManager((status) => {
     ctx.events.emit('mediamtx.replay.playout', { playout: status })
   })
-  const visionComposite = new VisionCompositeManager((status) => {
-    ctx.events.emit('mediamtx.mixer.status', { mixer: status })
+  const visionComposite = new VisionCompositeRouter({
+    getXmedia: () => ctx.get('xmedia') as XmediaMixerEngine | undefined,
+    onStatus: (status) => {
+      ctx.events.emit('mediamtx.mixer.status', { mixer: status })
+    },
+  })
+  const unsubMixerXmediaEvent = ctx.events.on('xmedia.event', (payload: unknown) => {
+    if (payload && typeof payload === 'object') {
+      visionComposite.handlePublishEvent(payload as Record<string, unknown>)
+    }
+  })
+  const unsubMixerXmediaPublish = ctx.events.on('xmedia.publish', (payload: unknown) => {
+    if (payload && typeof payload === 'object') {
+      visionComposite.handlePublishEvent(payload as Record<string, unknown>)
+    }
   })
   const funAsrBridge = new FunAsrBridgeManager((ev) => {
     ctx.events.emit('mediamtx.asr.result', ev)
@@ -1731,7 +1744,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     handler: async () => ({ playout: await replayPlayout.stop() }),
   })
 
-  // ---- multi-input vision mixer composite push (FFmpeg → MediaMTX RTMP) ----
+  // ---- multi-input vision mixer composite push (xmedia-kit C++ → FFmpeg CLI fallback) ----
   const VisionCompositeStatusS = z.object({
     jobId: NullableStringS,
     phase: z.union([z.const('idle'), z.const('running'), z.const('stopped'), z.const('error')]).required(),
@@ -1742,12 +1755,13 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     startedAt: NullableStringS,
     endedAt: NullableStringS,
     error: NullableStringS,
+    engine: z.union([z.const('xmedia-kit'), z.const('ffmpeg-cli'), z.const(null)]),
   })
   const VisionCompositeResultS = z.object({ mixer: VisionCompositeStatusS.required() })
 
   ctx.api.register({
     name: 'mediamtx.mixer.start',
-    description: '多机位导播合成推流：根据布局拉取 1–4 路 MediaMTX RTSP 流经 FFmpeg filter_complex 合成后推至目标路径',
+    description: '多机位导播合成推流：优先由原生 xmedia-kit C++ 引擎拉取 1–4 路 MediaMTX RTSP 流经 filter_complex 合成推流，引擎离线时自动回退 FFmpeg CLI',
     mutates: true,
     params: z.object({
       inputs: z.array(z.string().min(1)).required(),
@@ -1793,7 +1807,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     description: '查询多机位导播合成推流任务状态',
     params: z.object({}),
     result: VisionCompositeResultS,
-    handler: async () => ({ mixer: visionComposite.getStatus() }),
+    handler: async () => ({ mixer: await visionComposite.syncStatus() }),
   })
 
   ctx.api.register({
@@ -2044,6 +2058,8 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     void startProcess().catch((e: unknown) => log.warn('MediaMTX 自动启动失败', { error: e instanceof Error ? e.message : String(e) }))
   }
   ctx.effect(() => () => {
+    unsubMixerXmediaEvent()
+    unsubMixerXmediaPublish()
     replayPlayout.dispose()
     visionComposite.dispose()
     funAsrBridge.dispose()

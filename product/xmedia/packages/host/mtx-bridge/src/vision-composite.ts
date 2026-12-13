@@ -1,6 +1,8 @@
-// Supervised multi-input FFmpeg vision mixer composite push to MediaMTX RTMP.
-// Accepts 1..4 MediaMTX stream paths (resolved via active RTSP endpoint) plus a
-// filter_complex graph producing [vout], and encodes H.264 baseline zerolatency FLV.
+// Multi-input vision mixer composite push to MediaMTX RTMP.
+// Routes through the native C++20 xmedia-kit engine (xmedia-bridge's
+// MultiInputCompositeRunner via publish.start + multiInput/extraInputs) when
+// the engine is online, with automatic transparent fallback to a supervised
+// FFmpeg CLI subprocess when the native engine is unavailable.
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -8,6 +10,7 @@ import { RpcCode, RpcError } from '@mediabase/rpc'
 import { killChildGracefully, resolveFfmpegBinary } from './ffmpeg-proc.js'
 
 export type VisionCompositePhase = 'idle' | 'running' | 'stopped' | 'error'
+export type VisionCompositeEngine = 'xmedia-kit' | 'ffmpeg-cli'
 
 export interface VisionCompositeStatus {
   jobId: string | null
@@ -19,6 +22,7 @@ export interface VisionCompositeStatus {
   startedAt: string | null
   endedAt: string | null
   error: string | null
+  engine: VisionCompositeEngine | null
 }
 
 export interface BuildCompositeArgsOptions {
@@ -30,6 +34,37 @@ export interface BuildCompositeArgsOptions {
   includeAudio?: boolean
 }
 
+export interface XmediaMixerPublishResult {
+  jobId: string
+  running: boolean
+  done: boolean
+  ok: boolean
+  error: string
+}
+
+/** Minimal slice of XmediaService consumed by VisionCompositeRouter. */
+export interface XmediaMixerEngine {
+  engineState(): { running: boolean; pid: number | null }
+  publishStart(
+    input: string,
+    options?: {
+      jobId?: string | undefined
+      path?: string | undefined
+      output?: string | undefined
+      format?: string | undefined
+      videoCodec?: string | undefined
+      audioCodec?: string | undefined
+      videoBitrate?: number | undefined
+      realtime?: boolean | undefined
+      fps?: number | undefined
+      filterComplex?: string | undefined
+      extraInputs?: string[] | undefined
+      multiInput?: boolean | undefined
+    },
+  ): Promise<XmediaMixerPublishResult>
+  publishStatus(options?: { jobId?: string | undefined }): Promise<XmediaMixerPublishResult>
+  publishStop(options?: { jobId?: string | undefined }): Promise<XmediaMixerPublishResult>
+}
 
 export function buildVisionCompositeArgs(opts: BuildCompositeArgsOptions): string[] {
   if (opts.inputUrls.length === 0) {
@@ -81,6 +116,7 @@ function idleStatus(): VisionCompositeStatus {
     startedAt: null,
     endedAt: null,
     error: null,
+    engine: null,
   }
 }
 
@@ -174,6 +210,7 @@ export class VisionCompositeManager {
       startedAt,
       endedAt: null,
       error: null,
+      engine: 'ffmpeg-cli',
     })
   }
 
@@ -183,5 +220,185 @@ export class VisionCompositeManager {
     if (cur && cur.exitCode === null && cur.signalCode === null) {
       try { cur.kill('SIGTERM') } catch { /* ignore */ }
     }
+  }
+}
+
+export interface VisionCompositeRouterOptions {
+  getXmedia: () => XmediaMixerEngine | undefined
+  onStatus?: (s: VisionCompositeStatus) => void
+  fallback?: VisionCompositeManager
+}
+
+/**
+ * Prefers the native C++20 xmedia-kit MultiInputCompositeRunner when the engine
+ * process is running; falls back transparently to VisionCompositeManager (FFmpeg CLI)
+ * when xmedia-kit is unavailable.
+ */
+export class VisionCompositeRouter {
+  private readonly getXmedia: () => XmediaMixerEngine | undefined
+  private readonly onStatus: ((s: VisionCompositeStatus) => void) | undefined
+  private readonly fallback: VisionCompositeManager
+  private mode: VisionCompositeEngine | null = null
+  private activeNativeJobId: string | null = null
+  private nativeStatus: VisionCompositeStatus = idleStatus()
+
+  constructor(opts: VisionCompositeRouterOptions) {
+    this.getXmedia = opts.getXmedia
+    this.onStatus = opts.onStatus
+    this.fallback = opts.fallback ?? new VisionCompositeManager((s) => {
+      if (this.mode === 'ffmpeg-cli') this.onStatus?.(s)
+    })
+  }
+
+  private emitNative(next: VisionCompositeStatus): VisionCompositeStatus {
+    this.nativeStatus = next
+    const snap = { ...next, inputs: [...next.inputs] }
+    this.onStatus?.(snap)
+    return snap
+  }
+
+  getStatus(): VisionCompositeStatus {
+    if (this.mode === 'xmedia-kit') {
+      return { ...this.nativeStatus, inputs: [...this.nativeStatus.inputs] }
+    }
+    if (this.mode === 'ffmpeg-cli') {
+      return this.fallback.getStatus()
+    }
+    return idleStatus()
+  }
+
+  async syncStatus(): Promise<VisionCompositeStatus> {
+    if (this.mode === 'xmedia-kit' && this.activeNativeJobId && this.nativeStatus.phase === 'running') {
+      const xmedia = this.getXmedia()
+      if (xmedia) {
+        try {
+          const st = await xmedia.publishStatus({ jobId: this.activeNativeJobId })
+          if (st.done && !st.running) {
+            this.activeNativeJobId = null
+            return this.emitNative({
+              ...this.nativeStatus,
+              phase: st.ok ? 'stopped' : 'error',
+              pid: null,
+              endedAt: new Date().toISOString(),
+              error: st.ok ? null : (st.error || 'xmedia-kit 合成推流异常退出'),
+            })
+          }
+        } catch (err) {
+          this.activeNativeJobId = null
+          return this.emitNative({
+            ...this.nativeStatus,
+            phase: 'error',
+            pid: null,
+            endedAt: new Date().toISOString(),
+            error: `xmedia-kit 状态查询失败：${err instanceof Error ? err.message : String(err)}`,
+          })
+        }
+      }
+    }
+    return this.getStatus()
+  }
+
+  handlePublishEvent(ev: Record<string, unknown>): void {
+    if (this.mode !== 'xmedia-kit' || !this.activeNativeJobId) return
+    const jobId = typeof ev.jobId === 'string' ? ev.jobId : ''
+    if (jobId !== this.activeNativeJobId) return
+    const type = typeof ev.type === 'string' ? ev.type : ''
+    const phase = typeof ev.phase === 'string' ? ev.phase : ''
+    if (type === 'PublishDone' || phase === 'stop') {
+      const ok = ev.ok === true || phase === 'stop'
+      const errText = typeof ev.error === 'string' && ev.error ? ev.error : null
+      this.activeNativeJobId = null
+      this.emitNative({
+        ...this.nativeStatus,
+        phase: ok ? 'stopped' : 'error',
+        pid: null,
+        endedAt: new Date().toISOString(),
+        error: ok ? null : (errText ?? 'xmedia-kit 合成推流异常退出'),
+      })
+    }
+  }
+
+  async start(opts: BuildCompositeArgsOptions & { outputPath: string }): Promise<VisionCompositeStatus> {
+    if (opts.inputUrls.length === 0) {
+      throw new RpcError(RpcCode.INVALID_PARAMS, '导播台合成推流至少需要 1 路输入源')
+    }
+    await this.stop()
+
+    const xmedia = this.getXmedia()
+    const engState = xmedia?.engineState()
+    if (xmedia && engState?.running) {
+      const fps = Math.max(15, Math.min(60, Math.round(opts.fps ?? 30)))
+      const bitrateKbps = Math.max(500, Math.min(20000, Math.round(opts.videoBitrateKbps ?? 4000)))
+      const jobId = `mixer-${randomUUID().slice(0, 8)}`
+      const startedAt = new Date().toISOString()
+
+      const res = await xmedia.publishStart(opts.inputUrls[0]!, {
+        jobId,
+        path: opts.outputPath,
+        output: opts.rtmpUrl,
+        format: 'flv',
+        videoCodec: 'libx264',
+        audioCodec: opts.includeAudio ? 'aac' : '',
+        videoBitrate: bitrateKbps,
+        realtime: true,
+        fps,
+        filterComplex: opts.filterComplex,
+        extraInputs: opts.inputUrls.slice(1),
+        multiInput: true,
+      })
+
+      this.mode = 'xmedia-kit'
+      const running = res.running && !res.done
+      this.activeNativeJobId = running ? res.jobId : null
+      return this.emitNative({
+        jobId: res.jobId,
+        phase: running ? 'running' : (res.ok ? 'stopped' : 'error'),
+        outputPath: opts.outputPath,
+        rtmpUrl: opts.rtmpUrl,
+        inputs: [...opts.inputUrls],
+        pid: running ? (engState.pid ?? null) : null,
+        startedAt,
+        endedAt: running ? null : new Date().toISOString(),
+        error: running || res.ok ? null : (res.error || 'xmedia-kit 合成推流启动失败'),
+        engine: 'xmedia-kit',
+      })
+    }
+
+    this.mode = 'ffmpeg-cli'
+    return this.fallback.start(opts)
+  }
+
+  async stop(): Promise<VisionCompositeStatus> {
+    if (this.mode === 'xmedia-kit' && this.activeNativeJobId) {
+      const jobId = this.activeNativeJobId
+      this.activeNativeJobId = null
+      const xmedia = this.getXmedia()
+      if (xmedia) {
+        await xmedia.publishStop({ jobId }).catch(() => undefined)
+      }
+      return this.emitNative({
+        ...this.nativeStatus,
+        phase: 'stopped',
+        pid: null,
+        endedAt: new Date().toISOString(),
+        error: null,
+      })
+    }
+    if (this.mode === 'ffmpeg-cli') {
+      return this.fallback.stop()
+    }
+    return this.getStatus()
+  }
+
+  dispose(): void {
+    if (this.activeNativeJobId) {
+      const jobId = this.activeNativeJobId
+      this.activeNativeJobId = null
+      const xmedia = this.getXmedia()
+      if (xmedia) {
+        void xmedia.publishStop({ jobId }).catch(() => undefined)
+      }
+    }
+    this.fallback.dispose()
   }
 }

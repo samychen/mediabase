@@ -113,6 +113,8 @@ endif()
 
 add_executable(xmedia-bridge
   src/mediabase_bridge.cc
+  src/multi_input_composite.cc
+  src/multi_input_composite.h
   src/program_delay.cc
   src/program_delay.h
   src/sandbox.cc

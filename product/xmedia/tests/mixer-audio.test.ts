@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   OBS_OP,
   buildObsIdentify,
@@ -15,7 +15,14 @@ import {
   syncMixerSources,
   takePreviewToProgram,
 } from '../apps/web/src/plugins/lib/mixer-core.ts'
-import { buildVisionCompositeArgs } from '../packages/host/mtx-bridge/src/vision-composite.ts'
+import {
+  VisionCompositeManager,
+  VisionCompositeRouter,
+  buildVisionCompositeArgs,
+  type VisionCompositeStatus,
+  type XmediaMixerEngine,
+} from '../packages/host/mtx-bridge/src/vision-composite.ts'
+import { serializePublishOptions } from '../packages/host/engine/src/index.ts'
 import {
   classifyLoudnessZone,
   computeMomentaryLufs,
@@ -107,6 +114,146 @@ describe('vision mixer state, FFmpeg filter_complex & OBS v5 protocol', () => {
     expect(ffArgsWithAudio).toContain('0:a?')
     expect(ffArgsWithAudio).toContain('aac')
     expect(ffArgsWithAudio).not.toContain('-an')
+  })
+
+  it('serializes extraInputs & multiInput into publish optionsJson and routes VisionCompositeRouter to xmedia-kit with fallback', async () => {
+    const json = JSON.parse(serializePublishOptions({
+      filterComplex: '[0:v][1:v]hstack=inputs=2[vout]',
+      extraInputs: ['rtsp://127.0.0.1:8554/cam2'],
+      multiInput: true,
+      fps: 30,
+      videoBitrate: 4500,
+    })) as Record<string, unknown>
+    expect(json.multiInput).toBe(true)
+    expect(json.extraInputs).toEqual(['rtsp://127.0.0.1:8554/cam2'])
+    expect(json.filterComplex).toBe('[0:v][1:v]hstack=inputs=2[vout]')
+
+    const events: VisionCompositeStatus[] = []
+    let nativeDone = false
+    const fakeEngine: XmediaMixerEngine = {
+      engineState: () => ({ running: true, pid: 4242 }),
+      publishStart: vi.fn(async (_input, opts) => ({
+        jobId: opts?.jobId ?? 'mixer-test',
+        running: true,
+        done: false,
+        ok: true,
+        error: '',
+      })),
+      publishStatus: vi.fn(async ({ jobId } = {}) => ({
+        jobId: jobId ?? 'mixer-test',
+        running: !nativeDone,
+        done: nativeDone,
+        ok: true,
+        error: '',
+      })),
+      publishStop: vi.fn(async ({ jobId } = {}) => ({
+        jobId: jobId ?? 'mixer-test',
+        running: false,
+        done: true,
+        ok: true,
+        error: '',
+      })),
+    }
+
+    const router = new VisionCompositeRouter({
+      getXmedia: () => fakeEngine,
+      onStatus: (s) => events.push(s),
+    })
+
+    const started = await router.start({
+      inputUrls: ['rtsp://127.0.0.1:8554/cam1', 'rtsp://127.0.0.1:8554/cam2'],
+      filterComplex: '[0:v][1:v]hstack=inputs=2[vout]',
+      outputPath: 'pgm-live',
+      rtmpUrl: 'rtmp://127.0.0.1:1935/pgm-live',
+      fps: 30,
+      videoBitrateKbps: 4500,
+      includeAudio: true,
+    })
+    expect(started.phase).toBe('running')
+    expect(started.engine).toBe('xmedia-kit')
+    expect(started.pid).toBe(4242)
+    expect(fakeEngine.publishStart).toHaveBeenCalledWith(
+      'rtsp://127.0.0.1:8554/cam1',
+      expect.objectContaining({
+        multiInput: true,
+        extraInputs: ['rtsp://127.0.0.1:8554/cam2'],
+        audioCodec: 'aac',
+        fps: 30,
+        videoBitrate: 4500,
+      }),
+    )
+
+    // PublishDone event transitions running job to error/stopped
+    router.handlePublishEvent({ type: 'PublishDone', jobId: started.jobId, ok: false, error: 'rtmp drop' })
+    expect(router.getStatus().phase).toBe('error')
+    expect(router.getStatus().error).toBe('rtmp drop')
+
+    // Start again and verify syncStatus catches completion
+    const started2 = await router.start({
+      inputUrls: ['rtsp://127.0.0.1:8554/cam1'],
+      filterComplex: '[0:v]scale=1280:720[vout]',
+      outputPath: 'pgm-live',
+      rtmpUrl: 'rtmp://127.0.0.1:1935/pgm-live',
+    })
+    expect(started2.phase).toBe('running')
+    nativeDone = true
+    const synced = await router.syncStatus()
+    expect(synced.phase).toBe('stopped')
+
+    // Offline engine falls back to VisionCompositeManager
+    const fakeFallback = {
+      start: vi.fn(async () => ({
+        jobId: 'mixer-fb',
+        phase: 'running' as const,
+        outputPath: 'pgm-live',
+        rtmpUrl: 'rtmp://127.0.0.1:1935/pgm-live',
+        inputs: ['rtsp://127.0.0.1:8554/cam1'],
+        pid: 9999,
+        startedAt: new Date().toISOString(),
+        endedAt: null,
+        error: null,
+        engine: 'ffmpeg-cli' as const,
+      })),
+      stop: vi.fn(async () => ({
+        jobId: 'mixer-fb',
+        phase: 'stopped' as const,
+        outputPath: 'pgm-live',
+        rtmpUrl: 'rtmp://127.0.0.1:1935/pgm-live',
+        inputs: ['rtsp://127.0.0.1:8554/cam1'],
+        pid: null,
+        startedAt: null,
+        endedAt: new Date().toISOString(),
+        error: null,
+        engine: 'ffmpeg-cli' as const,
+      })),
+      getStatus: vi.fn(() => ({
+        jobId: 'mixer-fb',
+        phase: 'running' as const,
+        outputPath: 'pgm-live',
+        rtmpUrl: 'rtmp://127.0.0.1:1935/pgm-live',
+        inputs: ['rtsp://127.0.0.1:8554/cam1'],
+        pid: 9999,
+        startedAt: null,
+        endedAt: null,
+        error: null,
+        engine: 'ffmpeg-cli' as const,
+      })),
+      dispose: vi.fn(),
+    } as unknown as VisionCompositeManager
+
+    const offlineRouter = new VisionCompositeRouter({
+      getXmedia: () => ({ ...fakeEngine, engineState: () => ({ running: false, pid: null }) }),
+      fallback: fakeFallback,
+    })
+    const fbStarted = await offlineRouter.start({
+      inputUrls: ['rtsp://127.0.0.1:8554/cam1'],
+      filterComplex: '[0:v]scale=1280:720[vout]',
+      outputPath: 'pgm-live',
+      rtmpUrl: 'rtmp://127.0.0.1:1935/pgm-live',
+    })
+    expect(fbStarted.engine).toBe('ffmpeg-cli')
+    expect(fakeFallback.start).toHaveBeenCalledTimes(1)
+    expect(events.length).toBeGreaterThan(0)
   })
 
   it('encodes and parses OBS WebSocket v5 envelopes safely', () => {
