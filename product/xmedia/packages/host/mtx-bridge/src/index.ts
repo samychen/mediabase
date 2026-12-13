@@ -139,6 +139,7 @@ const API_METHODS = [
   'mediamtx.asr.status',
   'mediamtx.asr.transcribe',
   'mediamtx.asr.stream.start',
+  'mediamtx.asr.stream.status',
   'mediamtx.asr.stream.stop',
   'mediamtx.servers.list',
   'mediamtx.servers.add',
@@ -1895,6 +1896,14 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
         )
       }
     },
+  })
+
+  ctx.api.register({
+    name: 'mediamtx.asr.stream.status',
+    description: '查询宿主侧 FunASR 实时字幕音频桥接进程状态',
+    params: z.object({}),
+    result: z.object({ asr: FunAsrBridgeStatusS.required() }),
+    handler: async () => ({ asr: funAsrBridge.getStatus() }),
   })
 
   ctx.api.register({

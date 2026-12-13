@@ -2,10 +2,10 @@
 // Accepts 1..4 MediaMTX stream paths (resolved via active RTSP endpoint) plus a
 // filter_complex graph producing [vout], and encodes H.264 baseline zerolatency FLV.
 
-import { existsSync } from 'node:fs'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { RpcCode, RpcError } from '@mediabase/rpc'
+import { killChildGracefully, resolveFfmpegBinary } from './ffmpeg-proc.js'
 
 export type VisionCompositePhase = 'idle' | 'running' | 'stopped' | 'error'
 
@@ -30,13 +30,6 @@ export interface BuildCompositeArgsOptions {
   includeAudio?: boolean
 }
 
-function resolveFfmpegBinary(): string {
-  const candidates = ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg']
-  for (const c of candidates) {
-    if (existsSync(c)) return c
-  }
-  return 'ffmpeg'
-}
 
 export function buildVisionCompositeArgs(opts: BuildCompositeArgsOptions): string[] {
   if (opts.inputUrls.length === 0) {
@@ -113,33 +106,11 @@ export class VisionCompositeManager {
     return snap
   }
 
-  private killChild(child: ChildProcess): Promise<void> {
-    return new Promise((resolve) => {
-      if (child.exitCode !== null || child.signalCode !== null) {
-        resolve()
-        return
-      }
-      let settled = false
-      const done = (): void => {
-        if (settled) return
-        settled = true
-        clearTimeout(t)
-        resolve()
-      }
-      child.once('exit', done)
-      try { child.kill('SIGTERM') } catch { done(); return }
-      const t = setTimeout(() => {
-        try { child.kill('SIGKILL') } catch { /* ignore */ }
-        done()
-      }, 2000)
-    })
-  }
-
   async stop(): Promise<VisionCompositeStatus> {
     const cur = this.child
     this.child = null
     if (cur) {
-      await this.killChild(cur)
+      await killChildGracefully(cur)
       return this.emit({
         ...this.status,
         phase: 'stopped',

@@ -2741,12 +2741,20 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       headers: { 'Content-Type': 'application/json; charset=utf-8' },
     }),
   }))
+  const MAX_LIVECG_HTML_BYTES = 512 * 1024
   disposers.push(ctx.api.httpRoute({
     prefix: '/api/overlay/livecg',
     exact: true,
     description: 'Live CG 透明图文包装托管页（GET 供 CEF/OBS 加载，POST 热更新 HTML）',
     handler: async (req) => {
       if (req.method === 'POST' && req.body.length > 0) {
+        if (req.body.byteLength > MAX_LIVECG_HTML_BYTES) {
+          return {
+            status: 413,
+            body: JSON.stringify({ error: 'Live CG HTML payload exceeds 512 KB limit' }),
+            headers: { 'Content-Type': 'application/json' },
+          }
+        }
         try {
           const parsed = JSON.parse(new TextDecoder().decode(req.body)) as { html?: unknown }
           if (typeof parsed.html === 'string' && parsed.html.trim().length > 0) {
@@ -2765,7 +2773,11 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       return {
         status: 200,
         body: liveCgHtml,
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-LiveCG-Version': String(liveCgVersion),
+        },
       }
     },
   }))

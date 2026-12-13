@@ -337,7 +337,6 @@ const plugin: UiPanelDef = {
     // ── State & DOM refs ──────────────────────────────────────────────────
     let state: VisionMixerState = createInitialMixerState([])
     let endpoints: EndpointsWire = { hls: null, webrtc: null, playback: null }
-    let compositeRunning = false
     const pvwSlot = new MediaSlot()
     const pgmSlot = new MediaSlot()
     let attachedPvw = ''
@@ -932,12 +931,29 @@ const plugin: UiPanelDef = {
     }
 
     // ── Host RPC Discovery & FFmpeg Publish ───────────────────────────────
+    type MixerStatusWire = { phase?: string; outputPath?: string; inputs?: string[]; pid?: number | null; error?: string | null }
+    const applyMixerStatus = (m: MixerStatusWire | undefined): void => {
+      if (!m) return
+      const statusEl = q<HTMLDivElement>('#mx-pub-status')
+      const okRunning = m.phase === 'running'
+      if (okRunning) {
+        const inputInfo = Array.isArray(m.inputs) && m.inputs.length > 0 ? `${m.inputs.length} 路输入` : '多路输入'
+        statusEl.textContent = `● 正在合成推流至 ${m.outputPath ?? 'pgm-live'} (${inputInfo}${m.pid ? ` · PID ${m.pid}` : ''})`
+      } else if (m.phase === 'error') {
+        statusEl.textContent = `合成推流异常退出：${m.error || '未知错误'}`
+      } else if (m.phase === 'stopped') {
+        statusEl.textContent = '合成推流已停止'
+      }
+    }
+
     const refreshSources = async (): Promise<void> => {
-      const [epRes, pathRes] = await Promise.all([
+      const [epRes, pathRes, mixerRes] = await Promise.all([
         ctx.call<{ endpoints?: EndpointsWire }>('mediamtx.endpoints'),
         ctx.call<{ paths?: RawPathWire[] }>('mediamtx.paths.list'),
+        ctx.call<{ mixer?: MixerStatusWire }>('mediamtx.mixer.status'),
       ])
       if (!epRes.error && epRes.endpoints) endpoints = epRes.endpoints
+      if (!mixerRes.error && mixerRes.mixer) applyMixerStatus(mixerRes.mixer)
       const rawPaths = !pathRes.error && Array.isArray(pathRes.paths) ? pathRes.paths : []
       state = state.sources.length === 0
         ? createInitialMixerState(rawPaths, q<HTMLInputElement>('#mx-out-path').value.trim() || 'pgm-live')
@@ -960,9 +976,7 @@ const plugin: UiPanelDef = {
       statusEl.textContent = `正在启动 ${inputs.length} 路合成推流 (${inputs.join(' + ')}) → ${outPath}…`
 
       const includeAudio = q<HTMLInputElement>('#mx-pub-audio').checked
-      const res = await ctx.call<{
-        mixer?: { phase?: string; outputPath?: string; pid?: number | null; error?: string | null }
-      }>('mediamtx.mixer.start', {
+      const res = await ctx.call<{ mixer?: MixerStatusWire }>('mediamtx.mixer.start', {
         inputs,
         filterComplex,
         outputPath: outPath,
@@ -972,12 +986,10 @@ const plugin: UiPanelDef = {
       })
       ctx.show(res)
       if (res.error) {
-        compositeRunning = false
         statusEl.textContent = `启动失败：${res.error.message ?? '请确认 MediaMTX 与输入流已就绪'}`
       } else {
         const m = res.mixer
         const okRunning = m?.phase === 'running'
-        compositeRunning = okRunning
         statusEl.textContent = okRunning
           ? `● 正在合成推流至 ${m?.outputPath ?? outPath} (${inputs.join(' + ')}${m?.pid ? ` · PID ${m.pid}` : ''}${includeAudio ? ' · AAC' : ''})`
           : `合成推流未就绪 (${m?.phase ?? 'unknown'})${m?.error ? `：${m.error}` : ''}`
@@ -986,14 +998,9 @@ const plugin: UiPanelDef = {
 
     const stopCompositePublish = async (): Promise<void> => {
       const statusEl = q<HTMLDivElement>('#mx-pub-status')
-      if (!compositeRunning) {
-        statusEl.textContent = '当前没有运行中的合成推流任务'
-        return
-      }
-      const res = await ctx.call('mediamtx.mixer.stop', {})
+      const res = await ctx.call<{ mixer?: MixerStatusWire }>('mediamtx.mixer.stop', {})
       ctx.show(res)
-      compositeRunning = false
-      statusEl.textContent = '合成推流已停止'
+      statusEl.textContent = res.error ? `停止失败：${res.error.message ?? ''}` : '合成推流已停止'
     }
 
     // ── Event bindings ────────────────────────────────────────────────────
@@ -1074,10 +1081,14 @@ const plugin: UiPanelDef = {
     const unsubView = ctx.on<{ id?: string }>('xmedia:view-activated', (p) => {
       if (p?.id === 'mixer') void refreshSources()
     })
+    const unsubMixerStatus = ctx.on<{ mixer?: MixerStatusWire }>('mediamtx.mixer.status', (p) => {
+      applyMixerStatus(p?.mixer)
+    })
 
     // Store cleanup handle on element for unmount
     ;(el as HTMLElement & { __mxCleanup?: () => void }).__mxCleanup = () => {
       unsubView()
+      unsubMixerStatus()
       pvwSlot.teardown()
       pgmSlot.teardown()
       disconnectObs()

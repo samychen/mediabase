@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  FunAsrBridgeManager,
   buildAsrAudioExtractArgs,
   buildFunAsrPcmPipeArgs,
   buildWhisperCliArgs,
   parseWhisperCliJson,
 } from '../packages/host/mtx-bridge/src/asr-adapter.ts'
+import { resolveFfmpegBinary } from '../packages/host/mtx-bridge/src/ffmpeg-proc.ts'
 import {
   DEFAULT_HIGHLIGHT_RULE,
   buildFunAsrStartMessage,
@@ -94,6 +96,10 @@ describe('Live ASR subtitle formatting (SRT / WebVTT) & FunASR / whisper.cpp par
     expect(pcmPipe).toContain('s16le')
     expect(pcmPipe).toContain('16000')
     expect(pcmPipe[pcmPipe.length - 1]).toBe('pipe:1')
+
+    const bridge = new FunAsrBridgeManager(() => undefined)
+    expect(bridge.getStatus().running).toBe(false)
+    expect(resolveFfmpegBinary()).toBeTruthy()
 
     const parsed = parseWhisperCliJson({
       transcription: [

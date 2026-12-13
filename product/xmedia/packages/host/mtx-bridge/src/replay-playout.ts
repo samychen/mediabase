@@ -1,7 +1,7 @@
-import { existsSync } from 'node:fs'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { RpcCode, RpcError } from '@mediabase/rpc'
+import { killChildGracefully, resolveFfmpegBinary } from './ffmpeg-proc.js'
 import type { ReplayPlaylistItem } from './replay-playlist.js'
 
 export type ReplayPlayoutPhase = 'idle' | 'running' | 'done' | 'stopped' | 'error'
@@ -169,13 +169,6 @@ export function buildReplayPlayoutPlan(
   }
 }
 
-function resolveFfmpegBinary(): string {
-  const candidates = ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg']
-  for (const c of candidates) {
-    if (existsSync(c)) return c
-  }
-  return 'ffmpeg'
-}
 
 function idleStatus(): ReplayPlayoutStatus {
   return {
@@ -218,33 +211,11 @@ export class ReplayPlayoutManager {
     return snapshot
   }
 
-  private killChild(child: ChildProcess): Promise<void> {
-    return new Promise((resolve) => {
-      if (child.exitCode !== null || child.signalCode !== null) {
-        resolve()
-        return
-      }
-      let settled = false
-      const done = (): void => {
-        if (settled) return
-        settled = true
-        clearTimeout(killTimer)
-        resolve()
-      }
-      child.once('exit', done)
-      try { child.kill('SIGTERM') } catch { done(); return }
-      const killTimer = setTimeout(() => {
-        try { child.kill('SIGKILL') } catch { /* ignore */ }
-        done()
-      }, 2000)
-    })
-  }
-
   async stop(): Promise<ReplayPlayoutStatus> {
     const cur = this.child
     this.child = null
     if (cur) {
-      await this.killChild(cur)
+      await killChildGracefully(cur)
       return this.emitStatus({
         ...this.status,
         phase: 'stopped',

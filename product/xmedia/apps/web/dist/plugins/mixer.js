@@ -715,7 +715,6 @@ const plugin = {
     `;
     let state = createInitialMixerState([]);
     let endpoints = { hls: null, webrtc: null, playback: null };
-    let compositeRunning = false;
     const pvwSlot = new MediaSlot();
     const pgmSlot = new MediaSlot();
     let attachedPvw = "";
@@ -1246,12 +1245,27 @@ const plugin = {
       obs.statusText = "未连接";
       renderObsScenes();
     };
+    const applyMixerStatus = (m) => {
+      if (!m) return;
+      const statusEl = q("#mx-pub-status");
+      const okRunning = m.phase === "running";
+      if (okRunning) {
+        const inputInfo = Array.isArray(m.inputs) && m.inputs.length > 0 ? `${m.inputs.length} 路输入` : "多路输入";
+        statusEl.textContent = `● 正在合成推流至 ${m.outputPath ?? "pgm-live"} (${inputInfo}${m.pid ? ` · PID ${m.pid}` : ""})`;
+      } else if (m.phase === "error") {
+        statusEl.textContent = `合成推流异常退出：${m.error || "未知错误"}`;
+      } else if (m.phase === "stopped") {
+        statusEl.textContent = "合成推流已停止";
+      }
+    };
     const refreshSources = async () => {
-      const [epRes, pathRes] = await Promise.all([
+      const [epRes, pathRes, mixerRes] = await Promise.all([
         ctx.call("mediamtx.endpoints"),
-        ctx.call("mediamtx.paths.list")
+        ctx.call("mediamtx.paths.list"),
+        ctx.call("mediamtx.mixer.status")
       ]);
       if (!epRes.error && epRes.endpoints) endpoints = epRes.endpoints;
+      if (!mixerRes.error && mixerRes.mixer) applyMixerStatus(mixerRes.mixer);
       const rawPaths = !pathRes.error && Array.isArray(pathRes.paths) ? pathRes.paths : [];
       state = state.sources.length === 0 ? createInitialMixerState(rawPaths, q("#mx-out-path").value.trim() || "pgm-live") : syncMixerSources(state, rawPaths);
       if (rawPaths.length > 0 && strips.every((s) => !rawPaths.some((p) => p.name === s.sourcePath))) {
@@ -1279,25 +1293,18 @@ const plugin = {
       });
       ctx.show(res);
       if (res.error) {
-        compositeRunning = false;
         statusEl.textContent = `启动失败：${res.error.message ?? "请确认 MediaMTX 与输入流已就绪"}`;
       } else {
         const m = res.mixer;
         const okRunning = (m == null ? void 0 : m.phase) === "running";
-        compositeRunning = okRunning;
         statusEl.textContent = okRunning ? `● 正在合成推流至 ${(m == null ? void 0 : m.outputPath) ?? outPath} (${inputs.join(" + ")}${(m == null ? void 0 : m.pid) ? ` · PID ${m.pid}` : ""}${includeAudio ? " · AAC" : ""})` : `合成推流未就绪 (${(m == null ? void 0 : m.phase) ?? "unknown"})${(m == null ? void 0 : m.error) ? `：${m.error}` : ""}`;
       }
     };
     const stopCompositePublish = async () => {
       const statusEl = q("#mx-pub-status");
-      if (!compositeRunning) {
-        statusEl.textContent = "当前没有运行中的合成推流任务";
-        return;
-      }
       const res = await ctx.call("mediamtx.mixer.stop", {});
       ctx.show(res);
-      compositeRunning = false;
-      statusEl.textContent = "合成推流已停止";
+      statusEl.textContent = res.error ? `停止失败：${res.error.message ?? ""}` : "合成推流已停止";
     };
     q("#mx-refresh-btn").addEventListener("click", () => {
       void refreshSources();
@@ -1375,8 +1382,12 @@ const plugin = {
     const unsubView = ctx.on("xmedia:view-activated", (p) => {
       if ((p == null ? void 0 : p.id) === "mixer") void refreshSources();
     });
+    const unsubMixerStatus = ctx.on("mediamtx.mixer.status", (p) => {
+      applyMixerStatus(p == null ? void 0 : p.mixer);
+    });
     el.__mxCleanup = () => {
       unsubView();
+      unsubMixerStatus();
       pvwSlot.teardown();
       pgmSlot.teardown();
       disconnectObs();

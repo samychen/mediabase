@@ -249,6 +249,9 @@ const plugin = {
           <div class="xm-mam-bar">
             <button type="button" id="mam-sync-rec">↻ 同步 MediaMTX 录像</button>
             <button type="button" id="mam-add-btn" class="secondary">📂 添加本地片段</button>
+            <button type="button" id="mam-export-json" class="secondary">⬇ 导出编目</button>
+            <button type="button" id="mam-import-json" class="secondary">⬆ 导入编目</button>
+            <input type="file" id="mam-import-file" accept="application/json,.json" style="display:none" />
           </div>
         </div>
 
@@ -294,6 +297,7 @@ const plugin = {
                   <option value="1">★☆☆☆☆</option>
                 </select>
                 <button type="button" id="mam-save-meta" class="secondary">保存标签</button>
+                <button type="button" id="mam-del-clip" class="secondary" title="从媒资库移除该条索引">🗑 移除</button>
               </div>
 
               <div style="border-top:1px solid var(--xm-border);padding-top:10px">
@@ -585,6 +589,22 @@ const plugin = {
       }
       drawWaveform(clip);
     });
+    videoEl.addEventListener("loadedmetadata", () => {
+      const clip = currentClip();
+      if (!clip || !Number.isFinite(videoEl.duration) || videoEl.duration <= 0) return;
+      const realDur = Number(videoEl.duration.toFixed(2));
+      if (Math.abs(clip.durationSec - realDur) > 0.5) {
+        clip.durationSec = realDur;
+        if (clip.endSec > realDur || clip.endSec <= clip.startSec) {
+          clip.endSec = realDur;
+          trimOut = realDur;
+        }
+        saveClips();
+        updateExportPreview(clip);
+        renderList();
+        drawWaveform(clip);
+      }
+    });
     videoEl.addEventListener("timeupdate", () => drawWaveform(currentClip()));
     q("#mam-set-in").addEventListener("click", () => {
       const clip = currentClip();
@@ -613,6 +633,71 @@ const plugin = {
       saveClips();
       renderList();
       q("#mam-export-status").textContent = "✓ 已保存标签与评分";
+    });
+    q("#mam-del-clip").addEventListener("click", () => {
+      var _a2;
+      const clip = currentClip();
+      if (!clip) return;
+      clips = clips.filter((c) => c.id !== clip.id);
+      selectedId = ((_a2 = clips[0]) == null ? void 0 : _a2.id) ?? "";
+      saveClips();
+      renderList();
+      renderInspector();
+      q("#mam-export-status").textContent = `已从媒资库移除「${clip.title}」`;
+    });
+    q("#mam-export-json").addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(clips, null, 2)], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `xmedia-mam-catalog-${Date.now()}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1e3);
+      q("#mam-export-status").textContent = `✓ 已导出 ${clips.length} 条媒资编目 JSON`;
+    });
+    const importFileInput = q("#mam-import-file");
+    q("#mam-import-json").addEventListener("click", () => importFileInput.click());
+    importFileInput.addEventListener("change", async () => {
+      var _a2;
+      const file = (_a2 = importFileInput.files) == null ? void 0 : _a2[0];
+      importFileInput.value = "";
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        if (!Array.isArray(parsed)) throw new Error("JSON 根节点必须是数组");
+        const existing = new Set(clips.map((c) => c.id));
+        let imported = 0;
+        for (const item of parsed) {
+          if (!item || typeof item !== "object") continue;
+          const rec = item;
+          if (typeof rec.id !== "string" || typeof rec.path !== "string" || existing.has(rec.id)) continue;
+          existing.add(rec.id);
+          clips.unshift({
+            id: rec.id,
+            title: typeof rec.title === "string" && rec.title ? rec.title : rec.path.split("/").pop() || rec.id,
+            path: rec.path,
+            sourceStream: typeof rec.sourceStream === "string" ? rec.sourceStream : "import",
+            startSec: Number(rec.startSec) || 0,
+            endSec: Number(rec.endSec) || Number(rec.durationSec) || 10,
+            durationSec: Math.max(1, Number(rec.durationSec) || 10),
+            createdAt: typeof rec.createdAt === "string" ? rec.createdAt : (/* @__PURE__ */ new Date()).toISOString(),
+            tags: Array.isArray(rec.tags) ? rec.tags.map(String).filter(Boolean) : [],
+            rating: Math.max(0, Math.min(5, Math.round(Number(rec.rating) || 3))),
+            notes: typeof rec.notes === "string" ? rec.notes : "",
+            ...typeof rec.previewUrl === "string" && rec.previewUrl ? { previewUrl: rec.previewUrl } : {}
+          });
+          imported += 1;
+        }
+        if (imported > 0) {
+          saveClips();
+          selectedId = clips[0].id;
+          renderList();
+          renderInspector();
+        }
+        q("#mam-export-status").textContent = `✓ 已导入 ${imported} 条媒资编目记录`;
+      } catch (e) {
+        q("#mam-export-status").textContent = `导入失败：${e instanceof Error ? e.message : String(e)}`;
+      }
     });
     q("#mam-aspect").addEventListener("change", (e) => {
       exportAspect = e.target.value;

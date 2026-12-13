@@ -330,17 +330,31 @@ const plugin: UiPanelDef = {
     }
 
     const probeHostAsr = async (): Promise<void> => {
-      const res = await ctx.call<{
-        ffmpegBinary?: string | null
-        whisperBinary?: string | null
-        defaultFunAsrWsUrl?: string
-      }>('mediamtx.asr.status')
+      const [res, streamRes] = await Promise.all([
+        ctx.call<{
+          ffmpegBinary?: string | null
+          whisperBinary?: string | null
+          defaultFunAsrWsUrl?: string
+        }>('mediamtx.asr.status'),
+        ctx.call<{
+          asr?: { running?: boolean; sourcePath?: string; wsUrl?: string; pid?: number | null }
+        }>('mediamtx.asr.stream.status'),
+      ])
       if (res.error) {
         q<HTMLElement>('#asr-status').textContent = '待机中 — Host ASR 探测暂不可用'
         return
       }
       if (res.defaultFunAsrWsUrl) {
         q<HTMLInputElement>('#asr-ws-url').value = res.defaultFunAsrWsUrl
+      }
+      if (!streamRes.error && streamRes.asr?.running) {
+        active = true
+        hostFunAsrActive = true
+        if (streamRes.asr.sourcePath) q<HTMLInputElement>('#asr-source-path').value = streamRes.asr.sourcePath
+        if (streamRes.asr.wsUrl) q<HTMLInputElement>('#asr-ws-url').value = streamRes.asr.wsUrl
+        const pidInfo = streamRes.asr.pid ? `, PID ${streamRes.asr.pid}` : ''
+        q<HTMLElement>('#asr-status').textContent = `● 已恢复 Host 实时字幕流 (${streamRes.asr.sourcePath || 'cam1'} → ${streamRes.asr.wsUrl || ''}${pidInfo})`
+        return
       }
       const ff = res.ffmpegBinary ? 'ffmpeg ✓' : 'ffmpeg 未检测到'
       const wh = res.whisperBinary ? 'whisper-cli ✓' : 'whisper-cli 未检测到'

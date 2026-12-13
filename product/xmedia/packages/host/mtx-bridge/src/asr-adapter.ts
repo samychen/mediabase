@@ -7,6 +7,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { killChildGracefully, resolveFfmpegBinary } from './ffmpeg-proc.js'
 
 export type OfflineAsrEngine = 'whisper.cpp' | 'funasr'
 
@@ -53,11 +54,8 @@ function findFirstExisting(candidates: readonly string[]): string | null {
 }
 
 export function probeAsrCapabilities(): AsrCapabilities {
-  const ffmpegBinary = findFirstExisting([
-    '/opt/homebrew/bin/ffmpeg',
-    '/usr/local/bin/ffmpeg',
-    '/usr/bin/ffmpeg',
-  ])
+  const resolvedFfmpeg = resolveFfmpegBinary()
+  const ffmpegBinary = existsSync(resolvedFfmpeg) ? resolvedFfmpeg : null
   const whisperBinary = findFirstExisting([
     process.env.WHISPER_CLI_BIN ?? '',
     '/opt/homebrew/bin/whisper-cli',
@@ -333,8 +331,9 @@ export class FunAsrBridgeManager {
       error: null,
     }
 
+    const MAX_WS_BUFFERED_BYTES = 512 * 1024
     child.stdout?.on('data', (chunk: Buffer) => {
-      if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+      if (this.ws === ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < MAX_WS_BUFFERED_BYTES) {
         ws.send(chunk)
       }
     })
@@ -370,8 +369,8 @@ export class FunAsrBridgeManager {
     ws.addEventListener('close', () => {
       if (this.ws === ws) this.ws = null
       if (this.child === child) {
-        try { child.kill('SIGTERM') } catch { /* ignore */ }
         this.child = null
+        void killChildGracefully(child)
       }
       this.status = { ...this.status, running: false, pid: null }
     })
@@ -392,8 +391,8 @@ export class FunAsrBridgeManager {
     }
     const child = this.child
     this.child = null
-    if (child && child.exitCode === null && child.signalCode === null) {
-      try { child.kill('SIGTERM') } catch { /* ignore */ }
+    if (child) {
+      await killChildGracefully(child)
     }
     this.status = { ...this.status, running: false, pid: null }
     return this.getStatus()

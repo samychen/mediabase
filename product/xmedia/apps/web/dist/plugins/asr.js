@@ -487,13 +487,26 @@ const plugin = {
       statusEl.textContent = `✓ whisper.cpp 转写完成：共 ${returned.length} 条字幕（耗时 ${res.elapsedMs ?? 0} ms）`;
     };
     const probeHostAsr = async () => {
-      const res = await ctx.call("mediamtx.asr.status");
+      var _a;
+      const [res, streamRes] = await Promise.all([
+        ctx.call("mediamtx.asr.status"),
+        ctx.call("mediamtx.asr.stream.status")
+      ]);
       if (res.error) {
         q("#asr-status").textContent = "待机中 — Host ASR 探测暂不可用";
         return;
       }
       if (res.defaultFunAsrWsUrl) {
         q("#asr-ws-url").value = res.defaultFunAsrWsUrl;
+      }
+      if (!streamRes.error && ((_a = streamRes.asr) == null ? void 0 : _a.running)) {
+        active = true;
+        hostFunAsrActive = true;
+        if (streamRes.asr.sourcePath) q("#asr-source-path").value = streamRes.asr.sourcePath;
+        if (streamRes.asr.wsUrl) q("#asr-ws-url").value = streamRes.asr.wsUrl;
+        const pidInfo = streamRes.asr.pid ? `, PID ${streamRes.asr.pid}` : "";
+        q("#asr-status").textContent = `● 已恢复 Host 实时字幕流 (${streamRes.asr.sourcePath || "cam1"} → ${streamRes.asr.wsUrl || ""}${pidInfo})`;
+        return;
       }
       const ff = res.ffmpegBinary ? "ffmpeg ✓" : "ffmpeg 未检测到";
       const wh = res.whisperBinary ? "whisper-cli ✓" : "whisper-cli 未检测到";
