@@ -15,6 +15,7 @@
     "@mediabase/bundle-app": "workspace:^",
     "@mediabase/log": "workspace:^",
     "@mediabase/mcp": "workspace:^",
+    "@mediabase/ops-core": "workspace:^",
     "@mediabase/plugins": "workspace:^",
     "@mediabase/protocol": "workspace:^",
     "@mediabase/server": "workspace:^",
