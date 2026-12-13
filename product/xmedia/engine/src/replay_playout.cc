@@ -415,21 +415,25 @@ void ReplayPlayoutRunner::WorkerLoop() {
 
   AVFilterInOut* user_in = nullptr;
   AVFilterInOut* user_out = nullptr;
-  if (avfilter_graph_parse_ptr(graph, cfg_.filter_complex.c_str(), &user_in, &user_out, nullptr) < 0) {
+  const int parse_ret = avfilter_graph_parse_ptr(
+      graph, cfg_.filter_complex.c_str(), &user_in, &user_out, nullptr);
+  if (parse_ret < 0) {
     avfilter_inout_free(&user_in);
     avfilter_inout_free(&user_out);
     avfilter_graph_free(&graph);
-    fail_and_exit("failed to parse filter_complex: " + cfg_.filter_complex);
+    fail_and_exit("avfilter_graph_parse_ptr failed (" + AvErrStr(parse_ret) +
+                  "): " + cfg_.filter_complex);
     return;
   }
 
   std::vector<AVFilterContext*> srcs(inputs.size(), nullptr);
-  bool graph_ok = true;
+  std::string graph_err;
   for (AVFilterInOut* io = user_in; io; io = io->next) {
     const std::string label = io->name ? io->name : "";
     const int idx = ParseInputPadIndex(label);
     if (idx < 0 || static_cast<size_t>(idx) >= inputs.size()) {
-      graph_ok = false;
+      graph_err = "invalid input pad label '" + label + "' (inputs=" +
+                  std::to_string(inputs.size()) + ")";
       break;
     }
     const size_t uidx = static_cast<size_t>(idx);
@@ -442,20 +446,23 @@ void ReplayPlayoutRunner::WorkerLoop() {
           ":pixel_aspect=" + std::to_string(c->sar.num) + "/" + std::to_string(c->sar.den) +
           ":frame_rate=" + std::to_string(c->frame_rate.num) + "/" + std::to_string(c->frame_rate.den);
       const std::string name = "in" + std::to_string(idx);
-      if (avfilter_graph_create_filter(&srcs[uidx], buffer_flt, name.c_str(),
-                                       args.c_str(), nullptr, graph) < 0) {
-        graph_ok = false;
+      const int create_ret = avfilter_graph_create_filter(
+          &srcs[uidx], buffer_flt, name.c_str(), args.c_str(), nullptr, graph);
+      if (create_ret < 0) {
+        graph_err = "create buffer source '" + name + "' failed: " + AvErrStr(create_ret);
         break;
       }
     }
-    if (avfilter_link(srcs[uidx], 0, io->filter_ctx, static_cast<unsigned>(io->pad_idx)) < 0) {
-      graph_ok = false;
+    const int link_ret = avfilter_link(
+        srcs[uidx], 0, io->filter_ctx, static_cast<unsigned>(io->pad_idx));
+    if (link_ret < 0) {
+      graph_err = "link input[" + std::to_string(idx) + "] failed: " + AvErrStr(link_ret);
       break;
     }
   }
 
   AVFilterContext* sink = nullptr;
-  if (graph_ok) {
+  if (graph_err.empty()) {
     AVFilterInOut* chosen_out = user_out;
     for (AVFilterInOut* io = user_out; io; io = io->next) {
       if (io->name && std::strcmp(io->name, "vout") == 0) {
@@ -463,24 +470,37 @@ void ReplayPlayoutRunner::WorkerLoop() {
         break;
       }
     }
-    if (!chosen_out ||
-        avfilter_graph_create_filter(&sink, buffersink_flt, "out", nullptr, nullptr, graph) < 0) {
-      graph_ok = false;
+    if (!chosen_out) {
+      graph_err = "filter_complex has no open output pad";
     } else {
-      const AVPixelFormat pix_fmts[] = {AV_PIX_FMT_YUV420P, AV_PIX_FMT_NONE};
-      av_opt_set_int_list(sink, "pix_fmts", pix_fmts, AV_PIX_FMT_NONE, AV_OPT_SEARCH_CHILDREN);
-      if (avfilter_link(chosen_out->filter_ctx, static_cast<unsigned>(chosen_out->pad_idx),
-                        sink, 0) < 0) {
-        graph_ok = false;
+      const int sink_ret = avfilter_graph_create_filter(
+          &sink, buffersink_flt, "out", nullptr, nullptr, graph);
+      if (sink_ret < 0) {
+        graph_err = "create buffersink failed: " + AvErrStr(sink_ret);
+      } else {
+        const AVPixelFormat pix_fmts[] = {AV_PIX_FMT_YUV420P, AV_PIX_FMT_NONE};
+        av_opt_set_int_list(sink, "pix_fmts", pix_fmts, AV_PIX_FMT_NONE, AV_OPT_SEARCH_CHILDREN);
+        const int link_ret = avfilter_link(
+            chosen_out->filter_ctx, static_cast<unsigned>(chosen_out->pad_idx), sink, 0);
+        if (link_ret < 0) {
+          graph_err = "link output pad to buffersink failed: " + AvErrStr(link_ret);
+        }
       }
     }
   }
   avfilter_inout_free(&user_in);
   avfilter_inout_free(&user_out);
 
-  if (!graph_ok || avfilter_graph_config(graph, nullptr) < 0) {
+  if (!graph_err.empty()) {
     avfilter_graph_free(&graph);
-    fail_and_exit("avfilter_graph_config failed for replay playout filter_complex");
+    fail_and_exit("replay playout filter graph error: " + graph_err);
+    return;
+  }
+  const int cfg_ret = avfilter_graph_config(graph, nullptr);
+  if (cfg_ret < 0) {
+    avfilter_graph_free(&graph);
+    fail_and_exit("avfilter_graph_config failed for replay playout filter_complex: " +
+                  AvErrStr(cfg_ret));
     return;
   }
 

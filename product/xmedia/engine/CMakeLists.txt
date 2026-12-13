@@ -228,6 +228,15 @@ add_test(NAME xmedia-bridge.line-protocol
     COMMAND "${CMAKE_COMMAND}"
             "-DBRIDGE_BIN=$<TARGET_FILE:xmedia-bridge>"
             "-P" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/smoke.cmake")
+find_program(FFMPEG_EXECUTABLE ffmpeg)
+if(FFMPEG_EXECUTABLE AND NODE_EXECUTABLE)
+  add_test(NAME xmedia-bridge.e2e-media
+      COMMAND "${CMAKE_COMMAND}"
+              "-DBRIDGE_BIN=$<TARGET_FILE:xmedia-bridge>"
+              "-DFFMPEG_BIN=${FFMPEG_EXECUTABLE}"
+              "-DNODE_BIN=${NODE_EXECUTABLE}"
+              "-P" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/e2e-media.cmake")
+endif()
 if(TARGET xmedia-composer)
   add_test(NAME xmedia-composer.cli-contract
       COMMAND "${CMAKE_COMMAND}"

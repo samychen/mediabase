@@ -362,6 +362,7 @@ void MultiInputCompositeRunner::ReaderLoop(size_t index) {
             aenc->sample_fmt = AV_SAMPLE_FMT_FLTP;
             aenc->bit_rate = cfg_.audio_bitrate_bps;
             aenc->time_base = AVRational{1, 48000};
+            aenc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
             if (avcodec_open2(aenc, enc, nullptr) >= 0) {
               AVChannelLayout out_layout;
               av_channel_layout_default(&out_layout, 2);
@@ -522,45 +523,52 @@ void MultiInputCompositeRunner::CompositorLoop() {
 
   AVFilterInOut* user_in = nullptr;
   AVFilterInOut* user_out = nullptr;
-  if (avfilter_graph_parse_ptr(graph, cfg_.filter_complex.c_str(), &user_in, &user_out, nullptr) < 0) {
+  const int parse_ret = avfilter_graph_parse_ptr(
+      graph, cfg_.filter_complex.c_str(), &user_in, &user_out, nullptr);
+  if (parse_ret < 0) {
     avfilter_inout_free(&user_in);
     avfilter_inout_free(&user_out);
     avfilter_graph_free(&graph);
-    fail_and_exit("failed to parse filter_complex: " + cfg_.filter_complex);
+    fail_and_exit("avfilter_graph_parse_ptr failed (" + AvErrStr(parse_ret) +
+                  "): " + cfg_.filter_complex);
     return;
   }
 
   std::vector<AVFilterContext*> srcs(cfg_.inputs.size(), nullptr);
-  bool graph_ok = true;
+  std::string graph_err;
   for (AVFilterInOut* io = user_in; io; io = io->next) {
     const std::string label = io->name ? io->name : "";
     const int idx = ParseInputPadIndex(label);
     if (idx < 0 || static_cast<size_t>(idx) >= cfg_.inputs.size()) {
-      graph_ok = false;
+      graph_err = "invalid input pad label '" + label + "' (inputs=" +
+                  std::to_string(cfg_.inputs.size()) + ")";
       break;
     }
-    if (!srcs[static_cast<size_t>(idx)]) {
+    const size_t uidx = static_cast<size_t>(idx);
+    if (!srcs[uidx]) {
       const std::string args =
           "video_size=" + std::to_string(cfg_.width) + "x" + std::to_string(cfg_.height) +
           ":pix_fmt=" + std::to_string(static_cast<int>(AV_PIX_FMT_YUV420P)) +
           ":time_base=1/" + std::to_string(cfg_.fps) +
           ":pixel_aspect=1/1:frame_rate=" + std::to_string(cfg_.fps) + "/1";
       const std::string name = "in" + std::to_string(idx);
-      if (avfilter_graph_create_filter(&srcs[static_cast<size_t>(idx)], buffer_flt,
-                                       name.c_str(), args.c_str(), nullptr, graph) < 0) {
-        graph_ok = false;
+      const int create_ret = avfilter_graph_create_filter(
+          &srcs[uidx], buffer_flt, name.c_str(), args.c_str(), nullptr, graph);
+      if (create_ret < 0) {
+        graph_err = "create buffer source '" + name + "' failed: " + AvErrStr(create_ret);
         break;
       }
     }
-    if (avfilter_link(srcs[static_cast<size_t>(idx)], 0, io->filter_ctx,
-                      static_cast<unsigned>(io->pad_idx)) < 0) {
-      graph_ok = false;
+    const int link_ret = avfilter_link(
+        srcs[uidx], 0, io->filter_ctx, static_cast<unsigned>(io->pad_idx));
+    if (link_ret < 0) {
+      graph_err = "link input[" + std::to_string(idx) + "] failed: " + AvErrStr(link_ret);
       break;
     }
   }
 
   AVFilterContext* sink = nullptr;
-  if (graph_ok) {
+  if (graph_err.empty()) {
     AVFilterInOut* chosen_out = user_out;
     for (AVFilterInOut* io = user_out; io; io = io->next) {
       if (io->name && std::strcmp(io->name, "vout") == 0) {
@@ -568,24 +576,36 @@ void MultiInputCompositeRunner::CompositorLoop() {
         break;
       }
     }
-    if (!chosen_out ||
-        avfilter_graph_create_filter(&sink, buffersink_flt, "out", nullptr, nullptr, graph) < 0) {
-      graph_ok = false;
+    if (!chosen_out) {
+      graph_err = "filter_complex has no open output pad";
     } else {
-      const AVPixelFormat pix_fmts[] = {AV_PIX_FMT_YUV420P, AV_PIX_FMT_NONE};
-      av_opt_set_int_list(sink, "pix_fmts", pix_fmts, AV_PIX_FMT_NONE, AV_OPT_SEARCH_CHILDREN);
-      if (avfilter_link(chosen_out->filter_ctx, static_cast<unsigned>(chosen_out->pad_idx),
-                        sink, 0) < 0) {
-        graph_ok = false;
+      const int sink_ret = avfilter_graph_create_filter(
+          &sink, buffersink_flt, "out", nullptr, nullptr, graph);
+      if (sink_ret < 0) {
+        graph_err = "create buffersink failed: " + AvErrStr(sink_ret);
+      } else {
+        const AVPixelFormat pix_fmts[] = {AV_PIX_FMT_YUV420P, AV_PIX_FMT_NONE};
+        av_opt_set_int_list(sink, "pix_fmts", pix_fmts, AV_PIX_FMT_NONE, AV_OPT_SEARCH_CHILDREN);
+        const int link_ret = avfilter_link(
+            chosen_out->filter_ctx, static_cast<unsigned>(chosen_out->pad_idx), sink, 0);
+        if (link_ret < 0) {
+          graph_err = "link output pad to buffersink failed: " + AvErrStr(link_ret);
+        }
       }
     }
   }
   avfilter_inout_free(&user_in);
   avfilter_inout_free(&user_out);
 
-  if (!graph_ok || avfilter_graph_config(graph, nullptr) < 0) {
+  if (!graph_err.empty()) {
     avfilter_graph_free(&graph);
-    fail_and_exit("avfilter_graph_config failed for filter_complex");
+    fail_and_exit("composite filter graph error: " + graph_err);
+    return;
+  }
+  const int cfg_ret = avfilter_graph_config(graph, nullptr);
+  if (cfg_ret < 0) {
+    avfilter_graph_free(&graph);
+    fail_and_exit("avfilter_graph_config failed for filter_complex: " + AvErrStr(cfg_ret));
     return;
   }
 
@@ -658,6 +678,15 @@ void MultiInputCompositeRunner::CompositorLoop() {
       av_channel_layout_default(&astream->codecpar->ch_layout, 2);
       astream->codecpar->bit_rate = cfg_.audio_bitrate_bps;
       astream->codecpar->codec_tag = 0;
+      // Standard 2-byte ISO/IEC 14496-3 AudioSpecificConfig for AAC-LC 48kHz stereo
+      // so FLV/RTMP muxers emit the required AAC Sequence Header.
+      astream->codecpar->extradata = static_cast<uint8_t*>(
+          av_mallocz(2 + AV_INPUT_BUFFER_PADDING_SIZE));
+      if (astream->codecpar->extradata) {
+        astream->codecpar->extradata[0] = 0x11;
+        astream->codecpar->extradata[1] = 0x90;
+        astream->codecpar->extradata_size = 2;
+      }
       astream->time_base = kMsTimeBase;
       astream_idx = astream->index;
     }
@@ -724,6 +753,7 @@ void MultiInputCompositeRunner::CompositorLoop() {
   AVFrame* filtered = av_frame_alloc();
   AVPacket* out_pkt = av_packet_alloc();
   int64_t frame_idx = 0;
+  int64_t last_audio_dts_ms = -1;
   const auto frame_period = std::chrono::microseconds(1000000 / cfg_.fps);
   auto next_tick = Clock::now();
   std::string write_err;
@@ -797,6 +827,8 @@ void MultiInputCompositeRunner::CompositorLoop() {
     if (!write_err.empty()) break;
 
     // Interleave queued AAC audio packets from input 0 if enabled.
+    // Clamp negative AAC priming timestamps and enforce strict monotonicity so
+    // FLV/RTMP muxers never reject packets with AVERROR(EINVAL) on start or reconnect.
     if (astream_idx >= 0) {
       std::deque<QueuedAudioPkt> batch;
       {
@@ -805,10 +837,16 @@ void MultiInputCompositeRunner::CompositorLoop() {
       }
       for (auto& ap : batch) {
         if (!ap.pkt) continue;
+        int64_t dts_ms = std::max<int64_t>(0, ap.pts_ms);
+        if (last_audio_dts_ms >= 0 && dts_ms <= last_audio_dts_ms) {
+          dts_ms = last_audio_dts_ms + 1;
+        }
+        last_audio_dts_ms = dts_ms;
         ap.pkt->stream_index = astream_idx;
-        ap.pkt->pts = ap.pts_ms;
-        ap.pkt->dts = ap.pts_ms;
+        ap.pkt->pts = dts_ms;
+        ap.pkt->dts = dts_ms;
         ap.pkt->duration = 0;
+        ap.pkt->pos = -1;
         const int wr = av_interleaved_write_frame(out.fmt, ap.pkt);
         av_packet_free(&ap.pkt);
         if (wr < 0) {
