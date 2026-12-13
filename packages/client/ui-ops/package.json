@@ -1,0 +1,41 @@
+{
+  "name": "@mediabase/ui-ops",
+  "version": "0.1.6",
+  "private": true,
+  "type": "module",
+  "description": "Base-framework client plugin: Ops Console panel for ops-core gateway status, node metrics, alerts, guarded terminal, audit log, and AI diagnostic context",
+  "main": "src/index.tsx",
+  "types": "src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "^4.0.2",
+    "@mediabase/connection": "^0.1.6",
+    "@mediabase/i18n": "^0.1.6",
+    "@mediabase/ui": "^0.1.6",
+    "react": "^18.3.1"
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "main": "dist/index.mjs",
+    "module": "dist/index.mjs",
+    "types": "dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.mjs"
+      }
+    }
+  },
+  "scripts": {
+    "build": "node ../../../scripts/build-base.mjs"
+  }
+}

@@ -14,5 +14,8 @@
 - id: theme
   name: '@mediabase/theme'
 
+- id: ops-ui
+  name: '@mediabase/ui-ops'
+
 - id: shell
   name: '@mediabase/ui-web'

@@ -79,6 +79,12 @@ export {
   type HwAccelProbeInput,
   type HwAccelVendor,
 } from './hwaccel'
+export {
+  createXmediaMediaProbe,
+  type XmediaMediaProbeOptions,
+  type XmediaOpsProbe,
+  type XmediaOpsProbeReading,
+} from './ops-probe'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
