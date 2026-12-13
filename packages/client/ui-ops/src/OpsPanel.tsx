@@ -1,7 +1,7 @@
 // @mediabase/ui-ops / OpsPanel.tsx — Base-framework Ops Console React panel.
 // Talks exclusively to host `ops.*` RPC methods via ctx.rpc so every mediabase
-// product automatically inherits full-stack node monitoring, trend sparklines,
-// synthetic probes, log tailing, alerting, guarded remote terminal, and AI diagnostics.
+// product automatically inherits full-stack node monitoring, offline retention,
+// time-window sparklines, fleet health inspection, guarded remote terminal, and AI diagnostics.
 
 import { useCallback, useEffect, useState, type CSSProperties } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
@@ -14,6 +14,7 @@ export interface OpsStatusView {
   port: number
   tls: boolean
   onlineCount: number
+  offlineCount?: number
   totalCount: number
 }
 
@@ -25,7 +26,7 @@ export interface OpsNodeView {
   version: string
   remoteAddress: string
   rttMs: number | null
-  status: 'online' | 'stale'
+  status: 'online' | 'stale' | 'offline'
   labels: Record<string, string>
 }
 
@@ -51,6 +52,7 @@ export interface OpsAlertView {
   title: string
   message: string
   firedAt: number
+  silenced?: boolean
 }
 
 export interface OpsAuditView {
@@ -76,6 +78,14 @@ export interface OpsDiagnosticView {
   nodeId: string
   summary: string
   activeAlerts: OpsAlertView[]
+}
+
+export interface OpsFleetInspectView {
+  score: number
+  grade: string
+  onlineNodes: number
+  offlineNodes: number
+  firingAlerts: number
 }
 
 const cardStyle: CSSProperties = {
@@ -124,12 +134,14 @@ export function OpsPanel({ ctx }: { ctx: Context }): JSX.Element {
   const [nodes, setNodes] = useState<OpsNodeView[]>([])
   const [metricsByNode, setMetricsByNode] = useState<Record<string, OpsMetricView>>({})
   const [history, setHistory] = useState<OpsMetricView[]>([])
+  const [windowMs, setWindowMs] = useState<number>(15 * 60_000)
   const [alerts, setAlerts] = useState<OpsAlertView[]>([])
   const [audit, setAudit] = useState<OpsAuditView[]>([])
   const [selectedNodeId, setSelectedNodeId] = useState<string>('')
   const [command, setCommand] = useState<string>('uname -a')
   const [execResult, setExecResult] = useState<OpsExecResultView | null>(null)
   const [diagBundle, setDiagBundle] = useState<OpsDiagnosticView | null>(null)
+  const [inspect, setInspect] = useState<OpsFleetInspectView | null>(null)
   const [busy, setBusy] = useState<boolean>(false)
   const [error, setError] = useState<string>('')
 
@@ -159,13 +171,17 @@ export function OpsPanel({ ctx }: { ctx: Context }): JSX.Element {
       const target = selectedNodeId || nodeList[0]?.nodeId || ''
       if (!selectedNodeId && target) setSelectedNodeId(target)
       if (target) {
-        const hist = await rpc.call<OpsMetricView[]>('ops.metrics.history', { nodeId: target, limit: 40 })
+        const hist = await rpc.call<OpsMetricView[]>('ops.metrics.history', {
+          nodeId: target,
+          windowMs,
+          maxPoints: 60,
+        })
         setHistory(Array.isArray(hist) ? hist : [])
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
-  }, [ctx, selectedNodeId])
+  }, [ctx, selectedNodeId, windowMs])
 
   useEffect(() => {
     void refresh()
@@ -234,13 +250,26 @@ export function OpsPanel({ ctx }: { ctx: Context }): JSX.Element {
     }
   }
 
+  const handleInspect = async () => {
+    const rpc = ctx.get('rpc')
+    if (!rpc) return
+    setBusy(true)
+    try {
+      const rep = await rpc.call<OpsFleetInspectView>('ops.inspect.report', {})
+      setInspect(rep)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   if (status && !status.enabled) {
     return (
       <div style={cardStyle}>
         <div style={{ fontWeight: 600, marginBottom: 4 }}>运维网关未启用 (ops-core)</div>
         <div style={{ opacity: 0.78, lineHeight: 1.5 }}>
-          设置环境变量 <code style={monoStyle}>OPS_ENABLED=1</code>（或带产品前缀如{' '}
-          <code style={monoStyle}>XMEDIA_OPS_ENABLED=1</code>）后重启宿主即可启用全量监控、拨测、日志与告警诊断。
+          设置环境变量 <code style={monoStyle}>OPS_ENABLED=1</code> 后重启宿主即可启用全量监控、拨测、远程文件与告警诊断。
         </div>
       </div>
     )
@@ -257,17 +286,23 @@ export function OpsPanel({ ctx }: { ctx: Context }): JSX.Element {
       )}
 
       <div style={cardStyle}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
           <strong>
             {status?.listening ? '● 网关在线' : '○ 等待网关'} ({status?.onlineCount ?? 0}/{status?.totalCount ?? 0})
           </strong>
-          <button type="button" style={btnStyle} onClick={() => void refresh()}>
-            刷新
-          </button>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button type="button" style={btnStyle} disabled={busy} onClick={() => void handleInspect()}>
+              健康巡检
+            </button>
+            <button type="button" style={btnStyle} onClick={() => void refresh()}>
+              刷新
+            </button>
+          </div>
         </div>
         {status && (
           <div style={{ ...monoStyle, opacity: 0.75, marginTop: 4 }}>
             {status.tls ? 'tls' : 'tcp'}://{status.host}:{status.port}
+            {inspect ? ` · 评分 ${inspect.score}/100 (${inspect.grade})` : ''}
           </div>
         )}
       </div>
@@ -290,6 +325,7 @@ export function OpsPanel({ ctx }: { ctx: Context }): JSX.Element {
                 <span style={{ fontWeight: 600, color: a.severity === 'critical' ? '#f85149' : '#d29922' }}>
                   [{a.severity}]
                 </span>{' '}
+                {a.silenced ? '[静默] ' : ''}
                 {a.nodeId}: {a.title}
                 <div style={{ opacity: 0.75, fontSize: 11 }}>{a.message}</div>
               </div>
@@ -302,7 +338,7 @@ export function OpsPanel({ ctx }: { ctx: Context }): JSX.Element {
       )}
 
       <div style={cardStyle}>
-        <div style={{ fontWeight: 600, marginBottom: 6 }}>在线节点 ({nodes.length})</div>
+        <div style={{ fontWeight: 600, marginBottom: 6 }}>节点集群 ({nodes.length})</div>
         {nodes.length === 0 ? (
           <div style={{ opacity: 0.7 }}>暂无已连接的 ops-agent 节点</div>
         ) : (
@@ -320,6 +356,7 @@ export function OpsPanel({ ctx }: { ctx: Context }): JSX.Element {
                   marginBottom: 4,
                   borderRadius: 4,
                   cursor: 'pointer',
+                  opacity: node.status === 'offline' ? 0.72 : 1,
                   border: selected
                     ? '1px solid var(--accent, #58a6ff)'
                     : '1px solid var(--border, #30363d)',
@@ -327,16 +364,18 @@ export function OpsPanel({ ctx }: { ctx: Context }): JSX.Element {
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontWeight: 600 }}>{node.nodeId}</span>
-                  <button
-                    type="button"
-                    style={btnStyle}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      void handlePing(node.nodeId)
-                    }}
-                  >
-                    Ping {node.rttMs !== null ? `${node.rttMs}ms` : ''}
-                  </button>
+                  {node.status !== 'offline' && (
+                    <button
+                      type="button"
+                      style={btnStyle}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void handlePing(node.nodeId)
+                      }}
+                    >
+                      Ping {node.rttMs !== null ? `${node.rttMs}ms` : ''}
+                    </button>
+                  )}
                 </div>
                 <div style={{ ...monoStyle, opacity: 0.75, marginTop: 2 }}>
                   {node.platform}/{node.arch} · {node.status}
@@ -344,8 +383,6 @@ export function OpsPanel({ ctx }: { ctx: Context }): JSX.Element {
                 {m && (
                   <div style={{ ...monoStyle, marginTop: 4 }}>
                     CPU {m.cpu.usagePercent.toFixed(1)}% · MEM {m.memory.usagePercent.toFixed(1)}% · NET ↓{rxKb}/↑{txKb} KB/s
-                    {m.gpus && m.gpus[0] ? ` · GPU ${m.gpus[0].name}` : ''}
-                    {m.containers && m.containers.length > 0 ? ` · Docker ${m.containers.length}` : ''}
                   </div>
                 )}
               </div>
@@ -356,7 +393,25 @@ export function OpsPanel({ ctx }: { ctx: Context }): JSX.Element {
 
       {selectedMetric && history.length > 1 && (
         <div style={cardStyle}>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>趋势 ({selectedNodeId})</div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+            <strong>趋势 ({selectedNodeId})</strong>
+            <div style={{ display: 'flex', gap: 4 }}>
+              {[
+                { label: '15m', ms: 15 * 60_000 },
+                { label: '1h', ms: 60 * 60_000 },
+                { label: '24h', ms: 24 * 3600_000 },
+              ].map((w) => (
+                <button
+                  key={w.label}
+                  type="button"
+                  style={{ ...btnStyle, opacity: windowMs === w.ms ? 1 : 0.6 }}
+                  onClick={() => setWindowMs(w.ms)}
+                >
+                  {w.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             <div>
               <div style={{ ...monoStyle, color: '#3fb950' }}>CPU {selectedMetric.cpu.usagePercent.toFixed(1)}%</div>
@@ -367,11 +422,6 @@ export function OpsPanel({ ctx }: { ctx: Context }): JSX.Element {
               <MiniSparkline values={history.map((h) => h.memory.usagePercent)} color="#58a6ff" />
             </div>
           </div>
-          {selectedMetric.topProcesses && selectedMetric.topProcesses.length > 0 && (
-            <div style={{ ...monoStyle, marginTop: 6, opacity: 0.85 }}>
-              Top: {selectedMetric.topProcesses.slice(0, 3).map((p) => `${p.name}(${p.cpuPercent}%)`).join(' · ')}
-            </div>
-          )}
         </div>
       )}
 
