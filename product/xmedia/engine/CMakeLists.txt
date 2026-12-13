@@ -117,6 +117,8 @@ add_executable(xmedia-bridge
   src/multi_input_composite.h
   src/program_delay.cc
   src/program_delay.h
+  src/replay_playout.cc
+  src/replay_playout.h
   src/sandbox.cc
   src/xmedia_protocol.h)
 target_link_libraries(xmedia-bridge PRIVATE ${XMEDIA_BRIDGE_LIBS})

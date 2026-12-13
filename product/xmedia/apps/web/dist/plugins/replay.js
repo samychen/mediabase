@@ -489,16 +489,17 @@ const plugin = {
         return;
       }
       bar.innerHTML = "";
+      const engineTag = st.engine === "xmedia-kit" ? " [xmedia-kit C++]" : st.engine === "ffmpeg-cli" ? " [FFmpeg CLI]" : "";
       const badge = document.createElement("span");
       if (st.phase === "running") {
         badge.className = "badge run";
-        badge.textContent = `🔴 服务端播单推播中 → ${st.targetPath}（${st.itemCount} 段 · ${st.totalDurationSec.toFixed(1)}s · setpts/xfade）`;
+        badge.textContent = `🔴 服务端播单推播中 → ${st.targetPath}（${st.itemCount} 段 · ${st.totalDurationSec.toFixed(1)}s · setpts/xfade）${engineTag}`;
       } else if (st.phase === "done") {
         badge.className = "badge done";
-        badge.textContent = `✅ 播单推播完成 (${st.targetPath} · ${st.itemCount} 段)`;
+        badge.textContent = `✅ 播单推播完成 (${st.targetPath} · ${st.itemCount} 段)${engineTag}`;
       } else if (st.phase === "stopped") {
         badge.className = "badge";
-        badge.textContent = `⏹ 播单推播已停止 (${st.targetPath})`;
+        badge.textContent = `⏹ 播单推播已停止 (${st.targetPath})${engineTag}`;
       } else {
         badge.className = "badge fail";
         badge.textContent = `推播失败：${st.error ?? "未知错误"}`;

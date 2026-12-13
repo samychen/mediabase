@@ -49,7 +49,7 @@ import {
   type SessionRow,
 } from '@xmedia/mtx-protocol'
 import { ReplayPlaylistStore } from './replay-playlist.js'
-import { ReplayPlayoutManager } from './replay-playout.js'
+import { ReplayPlayoutRouter, type XmediaPlayoutEngine } from './replay-playout.js'
 import { VisionCompositeRouter, type XmediaMixerEngine } from './vision-composite.js'
 import { FunAsrBridgeManager, probeAsrCapabilities, transcribeWithWhisperCli } from './asr-adapter.js'
 
@@ -1473,8 +1473,11 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
   const replayPlaylist = new ReplayPlaylistStore(replayPlaylistFile, (state) => {
     ctx.events.emit('mediamtx.replay.playlist', { playlist: state })
   })
-  const replayPlayout = new ReplayPlayoutManager((status) => {
-    ctx.events.emit('mediamtx.replay.playout', { playout: status })
+  const replayPlayout = new ReplayPlayoutRouter({
+    getXmedia: () => ctx.get('xmedia') as XmediaPlayoutEngine | undefined,
+    onStatus: (status) => {
+      ctx.events.emit('mediamtx.replay.playout', { playout: status })
+    },
   })
   const visionComposite = new VisionCompositeRouter({
     getXmedia: () => ctx.get('xmedia') as XmediaMixerEngine | undefined,
@@ -1484,12 +1487,16 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
   })
   const unsubMixerXmediaEvent = ctx.events.on('xmedia.event', (payload: unknown) => {
     if (payload && typeof payload === 'object') {
-      visionComposite.handlePublishEvent(payload as Record<string, unknown>)
+      const ev = payload as Record<string, unknown>
+      visionComposite.handlePublishEvent(ev)
+      replayPlayout.handlePublishEvent(ev)
     }
   })
   const unsubMixerXmediaPublish = ctx.events.on('xmedia.publish', (payload: unknown) => {
     if (payload && typeof payload === 'object') {
-      visionComposite.handlePublishEvent(payload as Record<string, unknown>)
+      const ev = payload as Record<string, unknown>
+      visionComposite.handlePublishEvent(ev)
+      replayPlayout.handlePublishEvent(ev)
     }
   })
   const funAsrBridge = new FunAsrBridgeManager((ev) => {
@@ -1680,12 +1687,13 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     startedAt: NullableStringS,
     endedAt: NullableStringS,
     error: NullableStringS,
+    engine: z.union([z.const('xmedia-kit'), z.const('ffmpeg-cli'), z.const(null)]),
   })
   const ReplayPlayoutResultS = z.object({ playout: ReplayPlayoutStatusS.required() })
 
   ctx.api.register({
     name: 'mediamtx.replay.playlist.push',
-    description: '服务端播单级连续推播：使用 FFmpeg setpts 慢放变速与 xfade 叠化转场将整个回放播单连续推入 MediaMTX（默认 pgm-replay）',
+    description: '服务端播单级连续推播：优先由原生 xmedia-kit C++ 引擎执行（setpts 慢放变速与 xfade 叠化转场），引擎离线时自动回退 FFmpeg CLI（默认推入 pgm-replay）',
     mutates: true,
     params: z.object({
       targetPath: z.string().max(120),
@@ -1722,7 +1730,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
         ...(p.fps !== undefined ? { fps: p.fps } : {}),
         ...(p.videoBitrateKbps !== undefined ? { videoBitrateKbps: p.videoBitrateKbps } : {}),
       })
-      log.info(`replay playlist playout started → ${targetPath} (${playout.itemCount} items, ${playout.totalDurationSec}s)`) 
+      log.info(`replay playlist playout started → ${targetPath} (${playout.itemCount} items, ${playout.totalDurationSec}s, engine=${playout.engine ?? 'unknown'})`)
       return { playout }
     },
   })
@@ -1732,7 +1740,7 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
     description: '查询服务端播单连续推播任务状态',
     params: z.object({}),
     result: ReplayPlayoutResultS,
-    handler: async () => ({ playout: replayPlayout.getStatus() }),
+    handler: async () => ({ playout: await replayPlayout.syncStatus() }),
   })
 
   ctx.api.register({

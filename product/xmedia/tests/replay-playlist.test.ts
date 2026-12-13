@@ -3,7 +3,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ReplayPlaylistStore, type ReplayPlaylistItem } from '../packages/host/mtx-bridge/src/replay-playlist.js'
-import { buildReplayPlayoutPlan, resolvePlayoutItemInput } from '../packages/host/mtx-bridge/src/replay-playout.js'
+import {
+  buildReplayPlayoutPlan,
+  ReplayPlayoutRouter,
+  resolvePlayoutItemInput,
+  type XmediaPlayoutEngine,
+} from '../packages/host/mtx-bridge/src/replay-playout.js'
+import { serializePublishOptions } from '../packages/host/engine/src/index.js'
 import {
   chainPosToEpochMs,
   epochMsToChainPos,
@@ -253,5 +259,105 @@ describe('sync-math absolute timestamp & instant replay helpers', () => {
     expect(instantReplayTargetMs(cam2, 10, now)).toBe(10_000)
     expect(instantReplayTargetMs(cam2, 15, now)).toBe(5_000)
     expect(instantReplayTargetMs(cam2, 60, now)).toBe(0)
+  })
+})
+
+describe('ReplayPlayoutRouter (xmedia-kit C++ primary + FFmpeg CLI fallback)', () => {
+  const playbackBase = 'http://localhost:9996'
+  const rtmpUrl = 'rtmp://localhost:1935/pgm-replay'
+
+  it('serializes replayPlayout flag in serializePublishOptions', () => {
+    const wire = JSON.parse(serializePublishOptions({
+      filterComplex: '[0:v]realtime[vout]',
+      extraInputs: ['http://localhost:9996/get?path=cam2'],
+      replayPlayout: true,
+    })) as Record<string, unknown>
+    expect(wire.replayPlayout).toBe(true)
+    expect(wire.filterComplex).toBe('[0:v]realtime[vout]')
+    expect(wire.extraInputs).toEqual(['http://localhost:9996/get?path=cam2'])
+  })
+
+  it('routes playout to native xmedia-kit C++ when engine is online and tracks lifecycle events', async () => {
+    const publishStart = vi.fn(async (_input: string, opts: { jobId?: string; output?: string }) => ({
+      jobId: opts.jobId ?? 'playout-test',
+      output: opts.output ?? rtmpUrl,
+    }))
+    const publishStop = vi.fn(async (opts: { jobId?: string }) => ({
+      jobId: opts.jobId ?? 'playout-test',
+      stopped: true,
+    }))
+    const publishStatus = vi.fn(async (opts: { jobId?: string }) => ({
+      jobId: opts.jobId ?? 'playout-test',
+      running: false,
+      done: true,
+      ok: true,
+      error: null,
+    }))
+    const mockEngine: XmediaPlayoutEngine = {
+      engineState: () => ({ running: true, pid: 4242 }),
+      publishStart,
+      publishStop,
+      publishStatus,
+    }
+    const statusHistory: string[] = []
+    const router = new ReplayPlayoutRouter({
+      getXmedia: () => mockEngine,
+      onStatus: (st) => statusHistory.push(`${st.phase}:${st.engine}`),
+    })
+
+    const items = [
+      makeItem({ id: 'a', path: 'cam1', durationSec: 4, speed: 0.5, transition: 'cut', transitionMs: 0 }),
+      makeItem({ id: 'b', path: 'cam2', durationSec: 3, speed: 1, transition: 'dissolve', transitionMs: 500 }),
+    ]
+    const started = await router.start(items, { playbackBase, rtmpUrl, targetPath: 'pgm-replay', fps: 30 })
+    expect(started.phase).toBe('running')
+    expect(started.engine).toBe('xmedia-kit')
+    expect(started.pid).toBe(4242)
+    expect(started.itemCount).toBe(2)
+    expect(publishStart).toHaveBeenCalledTimes(1)
+    const [firstInput, startOpts] = publishStart.mock.calls[0] as unknown as [string, Record<string, unknown>]
+    expect(firstInput).toContain('path=cam1')
+    expect(startOpts.replayPlayout).toBe(true)
+    expect(startOpts.extraInputs).toHaveLength(1)
+    expect(String(startOpts.filterComplex)).toContain('xfade=transition=fade')
+
+    // PublishDone event marks native job done cleanly
+    router.handlePublishEvent({ type: 'PublishDone', jobId: started.jobId, ok: true })
+    expect(router.getStatus().phase).toBe('done')
+    expect(router.getStatus().engine).toBe('xmedia-kit')
+
+    // Restart and verify syncStatus() polls bridge and transitions to done
+    const started2 = await router.start(items, { playbackBase, rtmpUrl, targetPath: 'pgm-replay' })
+    expect(started2.phase).toBe('running')
+    const synced = await router.syncStatus()
+    expect(publishStatus).toHaveBeenCalledWith({ jobId: started2.jobId })
+    expect(synced.phase).toBe('done')
+
+    // Restart and verify explicit stop() calls publishStop
+    const started3 = await router.start(items, { playbackBase, rtmpUrl, targetPath: 'pgm-replay' })
+    const stopped = await router.stop()
+    expect(publishStop).toHaveBeenCalledWith({ jobId: started3.jobId })
+    expect(stopped.phase).toBe('stopped')
+    expect(statusHistory).toContain('running:xmedia-kit')
+    expect(statusHistory).toContain('done:xmedia-kit')
+    expect(statusHistory).toContain('stopped:xmedia-kit')
+  })
+
+  it('falls back to FFmpeg CLI when xmedia-kit engine is offline', async () => {
+    const mockEngine: XmediaPlayoutEngine = {
+      engineState: () => ({ running: false, pid: null }),
+      publishStart: vi.fn(),
+      publishStop: vi.fn(),
+      publishStatus: vi.fn(),
+    }
+    const router = new ReplayPlayoutRouter({
+      getXmedia: () => mockEngine,
+      ffmpegBin: '/nonexistent/ffmpeg-for-test',
+    })
+    const started = await router.start([makeItem()], { playbackBase, rtmpUrl, targetPath: 'pgm-replay' })
+    expect(started.engine).toBe('ffmpeg-cli')
+    expect(mockEngine.publishStart).not.toHaveBeenCalled()
+    await router.stop()
+    router.dispose()
   })
 })

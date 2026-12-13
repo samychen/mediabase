@@ -146,6 +146,8 @@ export interface XmediaPublishOptions {
   extraInputs?: string[] | undefined
   /** Force native multi-input filter_complex composite runner (even with 1 input). */
   multiInput?: boolean | undefined
+  /** Use native ReplayPlayoutRunner for finite VOD playlist playout (setpts/xfade/concat). */
+  replayPlayout?: boolean | undefined
   width?: number | undefined
   height?: number | undefined
   fps?: number | undefined
@@ -575,6 +577,7 @@ const PublishStartParamsS = z.object({
   filterComplex: z.string().description('FFmpeg filter_complex for watermark/logo overlay (image overlay or drawtext)'),
   extraInputs: z.array(z.string()).description('多路合成额外输入源 URL 列表（对应 [1:v]、[2:v]...）'),
   multiInput: z.boolean().description('启用原生多输入 filter_complex 合成推流器'),
+  replayPlayout: z.boolean().description('启用原生慢动作播单连续推播器（有限 VOD 片段 setpts/xfade/concat）'),
   width: z.natural().description('输出宽度 (0=保持源分辨率)'),
   height: z.natural().description('输出高度 (0=保持源分辨率)'),
   fps: z.natural().min(1).max(120).description('输出帧率'),
@@ -706,6 +709,7 @@ export function serializePublishOptions(options: XmediaPublishStartOptions): str
   if (options.filterComplex !== undefined) obj.filterComplex = options.filterComplex
   if (options.extraInputs !== undefined && options.extraInputs.length > 0) obj.extraInputs = options.extraInputs
   if (options.multiInput === true) obj.multiInput = true
+  if (options.replayPlayout === true) obj.replayPlayout = true
   if (options.width !== undefined) obj.width = options.width
   if (options.height !== undefined) obj.height = options.height
   if (options.fps !== undefined) obj.fps = options.fps
@@ -1444,7 +1448,8 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     const isRestreamJob = jobId.startsWith('restream-')
     const isExtJob = jobId.startsWith('extjob-')
     const isMixerJob = jobId.startsWith('mixer-') || options.multiInput === true
-    if (live && !isDelayJob && !isRestreamJob && !isExtJob && !isMixerJob) {
+    const isPlayoutJob = jobId.startsWith('playout-') || options.replayPlayout === true
+    if (live && !isDelayJob && !isRestreamJob && !isExtJob && !isMixerJob && !isPlayoutJob) {
       lastJobId = jobId
     }
     ctx.events.emit('xmedia.publish', { phase: 'start', jobId, path: viewers.path, ...status })
@@ -2473,6 +2478,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       filterComplex: p.filterComplex,
       extraInputs: p.extraInputs as string[] | undefined,
       multiInput: p.multiInput,
+      replayPlayout: p.replayPlayout,
       width: p.width,
       height: p.height,
       fps: p.fps,
@@ -2968,6 +2974,7 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       filterComplex: a.filterComplex === undefined ? undefined : String(a.filterComplex),
       extraInputs: Array.isArray(a.extraInputs) ? a.extraInputs.map(String) : undefined,
       multiInput: a.multiInput === undefined ? undefined : Boolean(a.multiInput),
+      replayPlayout: a.replayPlayout === undefined ? undefined : Boolean(a.replayPlayout),
       width: a.width === undefined ? undefined : Number(a.width),
       height: a.height === undefined ? undefined : Number(a.height),
       fps: a.fps === undefined ? undefined : Number(a.fps),

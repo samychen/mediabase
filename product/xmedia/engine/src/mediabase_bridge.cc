@@ -70,6 +70,7 @@
 #include "multi_input_composite.h"
 #include "player/public/global.h"
 #include "program_delay.h"
+#include "replay_playout.h"
 #include "sandbox.h"
 #include "xmedia_protocol.h"
 
@@ -254,6 +255,7 @@ struct Job {
   std::unique_ptr<xmedia::media::TranscodeJob> backup_job;
   std::unique_ptr<xmedia_bridge::ProgramDelayRunner> delay_job;
   std::unique_ptr<xmedia_bridge::MultiInputCompositeRunner> composite_job;
+  std::unique_ptr<xmedia_bridge::ReplayPlayoutRunner> replay_job;
 };
 
 struct BakeSnapshot {
@@ -663,6 +665,7 @@ class Bridge {
     {
       xb::AutoLock lk(jobs_lock_);
       for (auto& [id, job] : jobs_) {
+        if (job->replay_job) job->replay_job->Cancel();
         if (job->composite_job) job->composite_job->Cancel();
         if (job->delay_job) job->delay_job->Cancel();
         if (job->job) job->job->Cancel();
@@ -829,6 +832,54 @@ class Bridge {
     params.finalize_on_cancel = !IsNetworkUrl(output);
 
     const std::vector<std::string> extra_inputs = JsonStringArrayField(options_json, "extraInputs");
+    const bool opt_replay_playout = JsonBoolField(options_json, "replayPlayout", false);
+    if (opt_replay_playout && !opt_filter.empty()) {
+      xmedia_bridge::ReplayPlayoutConfig rcfg;
+      rcfg.inputs.push_back(input);
+      for (const auto& extra : extra_inputs) rcfg.inputs.push_back(extra);
+      rcfg.filter_complex = opt_filter;
+      rcfg.output = output;
+      rcfg.format = format.empty() ? "flv" : format;
+      rcfg.video_codec = (vcodec.empty() || vcodec == "copy") ? "libx264" : vcodec;
+      rcfg.preset = opt_preset.empty() ? "veryfast" : opt_preset;
+      rcfg.tune = opt_tune.empty() ? "zerolatency" : opt_tune;
+      rcfg.profile = opt_profile.empty() ? "baseline" : opt_profile;
+      rcfg.width = opt_width > 0 ? opt_width : 1280;
+      rcfg.height = opt_height > 0 ? opt_height : 720;
+      rcfg.fps = opt_fps > 0 ? opt_fps : 30;
+      rcfg.gop = opt_gop > 0 ? opt_gop : rcfg.fps;
+      rcfg.video_bitrate_kbps = target_kbps > 0 ? target_kbps : 4000;
+      raw->replay_job = std::make_unique<xmedia_bridge::ReplayPlayoutRunner>(
+          std::move(rcfg),
+          [raw](int percent) {
+            xb::AutoLock l(raw->lock);
+            raw->snap.progress = percent;
+          },
+          [raw, jobId](bool ok, std::string reason) {
+            {
+              xb::AutoLock l(raw->lock);
+              raw->snap.running = false;
+              raw->snap.done = true;
+              raw->snap.ok = ok;
+              raw->snap.error = reason;
+              raw->snap.finished_at = xb::TimeTicks::Now();
+              if (ok) raw->snap.progress = 100;
+            }
+            QueueEvent(std::string("{\"type\":\"PublishDone\",\"jobId\":\"") +
+                       JsonEscape(jobId) + "\",\"ok\":" + (ok ? "true" : "false") +
+                       ",\"error\":\"" + JsonEscape(reason) + "\"}");
+          },
+          [raw](std::string diag) {
+            xb::AutoLock l(raw->lock);
+            if (raw->snap.running) raw->snap.error = std::move(diag);
+          });
+      raw->replay_job->Start();
+      LOG(INFO) << "[xmedia-bridge] replay-playout " << (1 + extra_inputs.size())
+                << " clips -> " << output;
+      xb::AutoLock l(raw->lock);
+      return Ok({StatusJson(raw->snap, g_sandboxed, jobId)});
+    }
+
     const bool opt_multi_input = JsonBoolField(options_json, "multiInput", false);
     if ((opt_multi_input || !extra_inputs.empty()) && !opt_filter.empty()) {
       xmedia_bridge::MultiInputCompositeConfig mcfg;
@@ -994,6 +1045,7 @@ class Bridge {
   std::string PublishStop(const std::vector<std::string>& parts) {
     const std::string jobId = Col(parts, xmedia_protocol::PublishStopReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
+      if (raw->replay_job) raw->replay_job->Cancel();
       if (raw->composite_job) raw->composite_job->Cancel();
       if (raw->job) raw->job->Cancel();
       if (raw->backup_job) raw->backup_job->Cancel();
@@ -1009,6 +1061,7 @@ class Bridge {
   std::string PublishPause(const std::vector<std::string>& parts) {
     const std::string jobId = Col(parts, xmedia_protocol::PublishPauseReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
+      if (raw->replay_job) raw->replay_job->Pause();
       if (raw->composite_job) raw->composite_job->Pause();
       if (raw->job) raw->job->Pause();
       if (raw->backup_job) raw->backup_job->Pause();
@@ -1033,6 +1086,7 @@ class Bridge {
   std::string PublishResume(const std::vector<std::string>& parts) {
     const std::string jobId = Col(parts, xmedia_protocol::PublishResumeReq::kJobId, "");
     if (Job* raw = Find(jobId); raw != nullptr) {
+      if (raw->replay_job) raw->replay_job->Resume();
       if (raw->composite_job) raw->composite_job->Resume();
       if (raw->job) raw->job->Resume();
       if (raw->backup_job) raw->backup_job->Resume();

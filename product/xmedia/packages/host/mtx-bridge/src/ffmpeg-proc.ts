@@ -30,7 +30,7 @@ export function resolveFfmpegBinary(override?: string): string {
  */
 export function killChildGracefully(child: ChildProcess, graceMs = 2000): Promise<void> {
   return new Promise((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) {
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
       resolve()
       return
     }
@@ -42,6 +42,7 @@ export function killChildGracefully(child: ChildProcess, graceMs = 2000): Promis
       resolve()
     }
     child.once('exit', done)
+    child.once('error', done)
     try {
       child.kill('SIGTERM')
     } catch {
