@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <climits>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -49,6 +50,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -171,6 +173,52 @@ bool ShouldPreferHardwareVideoEncode(std::string_view vcodec) {
   return vcodec == "libx264" || vcodec == "h264" || vcodec == "avc" ||
          vcodec == "libx265" || vcodec == "hevc" || vcodec == "h265";
 }
+
+// Bounds concurrent offline ClipExport jobs (default 2, override via
+// XMEDIA_MAX_CONCURRENT_CLIPS=1..8) to cap peak RSS under burst exports.
+class ClipSlotGate {
+ public:
+  ClipSlotGate() : limit_(ResolveLimit()) {}
+
+  bool Acquire(const xmedia::media::TranscodeCancelToken* cancel) {
+    std::unique_lock<std::mutex> lock(mu_);
+    cv_.wait(lock, [this, cancel]() {
+      return active_ < limit_ || (cancel && cancel->IsCancelled());
+    });
+    if (cancel && cancel->IsCancelled()) return false;
+    ++active_;
+    return true;
+  }
+
+  void Release() {
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      if (active_ > 0) --active_;
+    }
+    cv_.notify_one();
+  }
+
+  void WakeAll() {
+    std::lock_guard<std::mutex> lock(mu_);
+    cv_.notify_all();
+  }
+
+  int limit() const { return limit_; }
+
+ private:
+  static int ResolveLimit() {
+    constexpr int kDefaultLimit = 2;
+    const char* env = std::getenv("XMEDIA_MAX_CONCURRENT_CLIPS");
+    if (!env || !*env) return kDefaultLimit;
+    const int v = std::atoi(env);
+    return std::max(1, std::min(8, v));
+  }
+
+  const int limit_;
+  std::mutex mu_;
+  std::condition_variable cv_;
+  int active_ = 0;
+};
 
 // A response column must never contain a tab or a newline: either would split
 // one reply into two (or misalign the FIFO). Applied to EVERY column we emit.
@@ -697,6 +745,7 @@ class Bridge {
       }
       clips_.clear();
     }
+    clip_slots_.WakeAll();
     for (auto& job : all) {
       if (job->worker.joinable()) job->worker.join();
     }
@@ -1852,6 +1901,7 @@ class Bridge {
         job->snap.cancelled = true;
       }
       job->cancel_token.Cancel();
+      clip_slots_.WakeAll();
     }
     return ClipStatusOf(jobId);
   }
@@ -1934,6 +1984,8 @@ class Bridge {
       if (old->worker.joinable()) old->worker.join();
     }
 
+    const std::string active_stage =
+        inputs.size() > 1 ? "concat" : (preset == "lossless" ? "remux" : "transcode");
     ClipJob* raw = nullptr;
     {
       xb::AutoLock lk(clips_lock_);
@@ -1942,7 +1994,7 @@ class Bridge {
       {
         xb::AutoLock jlk(job->lock);
         job->snap.running = true;
-        job->snap.stage = inputs.size() > 1 ? "concat" : (preset == "lossless" ? "remux" : "transcode");
+        job->snap.stage = "queued";
         job->snap.preset = preset;
         job->snap.output = output;
         job->snap.input_count = static_cast<int>(inputs.size());
@@ -1952,8 +2004,19 @@ class Bridge {
       clips_.emplace(jobId, std::move(job));
     }
 
-    raw->worker = std::thread([raw, jobId, inputs, output, preset, start_sec, duration_sec]() {
+    ClipSlotGate* slots = &clip_slots_;
+    raw->worker = std::thread([raw, slots, jobId, inputs, output, preset, active_stage, start_sec, duration_sec]() {
+      struct SlotGuard {
+        ClipSlotGate* gate;
+        ~SlotGuard() { if (gate) gate->Release(); }
+      };
       xmedia::media::Status status = xmedia::media::OkStatus();
+      if (slots->Acquire(&raw->cancel_token)) {
+        SlotGuard slot_guard{slots};
+        {
+          xb::AutoLock l(raw->lock);
+          raw->snap.stage = active_stage;
+        }
       if (inputs.size() == 1) {
         if (preset == "lossless" && start_sec <= 0.0 && duration_sec <= 0.0 && !IsNetworkUrl(inputs[0])) {
           status = xmedia::media::RemuxContainer(inputs[0], output);
@@ -2006,6 +2069,7 @@ class Bridge {
           RemoveFileQuiet(tmp_concat);
         }
       }
+      }  // release clip concurrency slot before emitting terminal status
 
       const bool cancelled = raw->cancel_token.IsCancelled();
       const bool ok = static_cast<bool>(status) && !cancelled;
@@ -2051,6 +2115,7 @@ class Bridge {
   std::map<std::string, std::unique_ptr<BakeJob>> bakes_ GUARDED_BY(bakes_lock_);
   xb::Lock composes_lock_;
   std::map<std::string, std::unique_ptr<ComposeJob>> composes_ GUARDED_BY(composes_lock_);
+  ClipSlotGate clip_slots_;
   xb::Lock clips_lock_;
   std::map<std::string, std::unique_ptr<ClipJob>> clips_ GUARDED_BY(clips_lock_);
 };
