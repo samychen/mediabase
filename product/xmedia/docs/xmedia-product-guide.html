@@ -534,12 +534,12 @@
       <div class="nav-group">
         <div class="nav-label">核心模块操作</div>
         <ul class="nav-list">
-          <li><a href="#live-mixer">4. 导播台与多机位信号矩阵</a></li>
-          <li><a href="#monitor-stream">5. 多画面监看与推流管理</a></li>
-          <li><a href="#replay">6. 双人慢动作回放与 ASR</a></li>
-          <li><a href="#playback-mam">7. 录像检索、剪辑与媒资库</a></li>
-          <li><a href="#create">8. 创作工坊与直播图文包装</a></li>
-          <li><a href="#system-ai">9. 系统配置、插件市场与 AI Copilot</a></li>
+          <li><a href="#live-mixer">4. 实时推流与导播台（Live / Mixer）</a></li>
+          <li><a href="#monitor-stream">5. 转码烘焙与流服务控制台（Monitor / Stream）</a></li>
+          <li><a href="#replay">6. 慢动作回放台与 ASR（Replay / ASR）</a></li>
+          <li><a href="#playback-mam">7. 1/4/9 窗录像检索与媒资库（Player / MAM）</a></li>
+          <li><a href="#create">8. Xmedia Studio 与直播图文包装（Studio / LiveCG）</a></li>
+          <li><a href="#system-ai">9. 配置引擎、插件市场与 AI Copilot</a></li>
         </ul>
       </div>
 
@@ -703,7 +703,7 @@
         <div class="wb-grid">
           <div class="wb-card">
             <h4>1. 直播与推流台</h4>
-            <p>负责直播推流发起、多机位导播切换、多画面墙监看与流通道管理。</p>
+            <p>负责实时转码推流、多机位导播切换、离线转码/HTML 烘焙及 MediaMTX 流服务控制。</p>
             <div class="wb-tags">
               <span class="wb-tag">live</span>
               <span class="wb-tag">mixer</span>
@@ -845,18 +845,52 @@
         </ol>
       </section>
 
-      <!-- 5. 多画面监看与推流管理 -->
+      <!-- 5. 转码烘焙与流服务控制台 -->
       <section id="monitor-stream">
-        <h2>5. 多画面监看（Monitor）与流通道管理（Stream）</h2>
+        <h2>5. 转码与烘焙（Monitor）及流服务控制台（Stream）</h2>
+        <p>
+          <strong>转码与烘焙工作台（<code>monitor</code>）</strong> 统一管理离线并发转码任务池与 CEF 声明式 HTML 离屏烘焙；
+          <strong>流服务控制台（<code>stream</code>）</strong> 面向 MediaMTX v3 提供路径健康度、实时会话、循环录制、多通道收录编组、节目延时播出（Program Delay）与告警规则管理。
+        </p>
+
+        <div class="ui-frame">
+          <div class="ui-chrome">
+            <div class="ui-dots"><span></span><span></span><span></span></div>
+            <div>图 3 · 流服务控制台（Stream）路径健康与录像/延时管理示意</div>
+            <div>4s 自动刷新 · 8 协议会话踢出</div>
+          </div>
+          <div class="ui-body">
+            <div class="matrix-grid" style="margin-bottom:12px">
+              <div class="cam-card is-pvw"><strong>就绪路径</strong><div style="font-size:18px;font-weight:700;color:#86efac;margin-top:4px">4</div></div>
+              <div class="cam-card"><strong>总观看者</strong><div style="font-size:18px;font-weight:700;color:#7dd3fc;margin-top:4px">12</div></div>
+              <div class="cam-card"><strong>总入流带宽</strong><div style="font-size:18px;font-weight:700;color:#e2e8f0;margin-top:4px">28.4 Mbps</div></div>
+              <div class="cam-card"><strong>节目延时任务</strong><div style="font-size:18px;font-weight:700;color:#fbbf24;margin-top:4px">1 路 (30s)</div></div>
+            </div>
+            <div class="jog-bar">
+              <span class="jog-chip">路径总览（健康度/批量录制）</span>
+              <span class="jog-chip">实时会话（WHEP/RTSP/RTMP/SRT）</span>
+              <span class="jog-chip">录像管理（循环保留/收录编组）</span>
+              <span class="jog-chip">告警与延时（Program Delay）</span>
+            </div>
+            <div class="screenshot-slot">
+              <span>实机截图预留槽位：<code>./screenshots/03-stream.png</code></span>
+              <span>对应模块：<code>plugins/stream.ts</code> &amp; <code>plugins/monitor.ts</code></span>
+            </div>
+          </div>
+        </div>
+
         <ol class="steps">
           <li>
-            <strong>打开多画面墙</strong>：在“直播与推流台”下切换到 <strong>多画面监看（monitor）</strong>，支持 2×2、3×3、4×4 等多宫格布局，自动订阅所有在线流。
+            <strong>离线转码与任务池（Monitor → 离线转码）</strong>：选择输入文件与预设（或留空使用流拷贝），支持协作式暂停/继续、停止收尾，完成后可点「📺 去推流」一键送入直播台。
           </li>
           <li>
-            <strong>识别伴生代理流标识</strong>：当通道启用 <code>autoProxy</code> 时，监看窗口角标会显示“代理流预监”标签，便于快速区分主码流与预览代理流。
+            <strong>HTML 声明式离屏烘焙（Monitor → HTML 离屏烘焙）</strong>：基于 CEF VirtualTime 确定性逐帧将 HTML 动画烘焙为 MP4，完成后可预览并一键送入直播台推流。
           </li>
           <li>
-            <strong>管理推流与拉流通道</strong>：在 <strong>流通道（stream）</strong> 页查看实时码率、在线人数、编码格式（H.264 / HEVC / Opus），可一键复制 WHEP / RTSP / RTMP 地址或停用异常流。
+            <strong>路径接入与 SRT 远程回传（Stream → 路径总览）</strong>：支持接入外部 RTSP/RTMP/SRT/HLS 拉流源，自动生成 SRT 推/拉流地址并基于滑动窗口计算码率抖动与健康度。
+          </li>
+          <li>
+            <strong>多通道收录编组与节目延时（Stream → 录像管理 / 告警与延时）</strong>：可将多机位保存为收录编组实现「全组开录/停录」，并支持 15s–5min 节目延时播出（<code>xmedia.delay.start</code>）与自定义指标告警。
           </li>
         </ol>
       </section>
@@ -872,7 +906,7 @@
         <div class="ui-frame">
           <div class="ui-chrome">
             <div class="ui-dots"><span></span><span></span><span></span></div>
-            <div>图 3 · 慢动作回放台（Replay）操作与打点界面示意</div>
+            <div>图 4 · 慢动作回放台（Replay）操作与打点界面示意</div>
             <div>逐帧精度：40ms (25fps)</div>
           </div>
           <div class="ui-body">
@@ -943,45 +977,49 @@
 
       <!-- 7. 录像检索、剪辑与媒资库 -->
       <section id="playback-mam">
-        <h2>7. 录像检索（Player）与媒资库（MAM）</h2>
+        <h2>7. 1/4/9 窗录像检索与剪辑（Player）及媒资库（MAM）</h2>
+        <p>
+          <strong>录像检索与剪辑台（<code>player</code>）</strong> 统一支持 <strong>1 窗单路深度回放</strong> 与 <strong>4 / 9 窗多机位同步墙</strong>，
+          采用 rAF 主时钟与漂移吸附算法，支持顺序/墙钟双对齐模式、滚轮 1×–4× 局部缩放、I/O 打点、无损/1080p/4K/竖屏 9:16 导出及一键推入 <code>pgm-replay</code> 播出通道。
+        </p>
         <ol class="steps">
           <li>
-            <strong>按时间线检索录像（Player）</strong>：在“录像检索与剪辑 → 录像播放器”中选择机位与日期区间，拖拽时间轴即可定位历史画面并导出指定时间段片段。
+            <strong>载入录像链或外部实时流</strong>：从「流服务控制台 → 录像管理」点击「从此播放」或「加入同步」，也可直接拖拽录像行到网格，或在顶部输入外部 <code>.flv/.m3u8</code> 链接混排监看。
           </li>
           <li>
-            <strong>媒资库检索与预览（MAM）</strong>：在 <strong>媒资管理（mam）</strong> 中浏览已录制文件、回放片段与导出的成片，支持按关键词、机位标签过滤，点击卡片可预览播放、下载或执行删除。
+            <strong>逐帧检视与 I/O 打点导出</strong>：使用 <kbd>,</kbd>/<kbd>.</kbd> 逐帧（40ms）、<kbd>I</kbd>/<kbd>O</kbd> 标记入出点并保存片段，勾选多个片段后选择导出预设（<code>lossless</code> / <code>archive_1080p</code> / <code>archive_4k</code> / <code>social_9x16</code>）合成集锦。
           </li>
           <li>
-            <strong>安全反馈机制</strong>：在媒资库点击预览、删除或导出按钮时，若目标文件正在写入或缺失，界面会给出明确状态反馈，杜绝点击无反应。
+            <strong>媒资库检索与预览（MAM）</strong>：在 <strong>媒资管理（<code>mam</code>）</strong> 中统一浏览录像与导出成片，支持关键词过滤、预览播放、下载及带状态反馈的安全操作。
           </li>
         </ol>
       </section>
 
-      <!-- 8. 创作工坊与直播图文包装 -->
+      <!-- 8. Xmedia Studio 与直播图文包装 -->
       <section id="create">
-        <h2>8. 创作工坊（Studio）与直播图文包装（LiveCG）</h2>
+        <h2>8. Xmedia Studio 与直播图文包装（LiveCG）</h2>
         <ol class="steps">
           <li>
-            <strong>直播图文包装（LiveCG）</strong>：在“创作工坊 → 图文包装”中选择内置模板（赛事比分牌、下三分之一字幕条、角标 Logo），实时编辑文字、比分与配色后点击“上屏 / 下屏”推送至叠加层。
+            <strong>直播图文包装（<code>livecg</code>）</strong>：选择赛事比分牌、下三分之一字幕条、角标 Logo 等模板，实时编辑比分与文字并触发进场/退场动画，支持与直播台时间线快捷键联动。
           </li>
           <li>
-            <strong>轻量视频编排（Studio）</strong>：在 <strong>创作工坊（studio）</strong> 中组合多个录像片段、字幕与转场，快速生成赛后集锦并自动归档至媒资库。
+            <strong>Xmedia Studio 编辑器（<code>studio</code>）</strong>：独立 Python 创作服务（默认 <code>localhost:8120</code>），点击「打开 Studio（新标签）」直连浏览器编辑并自动同步当前工作台主题皮肤。
           </li>
         </ol>
       </section>
 
-      <!-- 9. 系统配置、插件市场与 AI Copilot -->
+      <!-- 9. 配置引擎、插件市场与 AI Copilot -->
       <section id="system-ai">
-        <h2>9. 系统配置、插件市场与 AI Copilot</h2>
+        <h2>9. 配置与引擎（mtxconfig）、插件市场（market）与 AI Copilot</h2>
         <ol class="steps">
           <li>
-            <strong>MediaMTX 参数配置（mtxconfig）</strong>：可视化查看和调整推流协议端口、录制分段时长、路径模板与代理流策略，修改后即时生效无需手动编辑 YAML。
+            <strong>配置与引擎（<code>mtxconfig</code>）</strong>：实时监控引擎健康（<code>/api/health</code>）、管理多台 MediaMTX 服务器注册表，并在修改全局配置时提供 <strong>变更 Diff 预览</strong> 与 <strong>历史快照一键回滚</strong>。
           </li>
           <li>
-            <strong>插件市场（market）</strong>：查看已加载的前端插件与状态；xMedia 前端动态加载插件时自动附加版本缓存破坏参数，升级构建后刷新页面即可生效。
+            <strong>插件市场与 Cua Driver 桥接（<code>market</code>）</strong>：基于 <code>@deepseek-ai/cordis</code> 支持 Format 1 社区目录与 npm 检索（禁用 install 脚本 + 静态权限扫描 + 异常故障隔离），并内置本机 <code>cua-driver</code> stdio MCP 一键连接面板。
           </li>
           <li>
-            <strong>使用 AI Copilot 智能助手</strong>：点击页面右上角 <strong>AI Copilot</strong> 按钮展开侧边抽屉，可用自然语言查询当前在线机位、排查推流异常或协助生成导播与回放操作指令。
+            <strong>使用 AI Copilot 智能助手</strong>：点击页面右上角 <strong>AI Copilot</strong> 展开抽屉，支持结合实时流状态、转码报错与视觉看图诊断快速定位问题。
           </li>
         </ol>
       </section>

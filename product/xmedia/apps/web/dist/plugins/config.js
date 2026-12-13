@@ -255,15 +255,16 @@ const plugin = {
       var _a;
       return document.visibilityState === "visible" && ((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) === "mtxconfig";
     };
-    setVisibleInterval(() => {
+    const enginePoll = setVisibleInterval(() => {
       if (isVisible()) void refreshEngine();
     }, 1e4, { catchUpOnVisible: false });
-    ctx.on("xmedia:view-activated", ({ id }) => {
+    const offViewActivated = ctx.on("xmedia:view-activated", ({ id }) => {
       if (id === "mtxconfig") void refreshEngine();
     });
-    document.addEventListener("visibilitychange", () => {
+    const onVisibilityChange = () => {
       if (isVisible()) void refreshEngine();
-    });
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     let cfg = null;
     let draft = {};
     let cfgSaving = false;
@@ -580,6 +581,15 @@ const plugin = {
     void refreshEngine();
     void loadConfig();
     void loadServers();
+    el.__cfCleanup = () => {
+      enginePoll.dispose();
+      offViewActivated();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  },
+  unmount(el) {
+    var _a;
+    (_a = el.__cfCleanup) == null ? void 0 : _a.call(el);
   }
 };
 export {

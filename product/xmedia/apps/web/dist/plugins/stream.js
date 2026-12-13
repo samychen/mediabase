@@ -336,7 +336,7 @@ const plugin = {
         if (t) switchSubTab(t);
       });
     });
-    ctx.on("xmedia:stream-tab", ({ tab }) => {
+    const offStreamTab = ctx.on("xmedia:stream-tab", ({ tab }) => {
       if (tab) switchSubTab(tab);
     });
     let mtxOnline = false;
@@ -1358,8 +1358,11 @@ ${rows.join("\n")}` : "";
     };
     initCharts();
     let pollTick = 0;
+    let unmounted = false;
+    let pollHandle = null;
     void refreshAll().then(() => {
-      setVisibleInterval(() => {
+      if (unmounted) return;
+      pollHandle = setVisibleInterval(() => {
         if (!isStreamVisible()) return;
         void (async () => {
           pollTick += 1;
@@ -1377,15 +1380,36 @@ ${rows.join("\n")}` : "";
         })();
       }, 4e3, { catchUpOnVisible: false });
     });
-    ctx.on("xmedia:view-activated", ({ id }) => {
+    const offViewActivated = ctx.on("xmedia:view-activated", ({ id }) => {
       if (id === "stream") {
         if (activeTab === "paths") requestAnimationFrame(resizeAllCharts);
         void refreshAll();
       }
     });
-    document.addEventListener("visibilitychange", () => {
+    const onVisibilityChange = () => {
       if (isStreamVisible()) void refreshAll();
-    });
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    el.__stCleanup = () => {
+      unmounted = true;
+      pollHandle == null ? void 0 : pollHandle.dispose();
+      pollHandle = null;
+      if (sessionDetailTimer !== null) {
+        sessionDetailTimer.dispose();
+        sessionDetailTimer = null;
+      }
+      if (clearTimer) {
+        clearTimeout(clearTimer);
+        clearTimer = 0;
+      }
+      offStreamTab();
+      offViewActivated();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  },
+  unmount(el) {
+    var _a;
+    (_a = el.__stCleanup) == null ? void 0 : _a.call(el);
   }
 };
 export {

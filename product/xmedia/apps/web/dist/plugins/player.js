@@ -5,7 +5,7 @@ import { chainOffsetMs } from "./lib/chain.js";
 import { t as tuneWhepLowLatency } from "../assets/media-slot-Cf9VXe2O.js";
 import { SYNC_MAX_SLOTS, firstFreeSlot, locateInChain, syncRange, chainSeconds, parseSyncPayload, locateInSlot } from "./lib/sync-math.js";
 import { b as fmtDur, a as fmtClock } from "../assets/_lib-Bu1zt2Zh.js";
-import { l as loadClipMarkers, a as runClipExportFlow, b as addClipMarker, i as isTypingTarget, c as attachPanZoom, p as pushPlaybackToLive, d as removeClipMarker } from "../assets/replay-tools-D2NRgFXX.js";
+import { l as loadClipMarkers, a as runClipExportFlow, b as addClipMarker, c as attachPanZoom, p as pushPlaybackToLive, d as removeClipMarker, i as isTypingTarget } from "../assets/replay-tools-D2NRgFXX.js";
 import "../assets/preload-helper-BbOs9S9B.js";
 const SYNC_DEADBAND_S = 0.08;
 const HARD_SEEK_S = 1.5;
@@ -660,10 +660,10 @@ const plugin = {
       assign(free, slot);
       if (!playing) startPlayback();
     });
-    ctx.on("xmedia:player-layout", (p) => {
+    const offPlayerLayout = ctx.on("xmedia:player-layout", (p) => {
       if ((p == null ? void 0 : p.layout) === 1 || (p == null ? void 0 : p.layout) === 4 || (p == null ? void 0 : p.layout) === 9) setLayout(p.layout);
     });
-    ctx.on("xmedia:play-chain", ({ path, entries, index, label }) => {
+    const offPlayChain = ctx.on("xmedia:play-chain", ({ path, entries, index, label }) => {
       const valid = entries.filter((e) => e.url !== "");
       const sliced = index && index > 0 ? valid.slice(index) : valid;
       if (layout !== 1) setLayout(1);
@@ -674,7 +674,7 @@ const plugin = {
       assign(0, { path, entries: sliced, label: label ?? path });
       startPlayback();
     });
-    ctx.on("xmedia:sync-add", ({ slot }) => {
+    const offSyncAdd = ctx.on("xmedia:sync-add", ({ slot }) => {
       if (layout === 1 && slots[0] !== null) setLayout(4);
       const free = firstFreeSlot(slots, layout);
       assign(free >= 0 ? free : 0, slot);
@@ -874,7 +874,7 @@ const plugin = {
       paintMarkRange();
       renderMarkers();
     });
-    window.addEventListener("keydown", (e) => {
+    const onKeyDown = (e) => {
       var _a;
       if (((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) !== "player" || isTypingTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === ",") {
@@ -890,8 +890,9 @@ const plugin = {
         e.preventDefault();
         setMarkOut();
       }
-    });
-    ctx.on("xmedia:recordings-cleared", () => {
+    };
+    window.addEventListener("keydown", onKeyDown);
+    const offRecordingsCleared = ctx.on("xmedia:recordings-cleared", () => {
       playing = false;
       stopClock();
       for (let i = 0; i < SYNC_MAX_SLOTS; i++) {
@@ -906,6 +907,25 @@ const plugin = {
     renderMarkers();
     renderGrid();
     reflow();
+    el.__plCleanup = () => {
+      var _a;
+      playing = false;
+      stopClock();
+      window.removeEventListener("keydown", onKeyDown);
+      offPlayerLayout();
+      offPlayChain();
+      offSyncAdd();
+      offRecordingsCleared();
+      for (let i = 0; i < SYNC_MAX_SLOTS; i++) {
+        detachCell(i);
+        (_a = panZooms[i]) == null ? void 0 : _a.dispose();
+        panZooms[i] = null;
+      }
+    };
+  },
+  unmount(el) {
+    var _a;
+    (_a = el.__plCleanup) == null ? void 0 : _a.call(el);
   }
 };
 export {

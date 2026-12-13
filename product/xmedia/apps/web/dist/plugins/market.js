@@ -1001,9 +1001,10 @@ const plugin = {
         btn.textContent = "🔄 检查更新";
       }
     });
-    window.addEventListener("xmedia:dsh-settings-changed", () => {
+    const onDshSettingsChanged = () => {
       renderInstalled();
-    });
+    };
+    window.addEventListener("xmedia:dsh-settings-changed", onDshSettingsChanged);
     $("mk-d-close").addEventListener("click", () => {
       $("mk-detail-modal").style.display = "none";
     });
@@ -1072,6 +1073,18 @@ const plugin = {
     void loadSources();
     void loadInstalled();
     void doSearch(false);
+    el.__mkCleanup = () => {
+      window.removeEventListener("xmedia:dsh-settings-changed", onDshSettingsChanged);
+      try {
+        activeSettingsDispose == null ? void 0 : activeSettingsDispose();
+      } catch {
+      }
+      activeSettingsDispose = null;
+    };
+  },
+  unmount(el) {
+    var _a;
+    (_a = el.__mkCleanup) == null ? void 0 : _a.call(el);
   }
 };
 export {

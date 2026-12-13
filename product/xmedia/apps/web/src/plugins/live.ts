@@ -1477,7 +1477,7 @@ const plugin: UiPanelDef = {
       })
     })
 
-    ctx.on<{ path?: string }>('xmedia:watch', ({ path }) => {
+    const offWatch = ctx.on<{ path?: string }>('xmedia:watch', ({ path }) => {
       if (!path) return
       const matched = lastPoolRows.find((r) => poolPathOf(r) === path || r.viewers?.path === path)
       if (matched) {
@@ -1497,7 +1497,7 @@ const plugin: UiPanelDef = {
       })()
     })
 
-    ctx.on<{ input?: string; path?: string; autoStart?: boolean }>('xmedia:use-input', ({ input, path, autoStart }) => {
+    const offUseInput = ctx.on<{ input?: string; path?: string; autoStart?: boolean }>('xmedia:use-input', ({ input, path, autoStart }) => {
       if (typeof input === 'string' && input.trim() !== '') {
         cfg.input = input.trim()
         $<HTMLInputElement>('input').value = cfg.input
@@ -1673,7 +1673,7 @@ const plugin: UiPanelDef = {
       if (clk) clk.textContent = fmtClock(Date.now())
     }
     updateTlClock()
-    setVisibleInterval(updateTlClock, 1000)
+    const clockTimer = setVisibleInterval(updateTlClock, 1000)
 
     toggleWatermarkPanel()
     syncCustomInputs()
@@ -1741,13 +1741,14 @@ const plugin: UiPanelDef = {
           }
         }
       }
-      setVisibleInterval(() => {
+      if (unmounted) return
+      mtxPollTimer = setVisibleInterval(() => {
         if (isLiveVisible()) void checkMtx()
       }, 5000, { catchUpOnVisible: false })
-      setVisibleInterval(() => {
+      poolPollTimer = setVisibleInterval(() => {
         if (isLiveVisible()) void refreshPool()
       }, 2500, { catchUpOnVisible: false })
-      ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
+      offViewActivated = ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
         if (id === 'live') {
           void checkMtx()
           void refreshPool()
@@ -1757,16 +1758,42 @@ const plugin: UiPanelDef = {
           })
         }
       })
-      document.addEventListener('visibilitychange', () => {
-        if (isLiveVisible()) {
-          void checkMtx()
-          void refreshPool()
-          ensureActivePlayback()
-        }
-      })
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+
+    let unmounted = false
+    let mtxPollTimer: VisibleIntervalHandle | null = null
+    let poolPollTimer: VisibleIntervalHandle | null = null
+    let offViewActivated: (() => void) | null = null
+    const onVisibilityChange = (): void => {
+      if (isLiveVisible()) {
+        void checkMtx()
+        void refreshPool()
+        ensureActivePlayback()
+      }
     }
 
     void initialize()
+    ;(el as HTMLElement & { __liveCleanup?: () => void }).__liveCleanup = () => {
+      unmounted = true
+      watchSeq += 1
+      wantPlaying = false
+      stopViewer()
+      clockTimer.dispose()
+      mtxPollTimer?.dispose()
+      mtxPollTimer = null
+      poolPollTimer?.dispose()
+      poolPollTimer = null
+      if (statusTimer !== null) { statusTimer.dispose(); statusTimer = null }
+      offWatch()
+      offUseInput()
+      offViewActivated?.()
+      offViewActivated = null
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  },
+  unmount(el: HTMLElement) {
+    ;(el as HTMLElement & { __liveCleanup?: () => void }).__liveCleanup?.()
   },
 }
 

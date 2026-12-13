@@ -1045,7 +1045,8 @@ const plugin: UiPanelDef = {
         btn.textContent = '🔄 检查更新'
       }
     })
-    window.addEventListener('xmedia:dsh-settings-changed', () => { renderInstalled() })
+    const onDshSettingsChanged = (): void => { renderInstalled() }
+    window.addEventListener('xmedia:dsh-settings-changed', onDshSettingsChanged)
     $('mk-d-close').addEventListener('click', () => { $('mk-detail-modal').style.display = 'none' })
     $('mk-detail-modal').addEventListener('click', (e) => {
       if (e.target === $('mk-detail-modal')) $('mk-detail-modal').style.display = 'none'
@@ -1106,6 +1107,14 @@ const plugin: UiPanelDef = {
     void loadSources()
     void loadInstalled()
     void doSearch(false)
+    ;(el as HTMLElement & { __mkCleanup?: () => void }).__mkCleanup = () => {
+      window.removeEventListener('xmedia:dsh-settings-changed', onDshSettingsChanged)
+      try { activeSettingsDispose?.() } catch { /* ignore */ }
+      activeSettingsDispose = null
+    }
+  },
+  unmount(el: HTMLElement) {
+    ;(el as HTMLElement & { __mkCleanup?: () => void }).__mkCleanup?.()
   },
 }
 

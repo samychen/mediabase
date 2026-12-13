@@ -3474,7 +3474,7 @@ const plugin = {
         note(`已应用快捷预设：${((_b2 = btn.textContent) == null ? void 0 : _b2.trim()) ?? key}`, false);
       });
     });
-    ctx.on("xmedia:watch", ({ path }) => {
+    const offWatch = ctx.on("xmedia:watch", ({ path }) => {
       if (!path) return;
       const matched = lastPoolRows.find((r) => {
         var _a2;
@@ -3498,7 +3498,7 @@ const plugin = {
         await refreshPublish();
       })();
     });
-    ctx.on("xmedia:use-input", ({ input, path, autoStart }) => {
+    const offUseInput = ctx.on("xmedia:use-input", ({ input, path, autoStart }) => {
       if (typeof input === "string" && input.trim() !== "") {
         cfg.input = input.trim();
         $("input").value = cfg.input;
@@ -3680,7 +3680,7 @@ const plugin = {
       if (clk) clk.textContent = fmtClock(Date.now());
     };
     updateTlClock();
-    setVisibleInterval(updateTlClock, 1e3);
+    const clockTimer = setVisibleInterval(updateTlClock, 1e3);
     toggleWatermarkPanel();
     syncCustomInputs();
     monitor.initCharts();
@@ -3754,13 +3754,14 @@ const plugin = {
           }
         }
       }
-      setVisibleInterval(() => {
+      if (unmounted) return;
+      mtxPollTimer = setVisibleInterval(() => {
         if (isLiveVisible()) void checkMtx();
       }, 5e3, { catchUpOnVisible: false });
-      setVisibleInterval(() => {
+      poolPollTimer = setVisibleInterval(() => {
         if (isLiveVisible()) void refreshPool();
       }, 2500, { catchUpOnVisible: false });
-      ctx.on("xmedia:view-activated", ({ id }) => {
+      offViewActivated = ctx.on("xmedia:view-activated", ({ id }) => {
         if (id === "live") {
           void checkMtx();
           void refreshPool();
@@ -3770,15 +3771,44 @@ const plugin = {
           });
         }
       });
-      document.addEventListener("visibilitychange", () => {
-        if (isLiveVisible()) {
-          void checkMtx();
-          void refreshPool();
-          ensureActivePlayback();
-        }
-      });
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    };
+    let unmounted = false;
+    let mtxPollTimer = null;
+    let poolPollTimer = null;
+    let offViewActivated = null;
+    const onVisibilityChange = () => {
+      if (isLiveVisible()) {
+        void checkMtx();
+        void refreshPool();
+        ensureActivePlayback();
+      }
     };
     void initialize();
+    el.__liveCleanup = () => {
+      unmounted = true;
+      watchSeq += 1;
+      wantPlaying = false;
+      stopViewer();
+      clockTimer.dispose();
+      mtxPollTimer == null ? void 0 : mtxPollTimer.dispose();
+      mtxPollTimer = null;
+      poolPollTimer == null ? void 0 : poolPollTimer.dispose();
+      poolPollTimer = null;
+      if (statusTimer !== null) {
+        statusTimer.dispose();
+        statusTimer = null;
+      }
+      offWatch();
+      offUseInput();
+      offViewActivated == null ? void 0 : offViewActivated();
+      offViewActivated = null;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  },
+  unmount(el) {
+    var _a;
+    (_a = el.__liveCleanup) == null ? void 0 : _a.call(el);
   }
 };
 export {

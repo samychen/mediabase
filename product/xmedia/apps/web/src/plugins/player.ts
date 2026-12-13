@@ -697,11 +697,11 @@ const plugin: UiPanelDef = {
     })
 
     // ---- 跨插件事件接入（兼容单路 play-chain 与多路 sync-add） ----
-    ctx.on<{ layout?: number }>('xmedia:player-layout', (p) => {
+    const offPlayerLayout = ctx.on<{ layout?: number }>('xmedia:player-layout', (p) => {
       if (p?.layout === 1 || p?.layout === 4 || p?.layout === 9) setLayout(p.layout)
     })
 
-    ctx.on<{ path: string; entries: PlaybackEntry[]; index?: number; label?: string }>('xmedia:play-chain', ({ path, entries, index, label }) => {
+    const offPlayChain = ctx.on<{ path: string; entries: PlaybackEntry[]; index?: number; label?: string }>('xmedia:play-chain', ({ path, entries, index, label }) => {
       const valid = entries.filter((e) => e.url !== '')
       const sliced = index && index > 0 ? valid.slice(index) : valid
       if (layout !== 1) setLayout(1)
@@ -713,7 +713,7 @@ const plugin: UiPanelDef = {
       startPlayback()
     })
 
-    ctx.on<{ slot: WallSlot }>('xmedia:sync-add', ({ slot }) => {
+    const offSyncAdd = ctx.on<{ slot: WallSlot }>('xmedia:sync-add', ({ slot }) => {
       if (layout === 1 && slots[0] !== null) setLayout(4)
       const free = firstFreeSlot(slots, layout)
       assign(free >= 0 ? free : 0, slot)
@@ -923,15 +923,16 @@ const plugin: UiPanelDef = {
       renderMarkers()
     })
 
-    window.addEventListener('keydown', (e) => {
+    const onKeyDown = (e: KeyboardEvent): void => {
       if (ctx.activeView?.() !== 'player' || isTypingTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return
       if (e.key === ',') { e.preventDefault(); stepFrame(-FRAME_STEP_MS) }
       else if (e.key === '.') { e.preventDefault(); stepFrame(FRAME_STEP_MS) }
       else if (e.key === 'i' || e.key === 'I') { e.preventDefault(); setMarkIn() }
       else if (e.key === 'o' || e.key === 'O') { e.preventDefault(); setMarkOut() }
-    })
+    }
+    window.addEventListener('keydown', onKeyDown)
 
-    ctx.on('xmedia:recordings-cleared', () => {
+    const offRecordingsCleared = ctx.on('xmedia:recordings-cleared', () => {
       playing = false
       stopClock()
       for (let i = 0; i < SYNC_MAX_SLOTS; i++) {
@@ -947,6 +948,23 @@ const plugin: UiPanelDef = {
     renderMarkers()
     renderGrid()
     reflow()
+    ;(el as HTMLElement & { __plCleanup?: () => void }).__plCleanup = () => {
+      playing = false
+      stopClock()
+      window.removeEventListener('keydown', onKeyDown)
+      offPlayerLayout()
+      offPlayChain()
+      offSyncAdd()
+      offRecordingsCleared()
+      for (let i = 0; i < SYNC_MAX_SLOTS; i++) {
+        detachCell(i)
+        panZooms[i]?.dispose()
+        panZooms[i] = null
+      }
+    }
+  },
+  unmount(el: HTMLElement) {
+    ;(el as HTMLElement & { __plCleanup?: () => void }).__plCleanup?.()
   },
 }
 

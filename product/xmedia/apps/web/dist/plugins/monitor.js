@@ -188,7 +188,7 @@ const plugin = {
         switchSubTab(next);
       });
     });
-    ctx.on("xmedia:monitor-tab", (payload) => {
+    const offMonitorTab = ctx.on("xmedia:monitor-tab", (payload) => {
       if ((payload == null ? void 0 : payload.tab) === "bake") switchSubTab("bake");
       else if ((payload == null ? void 0 : payload.tab) === "transcode") switchSubTab("transcode");
     });
@@ -446,15 +446,30 @@ const plugin = {
       return document.visibilityState === "visible" && ((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) === "monitor" && activeSubTab === "transcode";
     };
     void refreshJobs();
-    setVisibleInterval(() => {
+    const jobsPoll = setVisibleInterval(() => {
       if (isTranscodeVisible()) void refreshJobs();
     }, 1e3, { catchUpOnVisible: false });
-    ctx.on("xmedia:view-activated", ({ id }) => {
+    const offViewActivated = ctx.on("xmedia:view-activated", ({ id }) => {
       if (id === "monitor" && activeSubTab === "transcode") void refreshJobs();
     });
-    document.addEventListener("visibilitychange", () => {
+    const onVisibilityChange = () => {
       if (isTranscodeVisible()) void refreshJobs();
-    });
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    el.__monCleanup = () => {
+      jobsPoll.dispose();
+      if (bakeTimer !== null) {
+        bakeTimer.dispose();
+        bakeTimer = null;
+      }
+      offMonitorTab();
+      offViewActivated();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  },
+  unmount(el) {
+    var _a;
+    (_a = el.__monCleanup) == null ? void 0 : _a.call(el);
   }
 };
 export {

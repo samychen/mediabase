@@ -178,15 +178,16 @@ const plugin: UiPanelDef = {
     $id('eng-refresh').addEventListener('click', () => { void refreshEngine() })
     const isVisible = (): boolean =>
       document.visibilityState === 'visible' && ctx.activeView?.() === 'mtxconfig'
-    setVisibleInterval(() => {
+    const enginePoll = setVisibleInterval(() => {
       if (isVisible()) void refreshEngine()
     }, 10_000, { catchUpOnVisible: false })
-    ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
+    const offViewActivated = ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
       if (id === 'mtxconfig') void refreshEngine()
     })
-    document.addEventListener('visibilitychange', () => {
+    const onVisibilityChange = (): void => {
       if (isVisible()) void refreshEngine()
-    })
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
     // ---- Global config & Diff/Rollback ----
     let cfg: Record<string, unknown> | null = null
@@ -508,6 +509,14 @@ const plugin: UiPanelDef = {
     void refreshEngine()
     void loadConfig()
     void loadServers()
+    ;(el as HTMLElement & { __cfCleanup?: () => void }).__cfCleanup = () => {
+      enginePoll.dispose()
+      offViewActivated()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  },
+  unmount(el: HTMLElement) {
+    ;(el as HTMLElement & { __cfCleanup?: () => void }).__cfCleanup?.()
   },
 }
 

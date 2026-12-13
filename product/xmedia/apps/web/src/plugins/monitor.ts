@@ -172,7 +172,7 @@ const plugin: UiPanelDef = {
         switchSubTab(next)
       })
     })
-    ctx.on<{ tab?: string }>('xmedia:monitor-tab', (payload) => {
+    const offMonitorTab = ctx.on<{ tab?: string }>('xmedia:monitor-tab', (payload) => {
       if (payload?.tab === 'bake') switchSubTab('bake')
       else if (payload?.tab === 'transcode') switchSubTab('transcode')
     })
@@ -429,15 +429,26 @@ const plugin: UiPanelDef = {
       document.visibilityState === 'visible' && ctx.activeView?.() === 'monitor' && activeSubTab === 'transcode'
 
     void refreshJobs()
-    setVisibleInterval(() => {
+    const jobsPoll = setVisibleInterval(() => {
       if (isTranscodeVisible()) void refreshJobs()
     }, 1000, { catchUpOnVisible: false })
-    ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
+    const offViewActivated = ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
       if (id === 'monitor' && activeSubTab === 'transcode') void refreshJobs()
     })
-    document.addEventListener('visibilitychange', () => {
+    const onVisibilityChange = (): void => {
       if (isTranscodeVisible()) void refreshJobs()
-    })
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    ;(el as HTMLElement & { __monCleanup?: () => void }).__monCleanup = () => {
+      jobsPoll.dispose()
+      if (bakeTimer !== null) { bakeTimer.dispose(); bakeTimer = null }
+      offMonitorTab()
+      offViewActivated()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  },
+  unmount(el: HTMLElement) {
+    ;(el as HTMLElement & { __monCleanup?: () => void }).__monCleanup?.()
   },
 }
 

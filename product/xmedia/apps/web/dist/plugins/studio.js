@@ -45,7 +45,10 @@ const plugin = {
         if (running) link.style.display = "inline";
       }
     };
-    window.addEventListener("xmedia:theme-changed", () => syncHref());
+    const onThemeChanged = () => {
+      syncHref();
+    };
+    window.addEventListener("xmedia:theme-changed", onThemeChanged);
     const refreshStudio = async () => {
       const value = await call("xmedia.studio.state");
       if (value && !value.error) {
@@ -60,6 +63,13 @@ const plugin = {
       return value;
     };
     void refreshStudio();
+    el.__studioCleanup = () => {
+      window.removeEventListener("xmedia:theme-changed", onThemeChanged);
+    };
+  },
+  unmount(el) {
+    var _a;
+    (_a = el.__studioCleanup) == null ? void 0 : _a.call(el);
   }
 };
 export {

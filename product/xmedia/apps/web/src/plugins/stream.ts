@@ -322,7 +322,7 @@ const plugin: UiPanelDef = {
         if (t) switchSubTab(t)
       })
     })
-    ctx.on<{ tab?: StreamSubTab }>('xmedia:stream-tab', ({ tab }) => {
+    const offStreamTab = ctx.on<{ tab?: StreamSubTab }>('xmedia:stream-tab', ({ tab }) => {
       if (tab) switchSubTab(tab)
     })
 
@@ -1308,8 +1308,11 @@ const plugin: UiPanelDef = {
 
     initCharts()
     let pollTick = 0
+    let unmounted = false
+    let pollHandle: VisibleIntervalHandle | null = null
     void refreshAll().then(() => {
-      setVisibleInterval(() => {
+      if (unmounted) return
+      pollHandle = setVisibleInterval(() => {
         if (!isStreamVisible()) return
         void (async () => {
           pollTick += 1
@@ -1327,15 +1330,29 @@ const plugin: UiPanelDef = {
         })()
       }, 4000, { catchUpOnVisible: false })
     })
-    ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
+    const offViewActivated = ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
       if (id === 'stream') {
         if (activeTab === 'paths') requestAnimationFrame(resizeAllCharts)
         void refreshAll()
       }
     })
-    document.addEventListener('visibilitychange', () => {
+    const onVisibilityChange = (): void => {
       if (isStreamVisible()) void refreshAll()
-    })
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    ;(el as HTMLElement & { __stCleanup?: () => void }).__stCleanup = () => {
+      unmounted = true
+      pollHandle?.dispose()
+      pollHandle = null
+      if (sessionDetailTimer !== null) { sessionDetailTimer.dispose(); sessionDetailTimer = null }
+      if (clearTimer) { clearTimeout(clearTimer); clearTimer = 0 }
+      offStreamTab()
+      offViewActivated()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  },
+  unmount(el: HTMLElement) {
+    ;(el as HTMLElement & { __stCleanup?: () => void }).__stCleanup?.()
   },
 }
 

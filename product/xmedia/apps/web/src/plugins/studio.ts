@@ -58,7 +58,8 @@ const plugin: UiPanelDef = {
       }
     }
 
-    window.addEventListener('xmedia:theme-changed', () => syncHref())
+    const onThemeChanged = (): void => { syncHref() }
+    window.addEventListener('xmedia:theme-changed', onThemeChanged)
 
     const refreshStudio = async (): Promise<unknown> => {
       const value = await call<StudioState>('xmedia.studio.state')
@@ -75,6 +76,12 @@ const plugin: UiPanelDef = {
     }
 
     void refreshStudio()
+    ;(el as HTMLElement & { __studioCleanup?: () => void }).__studioCleanup = () => {
+      window.removeEventListener('xmedia:theme-changed', onThemeChanged)
+    }
+  },
+  unmount(el: HTMLElement) {
+    ;(el as HTMLElement & { __studioCleanup?: () => void }).__studioCleanup?.()
   },
 }
 
