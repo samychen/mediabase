@@ -1,0 +1,122 @@
+# ==============================================================================
+# MediaMTX 生产级公网部署配置模板（xMedia Production · MediaMTX v1.21/v1.22+）
+# ==============================================================================
+# 用途：用于云服务器（位于 NAT 后）或公网机房部署。
+# 使用前请替换以下占位符：
+#   1. YOUR_PUBLIC_DOMAIN   -> 公网域名或弹性 IP
+#   2. YOUR_PUBLIC_ORIGIN   -> 前端完整 HTTPS 源地址（含协议与域名）
+#   3. INTERNAL_ADMIN_CIDR  -> 允许访问控制 API 的本机或内网网段
+#   4. REPLACE_WITH_*       -> 替换为高强度随机访问口令
+#   5. /path/to/tls/*       -> 替换为真实 TLS 证书与私钥路径
+#
+# 启动命令：
+#   mediamtx product/xmedia/mediamtx.prod.yml
+# ==============================================================================
+
+logLevel: info
+logDestinations: [stdout]
+
+# 增大发送队列至 2048，避免 4K (25-35 Mbps) 突发码率与多观众分发时丢包
+writeQueueSize: 2048
+
+# 1. 控制面 API 与监控指标（严禁直接暴露公网，仅监听本机）
+api: true
+apiAddress: localhost:9997
+
+metrics: true
+metricsAddress: localhost:9998
+
+pprof: false
+
+# 2. 鉴权加固（收回匿名 any 用户的 api 与 publish 权限）
+authMethod: internal
+authInternalUsers:
+  # 管理员：仅允许本机/内网网段访问控制 API 与指标
+  - user: admin
+    pass: REPLACE_WITH_ADMIN_PASS
+    ips: ['INTERNAL_ADMIN_CIDR']
+    permissions:
+      - action: api
+      - action: metrics
+      - action: publish
+      - action: read
+      - action: playback
+
+  # 推流端：摄影机编码器 / OBS / 远程 SRT / xMedia 引擎
+  - user: publisher
+    pass: REPLACE_WITH_PUBLISH_PASS
+    ips: []
+    permissions:
+      - action: publish
+
+  # 导播与观众拉流：需鉴权观看（公开直播可改为 user: any 且仅保留 read）
+  - user: viewer
+    pass: REPLACE_WITH_VIEWER_PASS
+    ips: []
+    permissions:
+      - action: read
+      - action: playback
+
+# 3. 录像回放服务（供远程回放台与检索台使用）
+playback: true
+playbackAddress: :9996
+playbackEncryption: yes
+playbackServerKey: /path/to/tls/server.key
+playbackServerCert: /path/to/tls/server.crt
+
+# 4. RTMP 推流入口（如需强制 RTMPS 可将 rtmpEncryption 改为 strict）
+rtmp: true
+rtmpAddress: :1935
+rtmpEncryption: "no"
+
+# 5. WebRTC (WHEP / WHIP) 公网 NAT 穿透与 TLS 加密
+webrtc: true
+webrtcAddress: :8889
+webrtcEncryption: yes
+webrtcServerKey: /path/to/tls/server.key
+webrtcServerCert: /path/to/tls/server.crt
+webrtcAllowOrigin: 'YOUR_PUBLIC_ORIGIN'
+
+# 【公网必配】云服务器位于 NAT 后必须填写公网域名或弹性 IP，否则浏览器 WHEP 黑屏
+webrtcAdditionalHosts:
+  - YOUR_PUBLIC_DOMAIN
+
+# 媒体传输端口（安全组/防火墙务必放行 8189/UDP 与 8189/TCP）
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: :8189
+
+# 可选：应对严格企业防火墙（封锁 UDP）时，可配置自建 coturn TURN 服务器
+# webrtcICEServers2:
+#   - url: turn:YOUR_TURN_HOST:3478
+#     username: turnuser
+#     password: REPLACE_WITH_TURN_PASS
+
+# 6. HLS 公网 HTTPS 兼容分发
+hls: true
+hlsAddress: :8888
+hlsEncryption: yes
+hlsServerKey: /path/to/tls/server.key
+hlsServerCert: /path/to/tls/server.crt
+hlsAllowOrigin: 'YOUR_PUBLIC_ORIGIN'
+hlsVariant: mpegts
+hlsAlwaysRemux: true
+hlsSegmentDuration: 1s
+
+# 7. SRT 公网抗丢包远程回传（强烈推荐公网推流首选 SRT）
+srt: true
+srtAddress: :8890
+
+# 关闭未使用的协议，最小化公网攻击面
+rtsp: false
+moq: false
+
+# 8. 默认路径策略与并发上限
+pathDefaults:
+  record: no
+  recordFormat: fmp4
+  recordSegmentDuration: 5m
+  recordDeleteAfter: 24h
+  maxReaders: 50
+
+paths:
+  all_others: {}
