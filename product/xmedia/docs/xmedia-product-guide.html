@@ -3,500 +3,686 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>xMedia 产品操作手册 — 广电级多机位导播与慢动作回放工作台</title>
+  <title>xMedia 新手入门与全功能图文指南 — 零基础轻松玩转多机位直播与慢动作回放</title>
   <style>
     :root {
-      --bg: #0b0f17;
-      --bg-panel: #111827;
-      --bg-card: #162032;
-      --bg-elev: #1e293b;
-      --border: #273549;
-      --text: #e2e8f0;
-      --text-dim: #94a3b8;
-      --accent: #38bdf8;
-      --pvw: #22c55e;
-      --pgm: #ef4444;
-      --warn: #f59e0b;
-      --purple: #a78bfa;
-      --radius: 10px;
+      --page-bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-soft: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --brand: #2563eb;
+      --brand-soft: #eff6ff;
+      --brand-border: #bfdbfe;
+      --green: #16a34a;
+      --green-soft: #f0fdf4;
+      --green-border: #bbf7d0;
+      --red: #dc2626;
+      --red-soft: #fef2f2;
+      --red-border: #fecaca;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --purple: #7c3aed;
+      --purple-soft: #f5f3ff;
+      /* Dark UI mockup palette */
+      --ui-bg: #0b1120;
+      --ui-panel: #111827;
+      --ui-card: #1e293b;
+      --ui-border: #334155;
+      --ui-text: #f1f5f9;
+      --ui-dim: #94a3b8;
+      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+      --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 10px 30px rgba(15, 23, 42, 0.12);
     }
 
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
     body {
       margin: 0;
-      background: var(--bg);
+      background: var(--page-bg);
       color: var(--text);
       font-family: var(--sans);
-      line-height: 1.65;
-      font-size: 15px;
+      font-size: 15.5px;
+      line-height: 1.72;
     }
 
-    .layout {
+    /* Layout */
+    .shell {
       display: grid;
-      grid-template-columns: 260px minmax(0, 1fr);
+      grid-template-columns: 272px minmax(0, 1fr);
       min-height: 100vh;
     }
 
+    /* Sidebar */
     .sidebar {
       position: sticky;
       top: 0;
       height: 100vh;
       overflow-y: auto;
-      background: #0d1320;
+      background: var(--surface);
       border-right: 1px solid var(--border);
-      padding: 24px 18px;
+      padding: 24px 18px 40px;
     }
 
-    .brand {
+    .logo {
       display: flex;
       align-items: center;
-      gap: 10px;
-      margin-bottom: 20px;
-      padding-bottom: 16px;
+      gap: 12px;
+      padding-bottom: 18px;
+      margin-bottom: 18px;
       border-bottom: 1px solid var(--border);
     }
-
-    .brand-badge {
-      width: 34px;
-      height: 34px;
-      border-radius: 8px;
-      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+    .logo-mark {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #2563eb, #7c3aed);
+      color: #fff;
+      font-weight: 800;
+      font-size: 16px;
       display: grid;
       place-items: center;
-      font-weight: 800;
-      color: #fff;
-      font-size: 15px;
-      letter-spacing: -0.5px;
+      box-shadow: 0 6px 14px rgba(37, 99, 235, 0.25);
     }
+    .logo-name { font-weight: 800; font-size: 17px; color: var(--text); line-height: 1.2; }
+    .logo-tag { font-size: 12px; color: var(--text-muted); }
 
-    .brand-title { font-weight: 700; font-size: 16px; line-height: 1.2; }
-    .brand-sub { font-size: 12px; color: var(--text-dim); }
-
-    .nav-group { margin-bottom: 18px; }
-    .nav-label {
-      font-size: 11px;
+    .nav-section { margin-bottom: 20px; }
+    .nav-title {
+      font-size: 11.5px;
+      font-weight: 700;
       text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--text-dim);
-      margin: 0 0 8px 8px;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin: 0 0 8px 10px;
     }
-
-    .nav-list { list-style: none; margin: 0; padding: 0; }
-    .nav-list a {
-      display: block;
-      padding: 6px 10px;
-      border-radius: 6px;
-      color: #cbd5e1;
+    .nav-links { list-style: none; margin: 0; padding: 0; }
+    .nav-links a {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      color: var(--text-secondary);
       text-decoration: none;
       font-size: 13.5px;
+      font-weight: 500;
       transition: background 0.15s, color 0.15s;
     }
-    .nav-list a:hover {
-      background: rgba(56, 189, 248, 0.12);
-      color: #fff;
+    .nav-links a:hover {
+      background: var(--brand-soft);
+      color: var(--brand);
     }
 
-    .main {
-      max-width: 1080px;
+    /* Main Content */
+    .content {
+      max-width: 1020px;
       width: 100%;
       margin: 0 auto;
-      padding: 36px 40px 80px;
+      padding: 36px 42px 90px;
     }
 
+    /* Hero Banner */
     .hero {
-      background: linear-gradient(135deg, rgba(14, 165, 233, 0.14), rgba(99, 102, 241, 0.12));
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 28px 32px;
-      margin-bottom: 32px;
+      background: linear-gradient(135deg, #eff6ff 0%, #f5f3ff 55%, #ecfeff 100%);
+      border: 1px solid #dbeafe;
+      border-radius: 20px;
+      padding: 34px 36px;
+      margin-bottom: 34px;
+      box-shadow: var(--shadow-sm);
     }
-
-    .hero h1 {
-      margin: 0 0 10px;
-      font-size: 28px;
-      letter-spacing: -0.02em;
-    }
-
-    .hero p {
-      margin: 0 0 18px;
-      color: #cbd5e1;
-      max-width: 780px;
-    }
-
-    .pill-row { display: flex; flex-wrap: wrap; gap: 8px; }
-    .pill {
+    .hero-eyebrow {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
+      padding: 4px 12px;
       border-radius: 999px;
+      background: #fff;
+      border: 1px solid #bfdbfe;
+      color: var(--brand);
+      font-size: 12.5px;
+      font-weight: 700;
+      margin-bottom: 14px;
+    }
+    .hero h1 {
+      margin: 0 0 12px;
+      font-size: 31px;
+      line-height: 1.28;
+      letter-spacing: -0.02em;
+      color: #0f172a;
+    }
+    .hero p {
+      margin: 0 0 22px;
+      font-size: 16px;
+      color: #334155;
+      max-width: 760px;
+    }
+
+    .quick-cards {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+    .quick-card {
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 14px 16px;
+      text-decoration: none;
+      color: inherit;
+      transition: transform 0.15s, border-color 0.15s;
+    }
+    .quick-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--brand);
+    }
+    .quick-card strong { display: block; font-size: 14.5px; color: var(--text); margin-bottom: 3px; }
+    .quick-card span { font-size: 12.5px; color: var(--text-muted); }
+
+    /* Sections & Headings */
+    section {
+      margin-bottom: 52px;
+      scroll-margin-top: 24px;
+    }
+    .sec-badge {
+      display: inline-block;
       font-size: 12px;
-      font-weight: 600;
-      background: rgba(30, 41, 59, 0.85);
-      border: 1px solid var(--border);
-      color: #e2e8f0;
+      font-weight: 700;
+      color: var(--brand);
+      background: var(--brand-soft);
+      border: 1px solid var(--brand-border);
+      padding: 2px 10px;
+      border-radius: 999px;
+      margin-bottom: 8px;
     }
-    .pill.live { border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }
-    .pill.pvw { border-color: rgba(34, 197, 94, 0.5); color: #86efac; }
-    .pill.info { border-color: rgba(56, 189, 248, 0.5); color: #7dd3fc; }
-
-    section { margin-bottom: 42px; scroll-margin-top: 24px; }
     h2 {
-      font-size: 21px;
-      margin: 0 0 14px;
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--border);
-      color: #f8fafc;
+      margin: 0 0 10px;
+      font-size: 24px;
+      line-height: 1.3;
+      color: var(--text);
     }
-    h3 { font-size: 16.5px; margin: 22px 0 10px; color: #e2e8f0; }
+    .sec-lead {
+      margin: 0 0 20px;
+      color: var(--text-secondary);
+      font-size: 15.5px;
+    }
+    h3 {
+      margin: 26px 0 10px;
+      font-size: 17.5px;
+      color: var(--text);
+    }
 
-    .card {
-      background: var(--bg-panel);
+    /* Callouts & Tips */
+    .tip-box {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      padding: 14px 18px;
+      border-radius: 12px;
+      margin: 16px 0;
+      font-size: 14.5px;
+      background: var(--brand-soft);
+      border: 1px solid var(--brand-border);
+      color: #1e3a8a;
+    }
+    .tip-box.green { background: var(--green-soft); border-color: var(--green-border); color: #14532d; }
+    .tip-box.amber { background: var(--amber-soft); border-color: var(--amber-border); color: #78350f; }
+    .tip-icon { font-size: 18px; line-height: 1.4; flex: none; }
+
+    /* Interactive Checklist */
+    .checklist {
+      background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 18px 20px;
-      margin: 14px 0;
+      border-radius: 14px;
+      padding: 18px 22px;
+      box-shadow: var(--shadow-sm);
+    }
+    .check-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 10px 0;
+      border-bottom: 1px solid #f1f5f9;
+      cursor: pointer;
+    }
+    .check-item:last-child { border-bottom: none; }
+    .check-item input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      margin-top: 4px;
+      accent-color: var(--brand);
+      cursor: pointer;
+    }
+    .check-item input:checked + .check-text {
+      text-decoration: line-through;
+      color: var(--text-muted);
     }
 
-    .callout {
-      border-left: 3px solid var(--accent);
-      background: rgba(56, 189, 248, 0.08);
-      padding: 12px 16px;
-      border-radius: 0 8px 8px 0;
-      margin: 14px 0;
-      font-size: 14px;
+    /* Numbered Steps */
+    .step-list {
+      list-style: none;
+      counter-reset: s;
+      padding: 0;
+      margin: 16px 0;
     }
-    .callout.warn {
-      border-left-color: var(--warn);
-      background: rgba(245, 158, 11, 0.08);
+    .step-list li {
+      counter-increment: s;
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 18px 15px 56px;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow-sm);
+    }
+    .step-list li::before {
+      content: counter(s);
+      position: absolute;
+      left: 16px;
+      top: 15px;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--brand);
+      color: #fff;
+      font-weight: 800;
+      font-size: 13px;
+      display: grid;
+      place-items: center;
+    }
+    .step-title { font-weight: 700; color: var(--text); margin-bottom: 4px; display: block; }
+
+    /* Inline Numbered Pin Badges matching UI Illustrations */
+    .pin {
+      display: inline-grid;
+      place-items: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: #f97316;
+      color: #fff;
+      font-size: 11px;
+      font-weight: 800;
+      vertical-align: middle;
+      margin: 0 3px;
+      box-shadow: 0 2px 6px rgba(249, 115, 22, 0.45);
+    }
+    .pin-abs {
+      position: absolute;
+      top: -9px;
+      right: -9px;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: #f97316;
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      border: 2px solid #fff;
+      box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4);
+      z-index: 3;
     }
 
     code {
       font-family: var(--mono);
       font-size: 13px;
-      background: #1e293b;
+      background: #f1f5f9;
+      color: #0369a1;
       padding: 2px 6px;
-      border-radius: 4px;
-      color: #7dd3fc;
+      border-radius: 5px;
+      border: 1px solid #e2e8f0;
     }
-
     pre {
-      background: #0a0f18;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 14px 16px;
-      overflow-x: auto;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 14px 18px;
+      border-radius: 10px;
       font-family: var(--mono);
       font-size: 13px;
-      line-height: 1.55;
-      color: #e2e8f0;
+      overflow-x: auto;
+      margin: 10px 0 0;
     }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin: 14px 0;
-      font-size: 14px;
-      background: var(--bg-panel);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      overflow: hidden;
-    }
-
-    th, td {
-      padding: 10px 12px;
-      text-align: left;
-      border-bottom: 1px solid var(--border);
-      vertical-align: top;
-    }
-
-    th {
-      background: #151f30;
-      color: #f8fafc;
-      font-weight: 600;
-      font-size: 13px;
-    }
-
-    tr:last-child td { border-bottom: none; }
-
     kbd {
       display: inline-block;
-      padding: 2px 7px;
+      padding: 2px 8px;
       font-family: var(--mono);
-      font-size: 12px;
-      font-weight: 600;
-      background: #1e293b;
-      border: 1px solid #475569;
-      border-bottom-width: 2px;
-      border-radius: 5px;
-      color: #f8fafc;
-    }
-
-    .steps {
-      list-style: none;
-      counter-reset: step;
-      padding: 0;
-      margin: 14px 0;
-    }
-
-    .steps li {
-      counter-increment: step;
-      position: relative;
-      padding: 12px 16px 12px 50px;
-      margin-bottom: 10px;
-      background: var(--bg-panel);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-    }
-
-    .steps li::before {
-      content: counter(step);
-      position: absolute;
-      left: 14px;
-      top: 12px;
-      width: 24px;
-      height: 24px;
-      border-radius: 50%;
-      background: rgba(56, 189, 248, 0.18);
-      border: 1px solid var(--accent);
-      color: #7dd3fc;
-      font-weight: 700;
-      font-size: 12px;
-      display: grid;
-      place-items: center;
-    }
-
-    /* Visual UI Mockup Panels (1:1 Layout Diagrams) */
-    .ui-frame {
-      background: #090d16;
-      border: 1px solid #334155;
-      border-radius: 12px;
-      overflow: hidden;
-      margin: 18px 0;
-      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
-    }
-
-    .ui-chrome {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 8px 14px;
-      background: #131b2b;
-      border-bottom: 1px solid #263244;
-      font-size: 12px;
-      color: var(--text-dim);
-    }
-
-    .ui-dots { display: flex; gap: 6px; }
-    .ui-dots span {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: #334155;
-      display: inline-block;
-    }
-    .ui-dots span:nth-child(1) { background: #ef4444; }
-    .ui-dots span:nth-child(2) { background: #f59e0b; }
-    .ui-dots span:nth-child(3) { background: #22c55e; }
-
-    .ui-body { padding: 16px; }
-
-    .arch-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 12px;
-      align-items: stretch;
-    }
-
-    .arch-box {
-      background: #121b2c;
-      border: 1px solid #2c3c54;
-      border-radius: 8px;
-      padding: 12px;
       font-size: 12.5px;
-    }
-    .arch-box h4 {
-      margin: 0 0 6px;
-      font-size: 13px;
-      color: #7dd3fc;
-    }
-    .arch-box ul {
-      margin: 0;
-      padding-left: 16px;
-      color: #cbd5e1;
-    }
-
-    .mixer-top {
-      display: grid;
-      grid-template-columns: 1fr 180px 1fr;
-      gap: 12px;
-      margin-bottom: 14px;
-    }
-
-    .monitor-box {
-      background: #0d1522;
-      border-radius: 8px;
-      padding: 10px;
-      border: 2px solid #334155;
-    }
-    .monitor-box.pvw { border-color: var(--pvw); }
-    .monitor-box.pgm { border-color: var(--pgm); }
-
-    .monitor-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 11.5px;
       font-weight: 700;
-      margin-bottom: 8px;
-    }
-
-    .tag-pvw {
-      background: rgba(34, 197, 94, 0.2);
-      color: #86efac;
-      padding: 2px 7px;
-      border-radius: 4px;
-    }
-    .tag-pgm {
-      background: rgba(239, 68, 68, 0.22);
-      color: #fca5a5;
-      padding: 2px 7px;
-      border-radius: 4px;
-    }
-    .tag-proxy {
-      background: rgba(56, 189, 248, 0.18);
-      color: #7dd3fc;
-      padding: 2px 6px;
-      border-radius: 4px;
-      font-weight: 600;
-      font-size: 11px;
-    }
-
-    .screen-sim {
-      height: 92px;
+      background: #fff;
+      color: #0f172a;
+      border: 1px solid #cbd5e1;
+      border-bottom-width: 3px;
       border-radius: 6px;
-      background: linear-gradient(145deg, #172338, #0f172a);
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      align-items: center;
-      color: #94a3b8;
-      font-size: 12px;
-      border: 1px dashed #334155;
     }
 
-    .mixer-ctrl {
-      background: #121b2c;
-      border: 1px solid #2c3c54;
-      border-radius: 8px;
-      padding: 10px;
+    /* ============================================================
+       HIGH-CRAFT INTERACTIVE-LOOKING UI ILLUSTRATION CARDS
+       ============================================================ */
+    .mockup {
+      background: var(--ui-bg);
+      color: var(--ui-text);
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid #1e293b;
+      box-shadow: var(--shadow-md);
+      margin: 20px 0;
+    }
+    .mockup-bar {
       display: flex;
-      flex-direction: column;
+      align-items: center;
       justify-content: space-between;
+      padding: 10px 16px;
+      background: #131c2e;
+      border-bottom: 1px solid #243247;
+      font-size: 12.5px;
+      color: var(--ui-dim);
+    }
+    .dots { display: flex; gap: 6px; }
+    .dots i { width: 10px; height: 10px; border-radius: 50%; display: block; }
+    .dots i:nth-child(1) { background: #ef4444; }
+    .dots i:nth-child(2) { background: #f59e0b; }
+    .dots i:nth-child(3) { background: #22c55e; }
+    .mockup-body { padding: 18px; }
+    .mockup-caption {
+      padding: 10px 16px;
+      background: #0f172a;
+      border-top: 1px solid #1e293b;
+      font-size: 12.5px;
+      color: #94a3b8;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
       gap: 8px;
     }
 
-    .btn-sim {
-      text-align: center;
-      padding: 7px 8px;
-      border-radius: 6px;
-      font-weight: 700;
+    /* Reusable UI pieces inside mockups */
+    .u-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .u-box {
+      position: relative;
+      background: var(--ui-panel);
+      border: 1px solid var(--ui-border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .u-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 12px;
+      border-radius: 7px;
       font-size: 12px;
-      border: 1px solid #334155;
+      font-weight: 700;
       background: #1e293b;
+      border: 1px solid #334155;
       color: #f8fafc;
     }
-    .btn-sim.cut { background: #dc2626; border-color: #ef4444; }
-    .btn-sim.auto { background: #2563eb; border-color: #3b82f6; }
+    .u-btn.blue { background: #2563eb; border-color: #3b82f6; }
+    .u-btn.red { background: #dc2626; border-color: #ef4444; }
+    .u-btn.green { background: #16a34a; border-color: #22c55e; }
+    .u-btn.purple { background: #7c3aed; border-color: #8b5cf6; }
+    .u-pill {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.16);
+      color: #7dd3fc;
+    }
+    .u-pill.pvw { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+    .u-pill.pgm { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
+    .u-pill.warn { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
 
-    .matrix-grid {
+    .u-input {
+      flex: 1;
+      min-width: 160px;
+      background: #0a0f1c;
+      border: 1px solid #334155;
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 12px;
+      color: #cbd5e1;
+      font-family: var(--mono);
+    }
+
+    /* Video canvas simulation with real-looking sports/broadcast art */
+    .u-video {
+      position: relative;
+      border-radius: 10px;
+      overflow: hidden;
+      min-height: 130px;
+      background:
+        radial-gradient(circle at 25% 30%, rgba(56, 189, 248, 0.28), transparent 55%),
+        radial-gradient(circle at 80% 75%, rgba(99, 102, 241, 0.28), transparent 55%),
+        linear-gradient(160deg, #0f172a 0%, #1e293b 100%);
+      border: 1px solid #334155;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 12px;
+    }
+    .u-video.pitch {
+      background:
+        repeating-linear-gradient(90deg, rgba(22, 163, 74, 0.22) 0 28px, rgba(21, 128, 61, 0.22) 28px 56px),
+        linear-gradient(180deg, #0c291d 0%, #0a1f16 100%);
+    }
+    .u-video.checker {
+      background: repeating-conic-gradient(#1e293b 0% 25%, #0f172a 0% 50%) 50% / 20px 20px;
+    }
+
+    /* Overview Workbench Diagram */
+    .top-nav-sim {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 10px;
+      background: #131c2e;
+      border-radius: 10px;
+      border: 1px solid #263449;
+      margin-bottom: 12px;
+      align-items: center;
+    }
+    .wb-tab {
+      position: relative;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      background: #1e293b;
+      color: #cbd5e1;
+      border: 1px solid #334155;
+    }
+    .wb-tab.active { background: #2563eb; color: #fff; border-color: #60a5fa; }
+
+    /* Mixer Diagram */
+    .mixer-stage {
+      display: grid;
+      grid-template-columns: 1fr 164px 1fr;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .mon-pvw { border: 2px solid #22c55e; }
+    .mon-pgm { border: 2px solid #ef4444; }
+    .cam-grid {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 10px;
     }
-
-    .cam-card {
-      background: #111927;
-      border: 1px solid #2b3a50;
-      border-radius: 8px;
-      padding: 8px;
+    .cam-tile {
+      position: relative;
+      background: #111827;
+      border: 1.5px solid #334155;
+      border-radius: 9px;
+      padding: 10px;
       font-size: 12px;
     }
-    .cam-card.is-pvw { border-color: var(--pvw); box-shadow: inset 0 0 0 1px rgba(34, 197, 94, 0.4); }
-    .cam-card.is-pgm { border-color: var(--pgm); box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.4); }
+    .cam-tile.is-pvw { border-color: #22c55e; background: rgba(22, 163, 74, 0.12); }
+    .cam-tile.is-pgm { border-color: #ef4444; background: rgba(220, 38, 38, 0.12); }
 
-    .replay-grid {
+    /* Scoreboard Overlay Preview */
+    .scoreboard-cg {
+      display: inline-flex;
+      align-items: center;
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 10px;
+      overflow: hidden;
+      font-weight: 800;
+      font-size: 14px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+      align-self: flex-start;
+    }
+    .sb-team-a { background: #2563eb; color: #fff; padding: 6px 14px; }
+    .sb-score { padding: 6px 16px; color: #fff; font-family: var(--mono); font-size: 16px; letter-spacing: 2px; }
+    .sb-team-b { background: #dc2626; color: #fff; padding: 6px 14px; }
+    .sb-clock { padding: 6px 12px; color: #fde047; font-family: var(--mono); font-size: 13px; border-left: 1px solid #334155; }
+
+    /* Player 4-grid */
+    .quad-grid {
       display: grid;
-      grid-template-columns: 1.15fr 1fr;
-      gap: 12px;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 12px;
     }
-
-    .jog-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-top: 10px;
-    }
-
-    .jog-chip {
-      padding: 4px 8px;
-      border-radius: 5px;
-      background: #1e293b;
+    .quad-cell {
+      background: #0f172a;
       border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px;
+      min-height: 76px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
       font-size: 11.5px;
-      font-family: var(--mono);
-      color: #e2e8f0;
     }
 
-    .screenshot-slot {
-      margin-top: 12px;
-      padding: 10px 14px;
-      border: 1px dashed #475569;
-      border-radius: 8px;
-      background: rgba(15, 23, 42, 0.6);
-      font-size: 12.5px;
-      color: var(--text-dim);
+    /* Glossary & Tables */
+    .glossary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+    }
+    .gloss-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      box-shadow: var(--shadow-sm);
+    }
+    .gloss-term {
+      font-weight: 800;
+      font-size: 15px;
+      color: var(--brand);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .gloss-aka {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      color: var(--text-muted);
+    }
+    .gloss-card p { margin: 0; font-size: 13.5px; color: var(--text-secondary); }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      margin: 16px 0;
+      font-size: 14px;
+      box-shadow: var(--shadow-sm);
+    }
+    th, td {
+      padding: 12px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { background: #f8fafc; font-weight: 700; color: var(--text); }
+    tr:last-child td { border-bottom: none; }
+
+    /* Accordion FAQ */
+    details.faq-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin-bottom: 10px;
+      box-shadow: var(--shadow-sm);
+    }
+    details.faq-item summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--text);
+      list-style: none;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 12px;
+    }
+    details.faq-item summary::after {
+      content: "展开 ▾";
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--brand);
+    }
+    details.faq-item[open] summary::after { content: "收起 ▴"; }
+    details.faq-item p {
+      margin: 10px 0 0;
+      font-size: 14.5px;
+      color: var(--text-secondary);
+      padding-top: 10px;
+      border-top: 1px solid #f1f5f9;
     }
 
-    .wb-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 12px;
-      margin-top: 12px;
+    /* Chat Bubble for Copilot */
+    .chat-sim {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
     }
-
-    .wb-card {
-      background: var(--bg-panel);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 14px 16px;
+    .bubble-user {
+      align-self: flex-end;
+      background: #2563eb;
+      color: #fff;
+      padding: 10px 14px;
+      border-radius: 14px 14px 4px 14px;
+      font-size: 13px;
+      max-width: 78%;
     }
-
-    .wb-card h4 { margin: 0 0 6px; font-size: 15px; color: #7dd3fc; }
-    .wb-card p { margin: 0 0 8px; font-size: 13px; color: var(--text-dim); }
-    .wb-tags { display: flex; flex-wrap: wrap; gap: 5px; }
-    .wb-tag {
-      font-size: 11.5px;
-      padding: 2px 7px;
-      border-radius: 4px;
+    .bubble-ai {
+      align-self: flex-start;
       background: #1e293b;
-      color: #cbd5e1;
-      font-family: var(--mono);
+      color: #e2e8f0;
+      border: 1px solid #334155;
+      padding: 12px 14px;
+      border-radius: 14px 14px 14px 4px;
+      font-size: 13px;
+      max-width: 85%;
     }
 
     .footer {
-      margin-top: 48px;
-      padding-top: 18px;
+      margin-top: 56px;
+      padding-top: 20px;
       border-top: 1px solid var(--border);
-      font-size: 12.5px;
-      color: var(--text-dim);
+      font-size: 13px;
+      color: var(--text-muted);
       display: flex;
       justify-content: space-between;
       flex-wrap: wrap;
@@ -504,601 +690,728 @@
     }
 
     @media (max-width: 960px) {
-      .layout { grid-template-columns: 1fr; }
+      .shell { grid-template-columns: 1fr; }
       .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
-      .main { padding: 24px 18px 60px; }
-      .arch-grid, .mixer-top, .matrix-grid, .replay-grid { grid-template-columns: 1fr; }
+      .content { padding: 24px 18px 64px; }
+      .quick-cards, .mixer-stage, .cam-grid, .quad-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
-  <div class="layout">
+  <div class="shell">
+    <!-- 左侧目录导航 -->
     <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-badge">xM</div>
+      <div class="logo">
+        <div class="logo-mark">xM</div>
         <div>
-          <div class="brand-title">xMedia 产品手册</div>
-          <div class="brand-sub">广电多机位导播 &amp; 回放工作台</div>
+          <div class="logo-name">xMedia 新手指南</div>
+          <div class="logo-tag">零基础图文操作手册</div>
         </div>
       </div>
 
-      <div class="nav-group">
-        <div class="nav-label">快速入门</div>
-        <ul class="nav-list">
-          <li><a href="#overview">1. 产品概述与系统架构</a></li>
-          <li><a href="#quickstart">2. 环境启动与端口说明</a></li>
-          <li><a href="#workbenches">3. 五大工作台总览</a></li>
+      <div class="nav-section">
+        <div class="nav-title">新手起步</div>
+        <ul class="nav-links">
+          <li><a href="#welcome">👋 1 分钟认识 xMedia</a></li>
+          <li><a href="#checklist">✅ 首次使用 5 步清单</a></li>
+          <li><a href="#glossary">📖 大白话名词词典</a></li>
         </ul>
       </div>
 
-      <div class="nav-group">
-        <div class="nav-label">核心模块操作</div>
-        <ul class="nav-list">
-          <li><a href="#live-mixer">4. 实时推流与导播台（Live / Mixer）</a></li>
-          <li><a href="#monitor-stream">5. 转码烘焙与流服务控制台（Monitor / Stream）</a></li>
-          <li><a href="#replay">6. 慢动作回放台与 ASR（Replay / ASR）</a></li>
-          <li><a href="#playback-mam">7. 1/4/9 窗录像检索与媒资库（Player / MAM）</a></li>
-          <li><a href="#create">8. Xmedia Studio 与直播图文包装（Studio / LiveCG）</a></li>
-          <li><a href="#system-ai">9. 配置引擎、插件市场与 AI Copilot</a></li>
+      <div class="nav-section">
+        <div class="nav-title">看图学操作（6 大场景）</div>
+        <ul class="nav-links">
+          <li><a href="#scene-live">🎬 场景 1：3 分钟开启直播</a></li>
+          <li><a href="#scene-mixer">🎛️ 场景 2：多机位导播切换</a></li>
+          <li><a href="#scene-replay">⏪ 场景 3：赛事慢动作回放</a></li>
+          <li><a href="#scene-clip">✂️ 场景 4：录像检索与剪成竖屏</a></li>
+          <li><a href="#scene-cg">🏆 场景 5：加比分牌与图文包装</a></li>
+          <li><a href="#scene-ai">🤖 场景 6：流管理与 AI 帮排障</a></li>
         </ul>
       </div>
 
-      <div class="nav-group">
-        <div class="nav-label">参考与排障</div>
-        <ul class="nav-list">
-          <li><a href="#shortcuts">10. 快捷键速查表</a></li>
-          <li><a href="#faq">11. 常见问题与排障指南</a></li>
+      <div class="nav-section">
+        <div class="nav-title">速查工具箱</div>
+        <ul class="nav-links">
+          <li><a href="#shortcuts">⌨️ 常用快捷键卡片</a></li>
+          <li><a href="#faq">🚑 常见卡壳自助解决</a></li>
+          <li><a href="#real-shots">📸 如何替换本机实拍截图</a></li>
         </ul>
       </div>
     </aside>
 
-    <main class="main">
-      <header class="hero">
-        <h1>xMedia 广电级直播导播与慢动作回放系统</h1>
+    <!-- 右侧主阅读区 -->
+    <main class="content">
+      <!-- 顶部大欢迎卡片 -->
+      <header class="hero" id="welcome">
+        <div class="hero-eyebrow">✨ 专为零基础用户编写 · 跟着橙色编号点就行</div>
+        <h1>打开浏览器，就能做一场专业级多机位直播</h1>
         <p>
-          面向赛事直播、演播室多机位制作与广电媒资管理的一体化 Web 工作台。集成了
-          MediaMTX 极低延迟拉流与录制、伴生代理流预览（<code>_proxy</code>）、PVW/PGM 导播切换、
-          EVS 风格双人慢动作回放、实时语音转写与 AI Copilot 智能控制。
+          不懂复杂的视频编码也没关系！xMedia 把电视台昂贵的<strong>导播台、慢动作回放机、录像剪辑台和比分牌</strong>
+          全部装进了一个浏览器网页里。这篇手册不用专业黑话，只用<strong>大白话 + 标号界面图</strong>，手把手带你从零开播。
         </p>
-        <div class="pill-row">
-          <span class="pill info">Host Web 端口 :3092</span>
-          <span class="pill pvw">PVW 预监 · 伴生代理流加速</span>
-          <span class="pill live">PGM 播出 · CUT / AUTO 无缝切换</span>
-          <span class="pill">5 大工作台 · 12 个功能模块</span>
+
+        <div class="quick-cards">
+          <a class="quick-card" href="#scene-live">
+            <strong>🎬 第一次开播？</strong>
+            <span>3 步选好视频或摄像头，马上出画面</span>
+          </a>
+          <a class="quick-card" href="#scene-mixer">
+            <strong>🎛️ 想切多台机位？</strong>
+            <span>记住“单击预监、双击播出”就够了</span>
+          </a>
+          <a class="quick-card" href="#scene-replay">
+            <strong>⏪ 想放慢动作？</strong>
+            <span>进球后按一下 R 键，立刻倒退 10 秒慢放</span>
+          </a>
         </div>
       </header>
 
-      <!-- 1. 产品概述与系统架构 -->
-      <section id="overview">
-        <h2>1. 产品概述与系统架构</h2>
-        <p>
-          xMedia 采用前后端分离的插件化工作台架构：后端 Host（<code>@xmedia/host</code>）负责设备调度、
-          FFmpeg 编解码任务、MediaMTX 流媒体控制、OBS WebSocket 桥接与本地媒资索引；前端 Web 工作台
-          （<code>@xmedia/web</code>）通过低延迟 WebRTC WHEP / HLS 播放与 JSON-RPC 通信，实现浏览器内零插件导播。
+      <!-- 全景导览图 -->
+      <section>
+        <span class="sec-badge">界面第一眼</span>
+        <h2>打开网页后，屏幕里都有什么？</h2>
+        <p class="sec-lead">
+          在浏览器打开 <code>localhost:3092</code> 后，你会看到顶部的 <strong>5 大工作台标签</strong>，就像厨房里的不同操作区——想做什么，直接点对应的按钮切过去即可：
         </p>
 
-        <div class="ui-frame">
-          <div class="ui-chrome">
-            <div class="ui-dots"><span></span><span></span><span></span></div>
-            <div>图 1 · xMedia 系统数据流架构示意图</div>
-            <div>WebRTC WHEP &lt; 250ms</div>
+        <div class="mockup">
+          <div class="mockup-bar">
+            <div class="dots"><i></i><i></i><i></i></div>
+            <div>浏览器地址栏：localhost:3092 — xMedia 工作台全景</div>
+            <div>跟着橙色编号认识界面</div>
           </div>
-          <div class="ui-body">
-            <div class="arch-grid">
-              <div class="arch-box">
-                <h4>1. 信号采集与推流源</h4>
-                <ul>
-                  <li>4K HEVC / H.264 摄像机</li>
-                  <li>RTMP / RTSP / SRT 编码器</li>
-                  <li>测试信号与本地文件推流</li>
-                  <li>自动生成 <code>_proxy</code> 代理流</li>
-                </ul>
+          <div class="mockup-body">
+            <div class="top-nav-sim">
+              <span class="wb-tab active">📺 直播与推流台 <span class="pin-abs">1</span></span>
+              <span class="wb-tab">⏪ 慢动作回放台 <span class="pin-abs">2</span></span>
+              <span class="wb-tab">✂️ 录像检索与剪辑 <span class="pin-abs">3</span></span>
+              <span class="wb-tab">🏆 创作工坊 <span class="pin-abs">4</span></span>
+              <span class="wb-tab">⚙️ 系统与扩展</span>
+              <span class="u-btn purple" style="margin-left:auto">🤖 AI 助手 <span class="pin-abs">5</span></span>
+            </div>
+
+            <div style="display:grid;grid-template-columns:190px 1fr;gap:12px;">
+              <div class="u-box" style="font-size:12px;color:#cbd5e1">
+                <div style="color:#64748b;font-size:11px;margin-bottom:8px">左侧子菜单（随顶部切换）</div>
+                <div style="padding:6px 8px;border-radius:6px;background:#1e3a8a;color:#fff;margin-bottom:5px;font-weight:700">▶ 实时转码推流</div>
+                <div style="padding:6px 8px;border-radius:6px;margin-bottom:5px">🎛️ 导播台 (Mixer)</div>
+                <div style="padding:6px 8px;border-radius:6px;margin-bottom:5px">🎞️ 转码与烘焙</div>
+                <div style="padding:6px 8px;border-radius:6px">📡 流服务控制台</div>
               </div>
-              <div class="arch-box">
-                <h4>2. MediaMTX 流媒体核心</h4>
-                <ul>
-                  <li>API 控制面 <code>:9997</code></li>
-                  <li>WebRTC WHEP <code>:8889</code></li>
-                  <li>HLS / fMP4 <code>:8888</code></li>
-                  <li>RTSP <code>:8554</code> / RTMP <code>:1935</code></li>
-                </ul>
-              </div>
-              <div class="arch-box">
-                <h4>3. xMedia Host 引擎</h4>
-                <ul>
-                  <li>Web &amp; RPC 服务 <code>:3092</code></li>
-                  <li>OBS WebSocket 桥接 <code>:4455</code></li>
-                  <li>录像切片、转码与媒资库</li>
-                  <li>AI Copilot 指令编排</li>
-                </ul>
-              </div>
-              <div class="arch-box">
-                <h4>4. 浏览器工作台</h4>
-                <ul>
-                  <li>直播导播台（PVW / PGM）</li>
-                  <li>双人慢动作回放台</li>
-                  <li>多画面墙 &amp; 媒资剪辑</li>
-                  <li>图文包装 &amp; 插件扩展</li>
-                </ul>
+              <div class="u-video">
+                <div class="u-row" style="justify-content:space-between">
+                  <span class="u-pill pvw">● 系统运行正常</span>
+                  <span class="u-pill">主操作舞台区</span>
+                </div>
+                <div style="text-align:center;margin:16px 0">
+                  <div style="font-size:16px;font-weight:800;color:#fff">这里显示当前选中功能的完整操作界面</div>
+                  <div style="font-size:12.5px;color:#94a3b8;margin-top:4px">切换顶部或左侧菜单时，你的直播和录像都在后台稳定运行，不会中断</div>
+                </div>
+                <div class="u-row" style="justify-content:center">
+                  <span class="u-pill">零插件浏览器直连</span>
+                  <span class="u-pill">低延迟画面预览</span>
+                </div>
               </div>
             </div>
-            <div class="screenshot-slot">
-              <span>实机截图预留槽位：<code>./screenshots/01-overview.png</code>（接入实机浏览器自动化或桌面控制后可直接替换为 <code>&lt;img&gt;</code>）</span>
-              <span>1:1 架构视图</span>
-            </div>
+          </div>
+          <div class="mockup-caption">
+            <span><span class="pin">1</span> 推流与导播切镜 · <span class="pin">2</span> 球赛慢放与字幕 · <span class="pin">3</span> 找录像与剪片 · <span class="pin">4</span> 比分牌包装 · <span class="pin">5</span> 不会操作随时问 AI</span>
+            <span>全景示意图</span>
           </div>
         </div>
       </section>
 
-      <!-- 2. 环境启动与端口说明 -->
-      <section id="quickstart">
-        <h2>2. 环境启动与端口说明</h2>
-        <ol class="steps">
-          <li>
-            <strong>构建前端静态资源</strong>：在项目根目录执行构建命令，将 TypeScript 模块编译至
-            <code>product/xmedia/apps/web/dist/</code>，确保所有插件加载最新版本。
-            <pre>pnpm --filter @xmedia/web build</pre>
-          </li>
-          <li>
-            <strong>启动 xMedia Host 与流媒体服务</strong>：启动后 Host 将监听本地 <code>3092</code> 端口并自动托管前端页面与 API。
-            <pre>pnpm --filter @xmedia/host start</pre>
-          </li>
-          <li>
-            <strong>打开浏览器访问工作台</strong>：在 Chrome / Edge 中打开 <code>localhost:3092</code>，首次进入默认定位到“直播与推流台”。
-          </li>
-          <li>
-            <strong>校验服务连通性</strong>：在左侧导航进入“系统与扩展 → MediaMTX 配置”，确认 MediaMTX API（<code>:9997</code>）与推流通道处于在线状态。
-          </li>
-        </ol>
+      <!-- 首次使用 5 步互动清单 -->
+      <section id="checklist">
+        <span class="sec-badge">动手前准备</span>
+        <h2>首次使用 5 步通关清单（可直接打勾）</h2>
+        <p class="sec-lead">第一次使用 xMedia？按顺序勾完这 5 步，保证零踩坑：</p>
 
-        <table>
-          <thead>
-            <tr>
-              <th>服务组件</th>
-              <th>默认端口</th>
-              <th>协议 / 用途</th>
-              <th>备注</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>xMedia Host Web &amp; RPC</td>
-              <td><code>3092</code></td>
-              <td>HTTP / WebSocket</td>
-              <td>浏览器主入口及前后端控制指令</td>
-            </tr>
-            <tr>
-              <td>MediaMTX REST API</td>
-              <td><code>9997</code></td>
-              <td>HTTP JSON</td>
-              <td>流状态查询、动态路径管理与配置热更新</td>
-            </tr>
-            <tr>
-              <td>MediaMTX WebRTC (WHEP)</td>
-              <td><code>8889</code></td>
-              <td>HTTP / WebRTC</td>
-              <td>导播台、多画面墙与回放台的极低延迟播放</td>
-            </tr>
-            <tr>
-              <td>MediaMTX HLS / RTSP / RTMP</td>
-              <td><code>8888</code> / <code>8554</code> / <code>1935</code></td>
-              <td>拉流与推流接入</td>
-              <td>兼容标准广电推流器、FFmpeg 与播放器</td>
-            </tr>
-            <tr>
-              <td>OBS WebSocket（可选）</td>
-              <td><code>4455</code></td>
-              <td>WebSocket</td>
-              <td>用于导播台直连外部 OBS 场景切换与混音同步</td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="checklist">
+          <label class="check-item">
+            <input type="checkbox" />
+            <div class="check-text">
+              <strong>第 1 步：启动软件</strong> — 在电脑终端运行 <code>pnpm --filter @xmedia/host start</code>，看到服务启动提示即可。
+            </div>
+          </label>
+          <label class="check-item">
+            <input type="checkbox" />
+            <div class="check-text">
+              <strong>第 2 步：打开浏览器</strong> — 推荐使用 Chrome 或 Edge，地址栏输入 <code>localhost:3092</code> 回车。
+            </div>
+          </label>
+          <label class="check-item">
+            <input type="checkbox" />
+            <div class="check-text">
+              <strong>第 3 步：确认右上角绿灯</strong> — 看到“流服务运行中”绿色标签就说明准备好了；如果是灰色，直接点旁边的“启动流服务”按钮。
+            </div>
+          </label>
+          <label class="check-item">
+            <input type="checkbox" />
+            <div class="check-text">
+              <strong>第 4 步：试推一段本地视频</strong> — 在“实时转码推流”点“📁 选文件”选个 MP4，点蓝色“▶ 开播”看到画面动起来。
+            </div>
+          </label>
+          <label class="check-item">
+            <input type="checkbox" />
+            <div class="check-text">
+              <strong>第 5 步：遇到问题别慌</strong> — 点击界面右上角的“🤖 AI 助手”或画面上的“🔍 AI 看图诊断”，它会直接告诉你哪里没连上。
+            </div>
+          </label>
+        </div>
       </section>
 
-      <!-- 3. 五大工作台总览 -->
-      <section id="workbenches">
-        <h2>3. 五大工作台与 12 模块总览</h2>
-        <p>顶部一级导航栏将所有功能按制播流程划分为 5 大工作台，右上角常驻 AI Copilot 抽屉入口：</p>
+      <!-- 大白话名词词典 -->
+      <section id="glossary">
+        <span class="sec-badge">拒绝黑话</span>
+        <h2>新手大白话词典（30 秒看懂 6 个常见词）</h2>
+        <p class="sec-lead">界面上偶尔会出现电视台专业缩写，用日常生活的比喻一秒就能懂：</p>
 
-        <div class="wb-grid">
-          <div class="wb-card">
-            <h4>1. 直播与推流台</h4>
-            <p>负责实时转码推流、多机位导播切换、离线转码/HTML 烘焙及 MediaMTX 流服务控制。</p>
-            <div class="wb-tags">
-              <span class="wb-tag">live</span>
-              <span class="wb-tag">mixer</span>
-              <span class="wb-tag">monitor</span>
-              <span class="wb-tag">stream</span>
-            </div>
+        <div class="glossary-grid">
+          <div class="gloss-card">
+            <div class="gloss-term">PVW（绿框） <span class="gloss-aka">后台预监</span></div>
+            <p>就像<strong>后台化妆间</strong>。你先在这里挑好下一台要上场的机位，检查画面没问题——<strong>此时观众还看不到它</strong>。</p>
           </div>
-          <div class="wb-card">
-            <h4>2. 慢动作回放台</h4>
-            <p>提供双人分工回放、多机位绝对时间戳同步、慢速播放与实时字幕。</p>
-            <div class="wb-tags">
-              <span class="wb-tag">replay</span>
-              <span class="wb-tag">asr</span>
-            </div>
+          <div class="gloss-card">
+            <div class="gloss-term">PGM（红框） <span class="gloss-aka">前台播出</span></div>
+            <p>就像<strong>舞台大银幕</strong>。所有观众正在看的、正在推给直播平台的就是红框里的画面，所以红框代表“正在直播”。</p>
           </div>
-          <div class="wb-card">
-            <h4>3. 录像检索与剪辑</h4>
-            <p>支持录制文件回看、时间线打点粗剪以及媒资资产入库检索。</p>
-            <div class="wb-tags">
-              <span class="wb-tag">player</span>
-              <span class="wb-tag">mam</span>
-            </div>
+          <div class="gloss-card">
+            <div class="gloss-term">CUT / AUTO <span class="gloss-aka">切镜方式</span></div>
+            <p><strong>CUT</strong> 是瞬间硬切（眨眼就换画面）；<strong>AUTO</strong> 是电影里的平滑淡入淡出（柔和过渡到下一个画面）。</p>
           </div>
-          <div class="wb-card">
-            <h4>4. 创作工坊</h4>
-            <p>集成轻量视频编排工作室与实时比分牌、字幕条等图文包装叠加。</p>
-            <div class="wb-tags">
-              <span class="wb-tag">studio</span>
-              <span class="wb-tag">livecg</span>
-            </div>
+          <div class="gloss-card">
+            <div class="gloss-term">代理流 (_proxy) <span class="gloss-aka">防卡顿小图</span></div>
+            <p>如果摄像机是超清 4K 画面，同时在电脑上看 4 个 4K 会很卡。勾选它会自动生成流畅小画面供你预览，<strong>录像和直播依然保持超清</strong>。</p>
           </div>
-          <div class="wb-card">
-            <h4>5. 系统与扩展</h4>
-            <p>管理插件市场扩展能力以及 MediaMTX 底层流媒体配置参数。</p>
-            <div class="wb-tags">
-              <span class="wb-tag">market</span>
-              <span class="wb-tag">mtxconfig</span>
-            </div>
+          <div class="gloss-card">
+            <div class="gloss-term">WHEP / HLS <span class="gloss-aka">播放方式</span></div>
+            <p><strong>WHEP</strong> 是极速模式（延迟不到半秒，适合导播）；如果网络不好播不出，点 <strong>HLS 回退</strong> 就能用最稳妥的方式播放。</p>
+          </div>
+          <div class="gloss-card">
+            <div class="gloss-term">Mark In / Out <span class="gloss-aka">掐头去尾</span></div>
+            <p>剪辑或慢动作回放时，按 <strong>I</strong> 记住“从这里开始”，按 <strong>O</strong> 记住“到这里结束”，就能把精彩片段精准切出来。</p>
           </div>
         </div>
       </section>
 
-      <!-- 4. 导播台与多机位信号矩阵 -->
-      <section id="live-mixer">
-        <h2>4. 导播台（Mixer）与多机位信号矩阵</h2>
-        <p>
-          导播台采用经典广电 <strong>PVW（预监）+ PGM（播出）</strong> 双监看结构，并在底层优先路由伴生
-          <code>_proxy</code> 代理流（例如主源为 4K HEVC 时自动以轻量 H.264 代理流预览），在保证极低 CPU 占用的同时避免浏览器黑屏。
-        </p>
+      <!-- 场景 1：3 分钟开启直播 -->
+      <section id="scene-live">
+        <span class="sec-badge">场景实战 1</span>
+        <h2>3 分钟开启你的第一场直播（实时转码推流）</h2>
+        <p class="sec-lead">不管你是想播放本地视频测试，还是接入摄像头/网络流，都在“直播与推流台 → 实时转码推流”完成。</p>
 
-        <div class="ui-frame">
-          <div class="ui-chrome">
-            <div class="ui-dots"><span></span><span></span><span></span></div>
-            <div>图 2 · 导播台（Mixer）PVW / PGM 与多机位信号矩阵界面示意</div>
-            <div>代理流预监：已启用</div>
+        <div class="mockup">
+          <div class="mockup-bar">
+            <div class="dots"><i></i><i></i><i></i></div>
+            <div>图 1 · 实时转码推流界面（跟着 ① → ⑤ 顺序操作）</div>
+            <div>位置：直播与推流台 → 实时转码推流</div>
           </div>
-          <div class="ui-body">
-            <div class="mixer-top">
-              <div class="monitor-box pvw">
-                <div class="monitor-head">
-                  <span class="tag-pvw">PVW 预监 · cam2</span>
-                  <span class="tag-proxy">代理流预监 · cam2_proxy</span>
-                </div>
-                <div class="screen-sim">
-                  <strong>CAM 2 · 全景机位</strong>
-                  <span>WHEP 低延迟预监画面（绿色边框）</span>
-                </div>
+          <div class="mockup-body">
+            <div class="u-box" style="margin-bottom:12px">
+              <div class="u-row" style="margin-bottom:10px">
+                <div class="u-input">/Users/me/Videos/比赛录像.mp4</div>
+                <span class="u-btn">📁 选文件 <span class="pin-abs">1</span></span>
+                <span class="u-btn" style="background:#0f172a">☑ 代理流 (_proxy) <span class="pin-abs">2</span></span>
+                <span class="u-btn blue">▶ 开播 <span class="pin-abs">4</span></span>
               </div>
-
-              <div class="mixer-ctrl">
-                <div class="btn-sim cut">CUT 硬切</div>
-                <div class="btn-sim auto">AUTO 转场 (500ms)</div>
-                <div class="btn-sim">T-Bar / 转场样式</div>
-                <div style="font-size: 11px; color: #94a3b8; text-align: center;">
-                  已防快速连点重入冲突
-                </div>
-              </div>
-
-              <div class="monitor-box pgm">
-                <div class="monitor-head">
-                  <span class="tag-pgm">PGM 播出 · cam1</span>
-                  <span class="tag-proxy">代理流预监 · cam1_proxy</span>
-                </div>
-                <div class="screen-sim">
-                  <strong>CAM 1 · 主机位 ON AIR</strong>
-                  <span>当前播出信号（红色边框）</span>
-                </div>
+              <div class="u-row">
+                <span style="font-size:11.5px;color:#94a3b8">快捷预设：</span>
+                <span class="u-btn" style="font-size:11.5px">🚀 直播流畅 (720p)</span>
+                <span class="u-btn" style="font-size:11.5px">🎬 高清录制 (1080p)</span>
+                <span class="u-btn blue" style="font-size:11.5px">✨ 4K 超清 (2160p HEVC) <span class="pin-abs">3</span></span>
+                <span class="u-btn" style="font-size:11.5px">🔁 循环压测</span>
               </div>
             </div>
 
-            <div style="font-size: 12px; color: #94a3b8; margin-bottom: 8px;">
-              多机位信号矩阵（单击进 PVW · 双击直接切 PGM）
+            <div class="u-video pitch" style="min-height:175px">
+              <div class="u-row" style="justify-content:space-between">
+                <div class="u-row">
+                  <span class="u-pill pvw">● 直播中</span>
+                  <span class="u-pill">进度 42% · 25fps</span>
+                </div>
+                <span class="u-btn purple" style="font-size:11px">🔍 AI 看图诊断 <span class="pin-abs">5</span></span>
+              </div>
+              <div style="text-align:center;color:#fff">
+                <div style="font-size:17px;font-weight:800">⚽ 实时直播预览画面已接通</div>
+                <div style="font-size:12px;color:#cbd5e1;margin-top:4px">画面出现就说明推流成功啦！点下方“推流地址”即可复制给观众看</div>
+              </div>
+              <div class="u-row" style="justify-content:space-between">
+                <div class="u-row">
+                  <span class="u-btn blue" style="font-size:11px">📺 直播画面</span>
+                  <span class="u-btn" style="font-size:11px">📊 监控大盘</span>
+                  <span class="u-btn" style="font-size:11px">🔗 推流地址</span>
+                </div>
+                <span class="u-btn" style="font-size:11px">📹 录制管理</span>
+              </div>
             </div>
-            <div class="matrix-grid">
-              <div class="cam-card is-pgm">
-                <strong>cam1</strong> <span class="tag-pgm">PGM</span>
-                <div style="color:#94a3b8; font-size:11px; margin-top:4px;">4K HEVC + 代理流</div>
-              </div>
-              <div class="cam-card is-pvw">
-                <strong>cam2</strong> <span class="tag-pvw">PVW</span>
-                <div style="color:#94a3b8; font-size:11px; margin-top:4px;">1080p60 + 代理流</div>
-              </div>
-              <div class="cam-card">
-                <strong>cam3</strong>
-                <div style="color:#94a3b8; font-size:11px; margin-top:4px;">特写机位 · 就绪</div>
-              </div>
-              <div class="cam-card">
-                <strong>cam4</strong>
-                <div style="color:#94a3b8; font-size:11px; margin-top:4px;">底线机位 · 就绪</div>
-              </div>
-            </div>
-
-            <div class="screenshot-slot">
-              <span>实机截图预留槽位：<code>./screenshots/02-mixer.png</code></span>
-              <span>对应模块：<code>plugins/mixer.ts</code></span>
-            </div>
+          </div>
+          <div class="mockup-caption">
+            <span>路径：<code>直播与推流台 → 实时转码推流</code></span>
+            <span>实机截图槽位：<code>./screenshots/01-overview.png</code></span>
           </div>
         </div>
 
-        <h3>分步操作说明</h3>
-        <ol class="steps">
+        <ol class="step-list">
           <li>
-            <strong>开启直播源与伴生代理流</strong>：在“直播推流（live）”页选择预设（支持 4K HEVC 直播预设与 <code>autoProxy</code> 开关），启动推流后系统会自动并行生成 <code>&lt;path&gt;_proxy</code> 流供导播台预监使用。
+            <span class="step-title">挑一个视频源 <span class="pin">1</span></span>
+            点“📁 选文件”从电脑里随便选一个 MP4 视频，或者直接在输入框里粘贴摄像头的 RTSP / RTMP 地址。
           </li>
           <li>
-            <strong>单击选择预监（PVW）</strong>：在下方“多机位信号矩阵”中<strong>单击</strong>任意机位卡片，该卡片高亮绿框并切换至左侧 PVW 监视器；操作时仅更新状态样式，不销毁卡片 DOM，确保紧接着双击能准确触发。
+            <span class="step-title">顺手勾选“代理流 (_proxy)” <span class="pin">2</span></span>
+            尤其是推 4K 超清视频时，勾上它能让后面的导播台预监丝滑不卡顿；如果你选了 <span class="pin">3</span> <strong>4K 超清预设</strong>，系统会自动帮你勾好。
           </li>
           <li>
-            <strong>执行播出切换（PGM）</strong>：
-            <br />• 方式 A：点击中间控制区的 <strong>CUT</strong>（立即硬切）或 <strong>AUTO</strong>（按设定时长平滑转场，快速连点会自动取消前一次未完成转场计时器，防止状态错乱）。
-            <br />• 方式 B：直接在信号矩阵卡片上<strong>双击</strong>，一步将目标机位切入 PGM 播出，界面顶部反馈条会明确提示切换结果。
+            <span class="step-title">选一个清晰度预设 <span class="pin">3</span></span>
+            日常演示选“🚀 直播流畅 (720p)”，要留底录像选“🎬 高清录制 (1080p)”，测试反复播可以勾“循环推流”。
           </li>
           <li>
-            <strong>同路信号保护提示</strong>：若 PVW 与 PGM 当前指向同一路信号，点击 CUT / AUTO 时会弹出黄色提示（“PVW 与 PGM 为同一路信号，请先选择其他机位”），避免误操作无反馈。
-          </li>
-          <li>
-            <strong>混音器与 OBS 联动</strong>：在导播台下方音频面板可独立调节各路音量、静音（Mute）与 AFV（音频跟随视频）；若配置了 OBS WebSocket（<code>:4455</code>），切换场景时自动向 OBS 发送同步指令。
+            <span class="step-title">点击蓝色“▶ 开播” <span class="pin">4</span></span>
+            等待 1–3 秒，下方舞台出现画面且左上角变成绿色“直播中”就大功告成了！如果长时间黑屏，直接点右上角 <span class="pin">5</span> <strong>🔍 AI 看图诊断</strong>，让 AI 帮你排查。
           </li>
         </ol>
-      </section>
 
-      <!-- 5. 转码烘焙与流服务控制台 -->
-      <section id="monitor-stream">
-        <h2>5. 转码与烘焙（Monitor）及流服务控制台（Stream）</h2>
-        <p>
-          <strong>转码与烘焙工作台（<code>monitor</code>）</strong> 统一管理离线并发转码任务池与 CEF 声明式 HTML 离屏烘焙；
-          <strong>流服务控制台（<code>stream</code>）</strong> 面向 MediaMTX v3 提供路径健康度、实时会话、循环录制、多通道收录编组、节目延时播出（Program Delay）与告警规则管理。
-        </p>
-
-        <div class="ui-frame">
-          <div class="ui-chrome">
-            <div class="ui-dots"><span></span><span></span><span></span></div>
-            <div>图 3 · 流服务控制台（Stream）路径健康与录像/延时管理示意</div>
-            <div>4s 自动刷新 · 8 协议会话踢出</div>
-          </div>
-          <div class="ui-body">
-            <div class="matrix-grid" style="margin-bottom:12px">
-              <div class="cam-card is-pvw"><strong>就绪路径</strong><div style="font-size:18px;font-weight:700;color:#86efac;margin-top:4px">4</div></div>
-              <div class="cam-card"><strong>总观看者</strong><div style="font-size:18px;font-weight:700;color:#7dd3fc;margin-top:4px">12</div></div>
-              <div class="cam-card"><strong>总入流带宽</strong><div style="font-size:18px;font-weight:700;color:#e2e8f0;margin-top:4px">28.4 Mbps</div></div>
-              <div class="cam-card"><strong>节目延时任务</strong><div style="font-size:18px;font-weight:700;color:#fbbf24;margin-top:4px">1 路 (30s)</div></div>
-            </div>
-            <div class="jog-bar">
-              <span class="jog-chip">路径总览（健康度/批量录制）</span>
-              <span class="jog-chip">实时会话（WHEP/RTSP/RTMP/SRT）</span>
-              <span class="jog-chip">录像管理（循环保留/收录编组）</span>
-              <span class="jog-chip">告警与延时（Program Delay）</span>
-            </div>
-            <div class="screenshot-slot">
-              <span>实机截图预留槽位：<code>./screenshots/03-stream.png</code></span>
-              <span>对应模块：<code>plugins/stream.ts</code> &amp; <code>plugins/monitor.ts</code></span>
-            </div>
-          </div>
+        <div class="tip-box green">
+          <div class="tip-icon">💡</div>
+          <div><strong>小白贴士：</strong>如果本地视频播完了画面自动停了，不是报错哦！因为默认“不循环”，只要在顶部勾上“循环推流”再点开播，就会一直循环播放。</div>
         </div>
-
-        <ol class="steps">
-          <li>
-            <strong>离线转码与任务池（Monitor → 离线转码）</strong>：选择输入文件与预设（或留空使用流拷贝），支持协作式暂停/继续、停止收尾，完成后可点「📺 去推流」一键送入直播台。
-          </li>
-          <li>
-            <strong>HTML 声明式离屏烘焙（Monitor → HTML 离屏烘焙）</strong>：基于 CEF VirtualTime 确定性逐帧将 HTML 动画烘焙为 MP4，完成后可预览并一键送入直播台推流。
-          </li>
-          <li>
-            <strong>路径接入与 SRT 远程回传（Stream → 路径总览）</strong>：支持接入外部 RTSP/RTMP/SRT/HLS 拉流源，自动生成 SRT 推/拉流地址并基于滑动窗口计算码率抖动与健康度。
-          </li>
-          <li>
-            <strong>多通道收录编组与节目延时（Stream → 录像管理 / 告警与延时）</strong>：可将多机位保存为收录编组实现「全组开录/停录」，并支持 15s–5min 节目延时播出（<code>xmedia.delay.start</code>）与自定义指标告警。
-          </li>
-        </ol>
       </section>
 
-      <!-- 6. 双人慢动作回放与 ASR -->
-      <section id="replay">
-        <h2>6. 慢动作回放台（Replay）与实时字幕（ASR）</h2>
-        <p>
-          回放台参考广电 EVS 工作流设计，支持 <strong>PVW 打点/审看</strong> 与 <strong>PGM 播出</strong> 独立控制、
-          多机位绝对时间戳同步切角、逐帧微调（±40ms）以及回放播放列表编排。
-        </p>
+      <!-- 场景 2：多机位导播切换 -->
+      <section id="scene-mixer">
+        <span class="sec-badge">场景实战 2</span>
+        <h2>像电视台导演一样切换多台机位（导播台 Mixer）</h2>
+        <p class="sec-lead">当你同时接入了 2 台以上的机位（比如主机位、全景、特写），切换到 <strong>导播台（Mixer）</strong> 就能轻松切镜头。</p>
 
-        <div class="ui-frame">
-          <div class="ui-chrome">
-            <div class="ui-dots"><span></span><span></span><span></span></div>
-            <div>图 4 · 慢动作回放台（Replay）操作与打点界面示意</div>
-            <div>逐帧精度：40ms (25fps)</div>
+        <div class="mockup">
+          <div class="mockup-bar">
+            <div class="dots"><i></i><i></i><i></i></div>
+            <div>图 2 · 导播台 PVW（绿框预监）与 PGM（红框播出）操作图解</div>
+            <div>位置：直播与推流台 → 导播台</div>
           </div>
-          <div class="ui-body">
-            <div class="replay-grid">
-              <div class="monitor-box pvw">
-                <div class="monitor-head">
-                  <span class="tag-pvw">回放 PVW · 录像审看模式</span>
-                  <span style="color:#94a3b8;">0.5× 慢动作</span>
+          <div class="mockup-body">
+            <div class="mixer-stage">
+              <div class="u-box mon-pvw">
+                <div class="u-row" style="justify-content:space-between;margin-bottom:8px">
+                  <span class="u-pill pvw">PVW 预监 · cam2</span>
+                  <span class="u-pill">代理流预监</span>
                 </div>
-                <div class="screen-sim">
-                  <strong>回放打点与审看窗口</strong>
-                  <span>支持 Mark In [I] / Mark Out [O] 与多机位同步切角 [1-4]</span>
-                </div>
-                <div class="jog-bar">
-                  <span class="jog-chip">-5s</span>
-                  <span class="jog-chip">-1f (,)</span>
-                  <span class="jog-chip">Play/Pause (Space)</span>
-                  <span class="jog-chip">+1f (.)</span>
-                  <span class="jog-chip">Mark In (I)</span>
-                  <span class="jog-chip">Mark Out (O)</span>
+                <div class="u-video pitch" style="min-height:110px;justify-content:center;align-items:center">
+                  <strong style="color:#86efac">下一个准备上场的画面</strong>
+                  <span style="font-size:11.5px;color:#cbd5e1;margin-top:4px">观众还看不到这里</span>
                 </div>
               </div>
 
-              <div class="monitor-box pgm">
-                <div class="monitor-head">
-                  <span class="tag-pgm">回放 PGM · 慢动作播出</span>
-                  <span style="color:#fca5a5;">TAKE [Enter]</span>
+              <div class="u-box" style="display:flex;flex-direction:column;justify-content:center;gap:10px">
+                <span class="u-btn red" style="justify-content:center;padding:10px">CUT 瞬间切镜 <span class="pin-abs">2</span></span>
+                <span class="u-btn blue" style="justify-content:center;padding:10px">AUTO 淡入淡出 <span class="pin-abs">3</span></span>
+                <div style="font-size:11px;color:#94a3b8;text-align:center">提示：绿框和红框一样时，点切镜会贴心提醒你先换机位</div>
+              </div>
+
+              <div class="u-box mon-pgm">
+                <div class="u-row" style="justify-content:space-between;margin-bottom:8px">
+                  <span class="u-pill pgm">PGM 正在播出 · cam1</span>
+                  <span class="u-pill">代理流预监</span>
                 </div>
-                <div class="screen-sim">
-                  <strong>播出通道 / 片段队列</strong>
-                  <span>选中精彩片段后按 Enter 以 DISSOLVE 切入播出</span>
-                </div>
-                <div class="jog-bar">
-                  <span class="jog-chip">R: -10s 0.5× 即时回放</span>
-                  <span class="jog-chip">角度同步 1 / 2 / 3 / 4</span>
+                <div class="u-video" style="min-height:110px;justify-content:center;align-items:center">
+                  <strong style="color:#fca5a5">🔴 观众正在看这个画面</strong>
+                  <span style="font-size:11.5px;color:#cbd5e1;margin-top:4px">ON AIR 直播主输出</span>
                 </div>
               </div>
             </div>
-            <div class="screenshot-slot">
-              <span>实机截图预留槽位：<code>./screenshots/03-replay.png</code></span>
-              <span>对应模块：<code>plugins/replay.ts</code></span>
+
+            <div style="font-size:12px;color:#94a3b8;margin-bottom:8px">
+              👇 多机位信号矩阵（记住口诀：<strong>单击进绿框预监 · 双击直接进红框播出</strong>）
             </div>
+            <div class="cam-grid">
+              <div class="cam-tile is-pgm">
+                <strong>cam1 · 主机位</strong>
+                <div style="margin-top:4px"><span class="u-pill pgm">正在播出 PGM</span></div>
+              </div>
+              <div class="cam-tile is-pvw">
+                <strong>cam2 · 全景</strong>
+                <div style="margin-top:4px"><span class="u-pill pvw">已选预监 PVW</span></div>
+              </div>
+              <div class="cam-tile">
+                <strong>cam3 · 特写机位</strong> <span class="pin-abs">1</span>
+                <div style="font-size:11px;color:#94a3b8;margin-top:6px">单击 → 进绿框<br/>双击 → 直接切红框！</div>
+              </div>
+              <div class="cam-tile">
+                <strong>cam4 · 底线机位</strong>
+                <div style="font-size:11px;color:#94a3b8;margin-top:6px">信号在线 · 就绪</div>
+              </div>
+            </div>
+          </div>
+          <div class="mockup-caption">
+            <span>路径：<code>直播与推流台 → 导播台</code></span>
+            <span>实机截图槽位：<code>./screenshots/02-mixer.png</code></span>
           </div>
         </div>
 
-        <h3>分步操作说明</h3>
-        <ol class="steps">
+        <ol class="step-list">
           <li>
-            <strong>切换实时流 / 录像审看模式</strong>：点击回放台左上角模式切换按钮，在“实时监看”与“录像打点”之间切换；若当前尚未产生录像文件，系统会弹出 Toast 引导提示（不再静默无反应）。
+            <span class="step-title">稳妥切法（推荐新手）：先单击预监，再点切镜</span>
+            在下方机位矩阵中<strong>单击</strong>想切的机位 <span class="pin">1</span>（它会先出现在左边绿框里给你确认），确认画面没问题后，点中间红色的 <span class="pin">2</span> <strong>CUT</strong>（立刻切过去）或蓝色的 <span class="pin">3</span> <strong>AUTO</strong>（平滑过渡过去）。
           </li>
           <li>
-            <strong>快速回溯与逐帧定位</strong>：精彩瞬间发生后，按下 <kbd>R</kbd> 键自动回跳 10 秒并以 <code>0.5×</code> 慢速播放；使用 <kbd>,</kbd> / <kbd>.</kbd> 或界面上的 <code>-1f</code> / <code>+1f</code> 按钮进行 40ms 级逐帧定位。
+            <span class="step-title">极速切法（熟练后）：直接双击机位卡片</span>
+            比赛节奏很快时，直接在下方机位卡片上<strong>双击</strong>，画面会一步切到右边红框播出，顶部还会弹出绿字提示“已切换至 cam3”。
           </li>
           <li>
-            <strong>标记入点与出点并入库片段</strong>：按 <kbd>I</kbd> 标记入点（Mark In）、按 <kbd>O</kbd> 标记出点（Mark Out），保存为回放片段进入右侧片段列表（Playlist）。
-          </li>
-          <li>
-            <strong>多机位同步切角</strong>：在审看或播出期间按数字键 <kbd>1</kbd>–<kbd>4</kbd>，系统依据绝对时间戳自动对齐切换至对应机位角度。
-          </li>
-          <li>
-            <strong>推送播出（TAKE）</strong>：确认片段与倍速（0.25× / 0.5× / 0.75× / 1×）后，点击 <strong>TAKE</strong> 或按 <kbd>Enter</kbd> 以溶解转场（DISSOLVE）送入 PGM。
-          </li>
-          <li>
-            <strong>开启实时字幕（ASR）</strong>：切换到同工作台下的 <strong>ASR 语音转写</strong>，选择输入音频通道即可实时生成带时间戳的字幕文本，用于赛后检索或图文叠加。
+            <span class="step-title">调音量不用手忙脚乱</span>
+            往下滑一点就是多路混音器，可以单独拖动某一路的音量条或点静音；勾选 <strong>AFV（音频跟随视频）</strong> 后，切到哪台机位就自动放哪台的声音。
           </li>
         </ol>
       </section>
 
-      <!-- 7. 录像检索、剪辑与媒资库 -->
-      <section id="playback-mam">
-        <h2>7. 1/4/9 窗录像检索与剪辑（Player）及媒资库（MAM）</h2>
-        <p>
-          <strong>录像检索与剪辑台（<code>player</code>）</strong> 统一支持 <strong>1 窗单路深度回放</strong> 与 <strong>4 / 9 窗多机位同步墙</strong>，
-          采用 rAF 主时钟与漂移吸附算法，支持顺序/墙钟双对齐模式、滚轮 1×–4× 局部缩放、I/O 打点、无损/1080p/4K/竖屏 9:16 导出及一键推入 <code>pgm-replay</code> 播出通道。
-        </p>
-        <ol class="steps">
+      <!-- 场景 3：赛事慢动作回放 -->
+      <section id="scene-replay">
+        <span class="sec-badge">场景实战 3</span>
+        <h2>进球了！3 秒放出慢动作回放（慢动作回放台）</h2>
+        <p class="sec-lead">不用学复杂剪辑软件，在顶部切换到 <strong>慢动作回放台</strong>，记住 4 个快捷键就能像体育转播那样放慢动作。</p>
+
+        <div class="mockup">
+          <div class="mockup-bar">
+            <div class="dots"><i></i><i></i><i></i></div>
+            <div>图 3 · 慢动作回放台：一键倒退 10 秒 → 掐头去尾 → 送出慢放</div>
+            <div>位置：慢动作回放台 → 慢动作回放</div>
+          </div>
+          <div class="mockup-body">
+            <div style="display:grid;grid-template-columns:1.15fr 1fr;gap:12px">
+              <div class="u-box mon-pvw">
+                <div class="u-row" style="justify-content:space-between;margin-bottom:8px">
+                  <span class="u-pill pvw">回放审看窗 (PVW)</span>
+                  <span class="u-pill warn">0.5× 半速慢放</span>
+                </div>
+                <div class="u-video pitch" style="min-height:110px;justify-content:center;align-items:center">
+                  <strong style="color:#fff">⚽ 正在回看 10 秒前的进球瞬间</strong>
+                  <span style="font-size:11.5px;color:#cbd5e1;margin-top:4px">按数字键 1 / 2 / 3 / 4 可同步切换不同机位角度</span>
+                </div>
+                <div class="u-row" style="margin-top:10px">
+                  <span class="u-btn blue">⏪ 倒退 10 秒 [R] <span class="pin-abs">1</span></span>
+                  <span class="u-btn">-1帧 [,]</span>
+                  <span class="u-btn">+1帧 [.]</span>
+                  <span class="u-btn green">设起点 [I] / 终点 [O] <span class="pin-abs">2</span></span>
+                </div>
+              </div>
+
+              <div class="u-box mon-pgm" style="display:flex;flex-direction:column;justify-content:space-between">
+                <div>
+                  <div class="u-row" style="justify-content:space-between;margin-bottom:8px">
+                    <span class="u-pill pgm">回放播出窗 (PGM)</span>
+                    <span class="u-btn red" style="padding:4px 10px">▶ 播出 TAKE [Enter] <span class="pin-abs">3</span></span>
+                  </div>
+                  <div class="u-box" style="background:#0a0f1c;margin-bottom:8px;font-size:12px">
+                    <div style="color:#86efac;font-weight:700">片段 #1 · 蓝队远射破门（8.4 秒 · 0.5×）</div>
+                    <div style="color:#94a3b8;font-size:11px;margin-top:3px">机位：cam1 + cam3 同步就绪</div>
+                  </div>
+                  <div class="u-box" style="background:#0a0f1c;font-size:12px">
+                    <div style="color:#cbd5e1;font-weight:700">片段 #2 · 门将飞身扑救（6.0 秒 · 0.5×）</div>
+                    <div style="color:#94a3b8;font-size:11px;margin-top:3px">等待播单连播</div>
+                  </div>
+                </div>
+                <div style="font-size:11.5px;color:#94a3b8;margin-top:8px">
+                  💡 旁边的“ASR 实时字幕”还能自动把解说词转成字幕，帮你一眼找到进球时间点
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="mockup-caption">
+            <span>路径：<code>慢动作回放台 → 慢动作回放</code></span>
+            <span>实机截图槽位：<code>./screenshots/04-replay.png</code></span>
+          </div>
+        </div>
+
+        <ol class="step-list">
           <li>
-            <strong>载入录像链或外部实时流</strong>：从「流服务控制台 → 录像管理」点击「从此播放」或「加入同步」，也可直接拖拽录像行到网格，或在顶部输入外部 <code>.flv/.m3u8</code> 链接混排监看。
+            <span class="step-title">前提：确认机位开启了录制</span>
+            慢动作回放需要从录像里倒退画面。如果当前还没有录像，点击逐帧或模式按钮时页面顶部会弹出友好提示，提醒你先去开启录制。
           </li>
           <li>
-            <strong>逐帧检视与 I/O 打点导出</strong>：使用 <kbd>,</kbd>/<kbd>.</kbd> 逐帧（40ms）、<kbd>I</kbd>/<kbd>O</kbd> 标记入出点并保存片段，勾选多个片段后选择导出预设（<code>lossless</code> / <code>archive_1080p</code> / <code>archive_4k</code> / <code>social_9x16</code>）合成集锦。
+            <span class="step-title">精彩瞬间刚发生？立刻按 <kbd>R</kbd> 键 <span class="pin">1</span></span>
+            画面会自动往回跳 10 秒，并以 <strong>0.5 倍慢动作</strong> 播放给你看；想更精细地找起脚瞬间，按 <kbd>,</kbd>（后退 1 帧）和 <kbd>.</kbd>（前进 1 帧）。
           </li>
           <li>
-            <strong>媒资库检索与预览（MAM）</strong>：在 <strong>媒资管理（<code>mam</code>）</strong> 中统一浏览录像与导出成片，支持关键词过滤、预览播放、下载及带状态反馈的安全操作。
+            <span class="step-title">按 <kbd>I</kbd> 和 <kbd>O</kbd> 存下精彩片段 <span class="pin">2</span></span>
+            播到起点按一下 <kbd>I</kbd>，播到终点按一下 <kbd>O</kbd>，这段慢动作就会自动收进右侧精彩片段列表。
+          </li>
+          <li>
+            <span class="step-title">按 <kbd>Enter</kbd> 送出慢动作 <span class="pin">3</span></span>
+            按下回车（或点红色 <strong>TAKE</strong> 按钮），这段慢动作就会带淡入淡出效果送到直播播出通道；播放中按 <kbd>1</kbd>–<kbd>4</kbd> 还能切不同机位看同一个球！
           </li>
         </ol>
       </section>
 
-      <!-- 8. Xmedia Studio 与直播图文包装 -->
-      <section id="create">
-        <h2>8. Xmedia Studio 与直播图文包装（LiveCG）</h2>
-        <ol class="steps">
+      <!-- 场景 4：录像检索与剪成竖屏 -->
+      <section id="scene-clip">
+        <span class="sec-badge">场景实战 4</span>
+        <h2>直播结束后，怎么把精彩片段剪成抖音/视频号竖屏？</h2>
+        <p class="sec-lead">不需要导出大文件再装剪映！在 <strong>录像检索与剪辑台（Player）</strong> 里，直接支持 1 / 4 / 9 窗同屏回看、打点并一键导出竖屏 9:16 成片。</p>
+
+        <div class="mockup">
+          <div class="mockup-bar">
+            <div class="dots"><i></i><i></i><i></i></div>
+            <div>图 4 · 1/4/9 窗录像检索与一键导出竖屏 9:16 示意图</div>
+            <div>位置：录像检索与剪辑 → 录像检索与剪辑</div>
+          </div>
+          <div class="mockup-body">
+            <div class="u-row" style="justify-content:space-between;margin-bottom:10px">
+              <div class="u-row">
+                <span class="u-btn">1 窗单路</span>
+                <span class="u-btn blue">4 窗同步 <span class="pin-abs">1</span></span>
+                <span class="u-btn">9 窗矩阵</span>
+              </div>
+              <span class="u-pill pvw">已接入 4 路 · 支持滚轮放大细节 (1×–4×)</span>
+            </div>
+
+            <div class="quad-grid">
+              <div class="quad-cell"><span class="u-pill">cam1 · 主机位</span><span style="color:#94a3b8">14:22:10 · 同步播放中</span></div>
+              <div class="quad-cell"><span class="u-pill">cam2 · 全景</span><span style="color:#94a3b8">14:22:10 · 同步播放中</span></div>
+              <div class="quad-cell"><span class="u-pill">cam3 · 特写</span><span style="color:#94a3b8">14:22:10 · 同步播放中</span></div>
+              <div class="quad-cell"><span class="u-pill">cam4 · 底线</span><span style="color:#94a3b8">14:22:10 · 同步播放中</span></div>
+            </div>
+
+            <div class="u-box">
+              <div class="u-row" style="justify-content:space-between">
+                <div class="u-row">
+                  <span class="u-btn">[ 设入点 I</span>
+                  <span class="u-btn">设出点 O ]</span>
+                  <span class="u-btn blue">💾 保存打点片段 <span class="pin-abs">2</span></span>
+                </div>
+                <div class="u-row">
+                  <span class="u-btn" style="background:#0a0f1c">导出模板：竖屏 9:16 (social_9x16) ▾</span>
+                  <span class="u-btn green">✂️ 导出选中 / 合成集锦 <span class="pin-abs">3</span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="mockup-caption">
+            <span>路径：<code>录像检索与剪辑 → 录像检索与剪辑 / 媒资库 (MAM)</code></span>
+            <span>实机截图槽位：<code>./screenshots/05-player.png</code></span>
+          </div>
+        </div>
+
+        <ol class="step-list">
           <li>
-            <strong>直播图文包装（<code>livecg</code>）</strong>：选择赛事比分牌、下三分之一字幕条、角标 Logo 等模板，实时编辑比分与文字并触发进场/退场动画，支持与直播台时间线快捷键联动。
+            <span class="step-title">导入想回看的录像 <span class="pin">1</span></span>
+            先去“流服务控制台 → 录像管理”里找到对应机位，点“从此播放”（单窗）或“加入同步”（自动切 4 窗同时对齐播放）。鼠标滚轮还能直接放大画面看清细节。
           </li>
           <li>
-            <strong>Xmedia Studio 编辑器（<code>studio</code>）</strong>：独立 Python 创作服务（默认 <code>localhost:8120</code>），点击「打开 Studio（新标签）」直连浏览器编辑并自动同步当前工作台主题皮肤。
+            <span class="step-title">标记起止点并保存 <span class="pin">2</span></span>
+            拖时间轴找到精彩片段，按 <kbd>I</kbd> 设入点、按 <kbd>O</kbd> 设出点，写个备注（如“绝杀三分”）点“💾 保存打点片段”。
+          </li>
+          <li>
+            <span class="step-title">选“竖屏 9:16”一键导出成片 <span class="pin">3</span></span>
+            勾选要导出的片段，在下拉框选 <strong>竖屏 9:16 (social_9x16)</strong>（或无损快剪 / 1080p / 4K），点“✂️ 导出”即可自动生成 MP4 并收录进旁边的 <strong>媒资库（MAM）</strong> 随时下载。
           </li>
         </ol>
       </section>
 
-      <!-- 9. 配置引擎、插件市场与 AI Copilot -->
-      <section id="system-ai">
-        <h2>9. 配置与引擎（mtxconfig）、插件市场（market）与 AI Copilot</h2>
-        <ol class="steps">
+      <!-- 场景 5：加比分牌与图文包装 -->
+      <section id="scene-cg">
+        <span class="sec-badge">场景实战 5</span>
+        <h2>给直播画面加上漂亮的“蓝方 2 : 1 红方”比分牌</h2>
+        <p class="sec-lead">想让直播间看起来像专业赛事频道？打开 <strong>创作工坊 → 直播图文包装（LiveCG）</strong>，点几下鼠标就能上屏。</p>
+
+        <div class="mockup">
+          <div class="mockup-bar">
+            <div class="dots"><i></i><i></i><i></i></div>
+            <div>图 5 · 直播图文包装（LiveCG）实时透明叠加预览</div>
+            <div>位置：创作工坊 → 直播图文包装</div>
+          </div>
+          <div class="mockup-body">
+            <div class="u-row" style="margin-bottom:10px">
+              <span class="u-btn blue">🏆 赛事比分牌 <span class="pin-abs">1</span></span>
+              <span class="u-btn">👤 球员介绍卡</span>
+              <span class="u-btn">⏱️ 倒计时牌</span>
+              <span class="u-btn">📰 底部滚动字幕</span>
+            </div>
+
+            <div class="u-video checker" style="min-height:130px;justify-content:space-between">
+              <div class="scoreboard-cg">
+                <span class="sb-team-a">蓝鹰队</span>
+                <span class="sb-score">2 : 1</span>
+                <span class="sb-team-b">红狮队</span>
+                <span class="sb-clock">下半场 68:14</span>
+              </div>
+              <div class="u-row" style="justify-content:space-between">
+                <span style="font-size:11.5px;color:#94a3b8">棋盘格区域 = 完全透明（叠在直播画面上不会挡住背景）</span>
+                <div class="u-row">
+                  <span class="u-btn blue">🔵 蓝方 +1 <span class="pin-abs">2</span></span>
+                  <span class="u-btn red">🔴 红方 +1</span>
+                  <span class="u-btn green">⚡ 推送上屏 <span class="pin-abs">3</span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="mockup-caption">
+            <span>路径：<code>创作工坊 → 直播图文包装</code>（同工作台还有独立视频编辑器 <code>Xmedia Studio</code>）</span>
+            <span>无需 PS，改字即生效</span>
+          </div>
+        </div>
+
+        <ol class="step-list">
           <li>
-            <strong>配置与引擎（<code>mtxconfig</code>）</strong>：实时监控引擎健康（<code>/api/health</code>）、管理多台 MediaMTX 服务器注册表，并在修改全局配置时提供 <strong>变更 Diff 预览</strong> 与 <strong>历史快照一键回滚</strong>。
+            <span class="step-title">挑一个现成模板 <span class="pin">1</span></span>
+            支持赛事比分牌、球员卡、倒计时和滚动字幕，直接点模板按钮就能在上方看到透明预览效果。
           </li>
           <li>
-            <strong>插件市场与 Cua Driver 桥接（<code>market</code>）</strong>：基于 <code>@deepseek-ai/cordis</code> 支持 Format 1 社区目录与 npm 检索（禁用 install 脚本 + 静态权限扫描 + 异常故障隔离），并内置本机 <code>cua-driver</code> stdio MCP 一键连接面板。
+            <span class="step-title">改队名和比分 <span class="pin">2</span></span>
+            在表单里输入队名，比赛进球时点一下“🔵 蓝方 +1”或“🔴 红方 +1”（在直播台时间线下方也有这两个快捷加分按钮！）。
           </li>
           <li>
-            <strong>使用 AI Copilot 智能助手</strong>：点击页面右上角 <strong>AI Copilot</strong> 展开抽屉，支持结合实时流状态、转码报错与视觉看图诊断快速定位问题。
+            <span class="step-title">推送上屏 <span class="pin">3</span></span>
+            点“⚡ 推送上屏”后，比分牌就会实时叠在直播画面角落；中场休息时可以一键隐藏，下半场再一键显示。
           </li>
         </ol>
       </section>
 
-      <!-- 10. 快捷键速查表 -->
+      <!-- 场景 6：流管理、延时播出与 AI 帮排障 -->
+      <section id="scene-ai">
+        <span class="sec-badge">场景实战 6</span>
+        <h2>进阶贴心功能：防播出事故延时 &amp; AI 小助手看图排障</h2>
+        <p class="sec-lead">不用懂服务器命令，这两个功能能帮你省掉 90% 的运维烦恼：</p>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-bottom:18px">
+          <div class="gloss-card">
+            <div class="gloss-term">⏱️ 节目延时播出（防事故安全阀）</div>
+            <p>
+              在 <strong>流服务控制台 → 告警与延时</strong> 中，可给任意直播流设置 <strong>15 秒 ~ 5 分钟延时</strong>。万一现场出现突发状况，有充足时间切断播出画面。
+            </p>
+          </div>
+          <div class="gloss-card">
+            <div class="gloss-term">📦 多机位一键同录 &amp; 配置一键回滚</div>
+            <p>
+              在 <strong>流服务控制台 → 录像管理</strong> 把几台机位存成一个“收录编组”，开赛点一下“全组开录”即可；在 <strong>配置与引擎</strong> 改参数前会自动对比改动，改坏了能一键“↶ 回滚上一版本”。
+            </p>
+          </div>
+        </div>
+
+        <div class="mockup">
+          <div class="mockup-bar">
+            <div class="dots"><i></i><i></i><i></i></div>
+            <div>图 6 · 不会排查报错？直接点右上角“🤖 AI 助手”</div>
+            <div>内置实时状态读取 + 看图诊断</div>
+          </div>
+          <div class="mockup-body">
+            <div class="chat-sim">
+              <div class="bubble-user">我刚点开播，但是画面一直是黑的，怎么回事？</div>
+              <div class="bubble-ai">
+                <strong style="color:#7dd3fc">🤖 xMedia AI 助手</strong>
+                <div style="margin-top:6px">
+                  我刚帮你检查了当前流服务状态和画面：你的 <code>cam1</code> 是 4K HEVC 编码，浏览器直接解 4K 容易黑屏。建议做以下两步：
+                  <br/>1. 在直播台顶部勾选 <strong>代理流 (_proxy)</strong> 后重新开播；
+                  <br/>2. 或直接点击页面上的 <strong>HLS 回退</strong> 按钮切换播放通道。
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="mockup-caption">
+            <span>随时点击页面右上角 <strong>AI Copilot</strong> 或报错条上的 <strong>✨ 问 AI 诊断</strong></span>
+            <span>小白零门槛排障</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 快捷键速查卡片 -->
       <section id="shortcuts">
-        <h2>10. 慢动作回放快捷键速查表</h2>
+        <span class="sec-badge">效率加倍</span>
+        <h2>常用快捷键速查表（建议贴在显示器旁边）</h2>
         <table>
           <thead>
             <tr>
-              <th>快捷键</th>
-              <th>功能名称</th>
-              <th>适用场景</th>
+              <th style="width:150px">按键</th>
+              <th>它是干嘛的（大白话）</th>
+              <th>在哪里用</th>
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></td>
-              <td>多机位绝对时间戳同步切角</td>
-              <td>回放台 PVW / PGM 机位切换</td>
-            </tr>
             <tr>
               <td><kbd>R</kbd></td>
-              <td>即时回放（回跳 -10s 并以 0.5× 播放）</td>
-              <td>赛事进球 / 关键动作发生后一键回看</td>
+              <td><strong>一键慢动作回看</strong>：立刻往回跳 10 秒，用半速（0.5×）慢放</td>
+              <td>慢动作回放台</td>
             </tr>
             <tr>
               <td><kbd>I</kbd> / <kbd>O</kbd></td>
-              <td>Mark In（入点）/ Mark Out（出点）</td>
-              <td>录像审看模式下截取回放片段</td>
+              <td><strong>掐头 / 去尾</strong>：记住精彩片段的起点和终点</td>
+              <td>慢动作回放台 / 录像剪辑台</td>
             </tr>
             <tr>
               <td><kbd>,</kbd> / <kbd>.</kbd></td>
-              <td>后退 1 帧 / 前进 1 帧（±40ms）</td>
-              <td>精准定位慢动作起止画面</td>
+              <td><strong>一帧一帧微调</strong>：每次精确后退或前进 1 帧（40 毫秒）</td>
+              <td>慢动作回放台 / 录像剪辑台</td>
+            </tr>
+            <tr>
+              <td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></td>
+              <td><strong>多角度看同一个瞬间</strong>：按时间精准切换到第 1~4 台机位</td>
+              <td>慢动作回放台</td>
             </tr>
             <tr>
               <td><kbd>Space</kbd></td>
-              <td>播放 / 暂停</td>
-              <td>录像审看模式</td>
+              <td><strong>播放 / 暂停</strong></td>
+              <td>慢动作回放台（录像模式）</td>
             </tr>
             <tr>
               <td><kbd>Enter</kbd></td>
-              <td>DISSOLVE 切入 PGM 播出（TAKE）</td>
-              <td>确认片段后送出慢动作信号</td>
+              <td><strong>播出慢动作（TAKE）</strong>：把选好的片段平滑送到直播大屏</td>
+              <td>慢动作回放台</td>
             </tr>
           </tbody>
         </table>
       </section>
 
-      <!-- 11. 常见问题与排障指南 -->
+      <!-- 常见卡壳自助解决 -->
       <section id="faq">
-        <h2>11. 常见问题与排障指南</h2>
-        <div class="card">
-          <h3>Q1：多机位信号矩阵单击正常，但双击没有切到 PGM？</h3>
+        <span class="sec-badge">新手急救箱</span>
+        <h2>遇到这些情况怎么办？（点击展开答案）</h2>
+
+        <details class="faq-item" open>
+          <summary>❓ 画面一直是黑的，或者转圈圈出不来怎么办？</summary>
           <p>
-            请确认已运行 <code>pnpm --filter @xmedia/web build</code> 并强制刷新浏览器缓存。当前版本已修复单击重绘销毁 DOM 导致 <code>dblclick</code> 丢失的问题，并内置 DOM 自动化回归测试保障。
+            按这 3 步排查，99% 能立刻解决：① 先看直播台右上角是不是绿色“流服务运行中”，灰色就点旁边的“启动流服务”；② 如果是 4K 视频，勾上“代理流 (_proxy)”再点开播；③ 点一次“HLS 回退”按钮试试。如果还不行，直接点画面上的“🔍 AI 看图诊断”。
           </p>
-        </div>
-        <div class="card">
-          <h3>Q2：4K HEVC 流在浏览器 PVW / PGM 中黑屏或卡顿？</h3>
+        </details>
+
+        <details class="faq-item">
+          <summary>❓ 在导播台点机位卡片，为什么只有绿框变了，右边直播画面没变？</summary>
           <p>
-            请在“直播推流”中开启 <code>autoProxy</code> 伴生代理流选项。导播台会自动优先订阅 <code>&lt;path&gt;_proxy</code>（H.264 低码率代理流）用于浏览器预监，同时保留主码流用于高质量录制与推流。
+            这是为了防止误操作设计的安全保护！<strong>单击</strong>只是把画面放到左边绿框（后台预监）给你先检查；确认没问题后，点中间红色 <strong>CUT</strong>、蓝色 <strong>AUTO</strong>，或者直接<strong>双击</strong>机位卡片，才会真正切到右边红框播出。
           </p>
-        </div>
-        <div class="card">
-          <h3>Q3：点击慢动作回放逐帧按钮或切换模式没有画面？</h3>
+        </details>
+
+        <details class="faq-item">
+          <summary>❓ 慢动作回放台里点“-1帧”或切模式没画面，还弹了黄色提示？</summary>
           <p>
-            当目标机位尚未生成录像分段时，系统会通过顶部 Toast 明确提示当前无可用录像；请先在直播推流或 MediaMTX 配置中确认录制已开启。
+            因为慢动作回放必须读取已经录制下来的视频段。提示“暂无可用录像”时，去“直播推流”里勾选录制（或去“流服务控制台 → 路径总览”勾上录制）等几秒生成录像段后，就可以畅快慢放啦。
           </p>
-        </div>
-        <div class="callout warn">
-          <strong>实机截图替换说明：</strong>本文档当前内置 1:1 界面结构示意图（图 1–图 3），已在对应面板底部预留 <code>./screenshots/*.png</code> 槽位。如需替换为真实桌面截图，可在本地终端启用 <code>cua-driver</code> 或 Playwright 抓取各工作台页面并保存至 <code>docs/screenshots/</code> 目录即可。
+        </details>
+
+        <details class="faq-item">
+          <summary>❓ 我更新了代码或重新构建了前端，网页怎么还是旧界面？</summary>
+          <p>
+            按一下浏览器的强制刷新（Mac 按 <kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>，Windows 按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>）。xMedia 已内置插件缓存刷新机制，强刷一次就会立刻加载最新界面。
+          </p>
+        </details>
+      </section>
+
+      <!-- 实机截图一键替换说明 -->
+      <section id="real-shots">
+        <span class="sec-badge">进阶美化</span>
+        <h2>想把手册里的示意图换成你电脑上的真实截图？</h2>
+        <div class="tip-box amber">
+          <div class="tip-icon">📸</div>
+          <div>
+            本手册已内置 6 张高还原标号界面图，离线打开就能看懂。如果你想换成本机真实跑起来的画面截图，只需在启动 xMedia 后，在你的 Mac 终端运行这一行命令：
+            <pre>node product/xmedia/scripts/capture-guide-screenshots.mjs</pre>
+            脚本会自动调用本机 Chrome 抓取 5 大工作台的高清实拍图并保存到 <code>product/xmedia/docs/screenshots/</code> 目录。
+          </div>
         </div>
       </section>
 
       <footer class="footer">
-        <span>xMedia Product Guide · 路径：<code>product/xmedia/docs/xmedia-product-guide.html</code></span>
-        <span>适用版本：@xmedia/web &amp; @xmedia/host 当前主线</span>
+        <span>xMedia 新手入门与全功能图文指南 · <code>product/xmedia/docs/xmedia-product-guide.html</code></span>
+        <span>直接双击用浏览器即可离线阅读</span>
       </footer>
     </main>
   </div>
