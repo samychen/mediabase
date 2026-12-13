@@ -165,6 +165,13 @@ bool IsNetworkUrl(std::string_view url) {
   return scheme != std::string_view::npos && scheme > 0;
 }
 
+bool ShouldPreferHardwareVideoEncode(std::string_view vcodec) {
+  const char* force_sw = std::getenv("XMEDIA_FORCE_SW_ENCODE");
+  if (force_sw && std::string_view(force_sw) == "1") return false;
+  return vcodec == "libx264" || vcodec == "h264" || vcodec == "avc" ||
+         vcodec == "libx265" || vcodec == "hevc" || vcodec == "h265";
+}
+
 // A response column must never contain a tab or a newline: either would split
 // one reply into two (or misalign the FIFO). Applied to EVERY column we emit.
 std::string ColumnSafe(std::string_view in) {
@@ -764,6 +771,13 @@ class Bridge {
     params.video_codec.codec = vcodec;
     params.audio_codec.codec = acodec;
     params.realtime = realtime;
+    if (ShouldPreferHardwareVideoEncode(vcodec)) {
+      params.video_codec.prefer_hardware = true;
+      params.video_codec.options.emplace_back("allow_sw", "1");
+      if (IsNetworkUrl(output)) {
+        params.video_codec.options.emplace_back("realtime", "1");
+      }
+    }
     if (IsNetworkUrl(output)) {
       params.video_codec.gop = 25;
       if (vcodec == "libx264") {
@@ -1848,6 +1862,10 @@ class Bridge {
       params->video_codec.codec = "libx264";
       params->video_codec.bit_rate = 6000000;
       params->video_codec.preset = "veryfast";
+      if (ShouldPreferHardwareVideoEncode(params->video_codec.codec)) {
+        params->video_codec.prefer_hardware = true;
+        params->video_codec.options.emplace_back("allow_sw", "1");
+      }
       params->audio_codec.codec = "aac";
       params->audio_codec.bit_rate = 192000;
       params->filter_complex =
@@ -1857,6 +1875,10 @@ class Bridge {
       params->video_codec.codec = "libx264";
       params->video_codec.bit_rate = 4500000;
       params->video_codec.preset = "veryfast";
+      if (ShouldPreferHardwareVideoEncode(params->video_codec.codec)) {
+        params->video_codec.prefer_hardware = true;
+        params->video_codec.options.emplace_back("allow_sw", "1");
+      }
       params->audio_codec.codec = "aac";
       params->audio_codec.bit_rate = 128000;
       params->filter_complex =

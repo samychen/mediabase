@@ -72,6 +72,7 @@ const plugin: UiPanelDef = {
 
     let state: LiveCgState = loadInitialCgState()
     let cdTimer: ReturnType<typeof setInterval> | null = null
+    let cdTargetMs: number | null = null
     let feedWs: WebSocket | null = null
 
     el.innerHTML = `
@@ -281,31 +282,40 @@ const plugin: UiPanelDef = {
           if (cdTimer) {
             clearInterval(cdTimer)
             cdTimer = null
+            cdTargetMs = null
           } else {
+            cdTargetMs = Date.now() + Math.max(0, state.countdown.remainingSec) * 1000
             cdTimer = setInterval(() => {
-              if (state.countdown.remainingSec <= 0) {
+              if (cdTargetMs === null) return
+              const nextSec = Math.max(0, Math.ceil((cdTargetMs - Date.now()) / 1000))
+              if (nextSec !== state.countdown.remainingSec) {
+                state = {
+                  ...state,
+                  countdown: { ...state.countdown, remainingSec: nextSec },
+                }
+                const r = host.querySelector('#f-cd-readout')
+                if (r) r.textContent = formatCountdown(nextSec)
+                persistAndPushPreview()
+              }
+              if (nextSec <= 0) {
                 if (cdTimer) clearInterval(cdTimer)
                 cdTimer = null
+                cdTargetMs = null
                 renderQuickForm()
-                return
               }
-              state = {
-                ...state,
-                countdown: { ...state.countdown, remainingSec: state.countdown.remainingSec - 1 },
-              }
-              const r = host.querySelector('#f-cd-readout')
-              if (r) r.textContent = formatCountdown(state.countdown.remainingSec)
-              persistAndPushPreview()
-            }, 1000)
+            }, 250)
           }
           renderQuickForm()
         })
         host.querySelector('#f-cd-add60')?.addEventListener('click', () => {
-          state = { ...state, countdown: { ...state.countdown, remainingSec: state.countdown.remainingSec + 60 } }
+          const nextSec = state.countdown.remainingSec + 60
+          if (cdTargetMs !== null) cdTargetMs += 60_000
+          state = { ...state, countdown: { ...state.countdown, remainingSec: nextSec } }
           renderQuickForm()
           persistAndPushPreview()
         })
         host.querySelector('#f-cd-reset')?.addEventListener('click', () => {
+          if (cdTargetMs !== null) cdTargetMs = Date.now() + 300_000
           state = { ...state, countdown: { ...state.countdown, remainingSec: 300 } }
           renderQuickForm()
           persistAndPushPreview()

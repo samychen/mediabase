@@ -2,6 +2,7 @@
 import type { UiPanelDef, XMediaContext } from '../types.js'
 import { escHtml } from './lib/agent-md.js'
 import { fmtTimecode } from './lib/sync-math.js'
+import { setVisibleInterval, type VisibleIntervalHandle } from './lib/visible-interval.js'
 import {
   buildClipExportParams,
   buildMamReplayPayload,
@@ -97,7 +98,7 @@ const plugin: UiPanelDef = {
     let trimIn = 0
     let trimOut = 18
     const waveformCache = new Map<string, number[]>()
-    let exportPollTimer: ReturnType<typeof setInterval> | null = null
+    let exportPollTimer: VisibleIntervalHandle | null = null
 
     const saveClips = (): void => {
       try { localStorage.setItem(STORAGE_MAM, JSON.stringify(clips)) } catch { /* ignore */ }
@@ -398,7 +399,7 @@ const plugin: UiPanelDef = {
 
     const stopExportPoll = (): void => {
       if (exportPollTimer) {
-        clearInterval(exportPollTimer)
+        exportPollTimer.dispose()
         exportPollTimer = null
       }
     }
@@ -406,7 +407,7 @@ const plugin: UiPanelDef = {
     const pollClipExport = (jobId: string, outputLabel: string): void => {
       stopExportPoll()
       const statusEl = q<HTMLElement>('#mam-export-status')
-      exportPollTimer = setInterval(() => {
+      exportPollTimer = setVisibleInterval(() => {
         void (async () => {
           const st = await ctx.call<{
             running?: boolean

@@ -1,5 +1,6 @@
 import { e as escHtml } from "../assets/agent-md-C3TdGbiK.js";
 import { fmtTimecode } from "./lib/sync-math.js";
+import { s as setVisibleInterval } from "../assets/visible-interval-CLURG5pc.js";
 import "../assets/_lib-Bu1zt2Zh.js";
 function filterMamClips(clips, criteria = {}) {
   const q = (criteria.query ?? "").trim().toLowerCase();
@@ -503,14 +504,14 @@ const plugin = {
     };
     const stopExportPoll = () => {
       if (exportPollTimer) {
-        clearInterval(exportPollTimer);
+        exportPollTimer.dispose();
         exportPollTimer = null;
       }
     };
     const pollClipExport = (jobId, outputLabel) => {
       stopExportPoll();
       const statusEl = q("#mam-export-status");
-      exportPollTimer = setInterval(() => {
+      exportPollTimer = setVisibleInterval(() => {
         void (async () => {
           const st = await ctx.call("xmedia.clip.status", { jobId });
           if (st.error) {

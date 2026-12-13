@@ -200,8 +200,60 @@ async function main() {
   const delayBytes = statSync(delayOut).size
   if (delayBytes < 2048) throw new Error(`ProgramDelayRunner FLV too small: ${delayBytes}`)
 
+  // 5. ClipExport (archive_1080p hardware-first H.264 transcode -> MP4)
+  const clipOut = `${workDir}/clip_1080p.mp4`
+  const rClip = await new Promise((resolve, reject) => {
+    const child = spawn(bridgeBin, [], { stdio: ['pipe', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    let finished = false
+    let pollTimer = null
+    let killTimer = null
+    const done = (err, status) => {
+      if (finished) return
+      finished = true
+      if (pollTimer) clearInterval(pollTimer)
+      if (killTimer) clearTimeout(killTimer)
+      try { child.stdin.write('quit\n') } catch {}
+      setTimeout(() => {
+        try { child.kill('SIGKILL') } catch {}
+        if (err) reject(err)
+        else resolve({ status, stderr })
+      }, 100)
+    }
+    child.stderr.on('data', (d) => { stderr += d.toString() })
+    child.stdout.on('data', (d) => {
+      stdout += d.toString()
+      for (const l of stdout.trim().split('\n')) {
+        if (!l.startsWith('ok\t{')) continue
+        try {
+          const obj = JSON.parse(l.slice(3))
+          if (obj.jobId === 'e2e-clip' && obj.done === true) {
+            done(null, obj)
+            return
+          }
+        } catch {}
+      }
+    })
+    child.on('error', (e) => done(e))
+    child.stdin.write(
+      `clip.export\te2e-clip\t${JSON.stringify([sampleMp4])}\t${clipOut}\tarchive_1080p\t{"durationSec":1.0}\n`,
+    )
+    pollTimer = setInterval(() => {
+      try { child.stdin.write('clip.status\te2e-clip\n') } catch {}
+    }, 150)
+    killTimer = setTimeout(() => {
+      done(new Error(`Timeout waiting for e2e-clip; stderr=${stderr.slice(-400)}`))
+    }, 10000)
+  })
+  if (!rClip.status.ok) throw new Error(`ClipExport failed: ${rClip.status.error}`)
+  const clipBytes = statSync(clipOut).size
+  if (clipBytes < 4096) throw new Error(`ClipExport MP4 too small: ${clipBytes}`)
+  const clipHdr = readFileSync(clipOut).subarray(4, 8).toString('ascii')
+  if (clipHdr !== 'ftyp') throw new Error(`ClipExport output missing MP4 ftyp box: ${clipHdr}`)
+
   console.log(
-    `E2E-MEDIA OK: wav=${wavBuf.length}B (16kHz/1ch) | replay=${replayBytes}B | mix=${mixBytes}B | delay=${delayBytes}B`,
+    `E2E-MEDIA OK: wav=${wavBuf.length}B (16kHz/1ch) | replay=${replayBytes}B | mix=${mixBytes}B | delay=${delayBytes}B | clip1080p=${clipBytes}B`,
   )
 }
 
