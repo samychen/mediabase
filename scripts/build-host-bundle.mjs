@@ -65,6 +65,17 @@ if (existsSync(XMEDIA_ENTRY)) {
     { stdio: 'inherit' },
   )
 }
+const XMEDIA_OPS_AGENT_ENTRY = join(ROOT, 'product/xmedia/apps/cli/src/ops-agent.ts')
+if (existsSync(XMEDIA_OPS_AGENT_ENTRY)) {
+  execFileSync(
+    esbuildBin,
+    [XMEDIA_OPS_AGENT_ENTRY,
+      '--bundle', '--platform=node', '--format=cjs',
+      `--define:import.meta.url=${JSON.stringify(pathToFileURL(XMEDIA_OPS_AGENT_ENTRY).href)}`,
+      '--outfile=' + join(ROOT, 'build/xmedia-ops-agent.cjs'), '--log-level=warning'],
+    { stdio: 'inherit' },
+  )
+}
 execFileSync(
   esbuildBin,
   [join(ROOT, 'examples/plugins/hello.ts'),

@@ -29,6 +29,7 @@
     "build:xmedia:web": "pnpm --filter @xmedia/web run build && node product/xmedia/scripts/sync-whep.mjs",
     "create:xmedia:plugin": "node product/xmedia/scripts/create-plugin.mjs",
     "host:xmedia": "pnpm run build:xmedia:web && tsx product/xmedia/apps/cli/src/index.ts",
+    "ops:xmedia": "tsx product/xmedia/apps/cli/src/ops-agent.ts",
     "sync:whep": "node product/xmedia/scripts/sync-whep.mjs",
     "gen:protocol": "node product/xmedia/scripts/gen-protocol.mjs product/xmedia/protocol/contract.json product/xmedia/engine/src/xmedia_protocol.h",
     "verify:protocol": "node product/xmedia/scripts/verify-protocol.mjs",

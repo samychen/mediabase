@@ -125,7 +125,10 @@ function buildClosedRuntime(runtimeDir) {
     { stdio: 'inherit', cwd: REPO_ROOT },
   );
 
-  const opsAgentEntry = path.join(REPO_ROOT, 'packages/host/ops-agent/src/cli.ts');
+  const xmediaOpsAgentEntry = path.join(XMEDIA_ROOT, 'apps/cli/src/ops-agent.ts');
+  const opsAgentEntry = fs.existsSync(xmediaOpsAgentEntry)
+    ? xmediaOpsAgentEntry
+    : path.join(REPO_ROOT, 'packages/host/ops-agent/src/cli.ts');
   if (fs.existsSync(opsAgentEntry)) {
     execFileSync(
       esbuildBin,

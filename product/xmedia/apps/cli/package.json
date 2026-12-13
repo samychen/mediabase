@@ -16,6 +16,7 @@
     "@mediabase/engine-client": "^0.1.6",
     "@mediabase/log": "^0.1.6",
     "@mediabase/mcp": "^0.1.6",
+    "@mediabase/ops-agent": "^0.1.6",
     "@mediabase/ops-core": "^0.1.6",
     "@mediabase/plugins": "^0.1.6",
     "@mediabase/protocol": "^0.1.6",

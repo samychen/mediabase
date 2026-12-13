@@ -27,6 +27,12 @@ export interface OpsServiceOptions {
   launchdLabel?: string
   /** Log directory for launchd stdout/stderr (default: '/tmp/mediabase-ops-agent'). */
   logDir?: string
+  /** Optional node ID written into launchd plist / env template. */
+  nodeId?: string
+  /** Optional shared auth token written into launchd plist / env template. */
+  token?: string
+  /** Optional extra environment variables written into launchd plist / env template. */
+  extraEnv?: Record<string, string>
 }
 
 export interface WrittenServiceFiles {
@@ -91,6 +97,15 @@ export function renderLaunchdPlist(options: OpsServiceOptions): string {
   const host = options.serverHost ?? '127.0.0.1'
   const port = String(options.serverPort ?? 9443)
 
+  const envEntries: Array<[string, string]> = [
+    ['OPS_SERVER_HOST', host],
+    ['OPS_SERVER_PORT', port],
+    ['OPS_METRICS', '1'],
+    ...(options.nodeId ? [['OPS_NODE_ID', options.nodeId] as [string, string]] : []),
+    ...(options.token ? [['OPS_TOKEN', options.token] as [string, string]] : []),
+    ...Object.entries(options.extraEnv ?? {}),
+  ]
+
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -107,10 +122,10 @@ export function renderLaunchdPlist(options: OpsServiceOptions): string {
     `  <string>${xmlEscape(workingDir)}</string>`,
     '  <key>EnvironmentVariables</key>',
     '  <dict>',
-    '    <key>OPS_SERVER_HOST</key>',
-    `    <string>${xmlEscape(host)}</string>`,
-    '    <key>OPS_SERVER_PORT</key>',
-    `    <string>${xmlEscape(port)}</string>`,
+    ...envEntries.flatMap(([k, v]) => [
+      `    <key>${xmlEscape(k)}</key>`,
+      `    <string>${xmlEscape(v)}</string>`,
+    ]),
     '  </dict>',
     '  <key>RunAtLoad</key>',
     '  <true/>',
@@ -129,21 +144,24 @@ export function renderLaunchdPlist(options: OpsServiceOptions): string {
 /**
  * Render an environment configuration template for @mediabase/ops-agent.
  */
-export function renderEnvTemplate(options: Pick<OpsServiceOptions, 'serverHost' | 'serverPort'> = {}): string {
+export function renderEnvTemplate(
+  options: Pick<OpsServiceOptions, 'serverHost' | 'serverPort' | 'nodeId' | 'token' | 'extraEnv'> = {},
+): string {
   const host = options.serverHost ?? '127.0.0.1'
   const port = options.serverPort ?? 9443
   return [
     '# Mediabase Ops Agent configuration',
     `OPS_SERVER_HOST=${host}`,
     `OPS_SERVER_PORT=${port}`,
-    '# OPS_NODE_ID=node-01',
-    '# OPS_TOKEN=replace-with-shared-token',
+    options.nodeId ? `OPS_NODE_ID=${options.nodeId}` : '# OPS_NODE_ID=node-01',
+    options.token ? `OPS_TOKEN=${options.token}` : '# OPS_TOKEN=replace-with-shared-token',
     '# OPS_TLS=1',
     '# OPS_TLS_CA=/etc/mediabase/certs/ca.pem',
     '# OPS_TLS_CERT=/etc/mediabase/certs/agent.pem',
     '# OPS_TLS_KEY=/etc/mediabase/certs/agent-key.pem',
     'OPS_METRICS=1',
     'OPS_METRICS_INTERVAL_MS=5000',
+    ...Object.entries(options.extraEnv ?? {}).map(([k, v]) => `${k}=${v}`),
     '',
   ].join('\n')
 }

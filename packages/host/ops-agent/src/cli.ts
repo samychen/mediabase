@@ -5,6 +5,8 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  createPortForwardChannelHandler,
+  createTerminalChannelHandler,
   OpsAgent,
   renderEnvTemplate,
   renderLaunchdPlist,
@@ -26,6 +28,8 @@ const defaultEntry = path.resolve(fileURLToPath(import.meta.url))
 const agentEntry = getFlagValue('--agent-entry') || defaultEntry
 const nodeBin = getFlagValue('--node-bin') || process.execPath
 const serviceName = getFlagValue('--service-name') || 'mediabase-ops-agent'
+const token = getFlagValue('--token') || process.env['OPS_TOKEN']
+const nodeId = getFlagValue('--node-id') || process.env['OPS_NODE_ID']
 
 if (argv.includes('--help') || argv.includes('-h')) {
   console.log(`Mediabase Ops Agent
@@ -43,47 +47,52 @@ Options:
   --agent-entry <path>                    Agent script/bundle path
   --server-host <host>                    Gateway host (default: 127.0.0.1)
   --server-port <port>                    Gateway port (default: 9443)
+  --node-id <id>                          Node identifier (or OPS_NODE_ID)
+  --token <secret>                        Shared auth token (or OPS_TOKEN)
 `)
   process.exit(0)
 }
 
+const serviceOpts = {
+  serviceName,
+  nodeBin,
+  agentEntry,
+  serverHost: host,
+  serverPort: port,
+  ...(nodeId ? { nodeId } : {}),
+  ...(token ? { token } : {}),
+}
+
 if (argv.includes('--print-systemd')) {
-  process.stdout.write(renderSystemdUnit({ serviceName, nodeBin, agentEntry, serverHost: host, serverPort: port }))
+  process.stdout.write(renderSystemdUnit(serviceOpts))
   process.exit(0)
 }
 
 if (argv.includes('--print-launchd')) {
-  process.stdout.write(renderLaunchdPlist({ serviceName, nodeBin, agentEntry, serverHost: host, serverPort: port }))
+  process.stdout.write(renderLaunchdPlist(serviceOpts))
   process.exit(0)
 }
 
 if (argv.includes('--print-env')) {
-  process.stdout.write(renderEnvTemplate({ serverHost: host, serverPort: port }))
+  process.stdout.write(renderEnvTemplate(serviceOpts))
   process.exit(0)
 }
 
 const installDir = getFlagValue('--install-service')
 if (installDir) {
   const platform = process.platform === 'darwin' ? 'darwin' : 'linux'
-  const written = writeServiceFiles(path.resolve(installDir), platform, {
-    serviceName,
-    nodeBin,
-    agentEntry,
-    serverHost: host,
-    serverPort: port,
-  })
+  const written = writeServiceFiles(path.resolve(installDir), platform, serviceOpts)
   console.log(`[ops-agent] wrote ${platform} service manifest: ${written.unitPath}`)
   console.log(`[ops-agent] wrote env template: ${written.envPath}`)
   process.exit(0)
 }
 
-const token = process.env['OPS_TOKEN']
-const nodeId = process.env['OPS_NODE_ID']
 const useTls = process.env['OPS_TLS'] === '1' || process.env['OPS_TLS'] === 'true'
 
 const agent = new OpsAgent({
   host,
   port,
+  capabilities: ['heartbeat', 'mux', 'metrics', 'terminal', 'portfwd'],
   ...(nodeId ? { nodeId } : {}),
   ...(token ? { token } : {}),
   metrics: {
@@ -98,6 +107,9 @@ const agent = new OpsAgent({
     rejectUnauthorized: process.env['OPS_TLS_INSECURE'] !== '1',
   },
 })
+
+agent.registerChannelHandler('terminal', createTerminalChannelHandler())
+agent.registerChannelHandler('portfwd', createPortForwardChannelHandler())
 
 agent.on('connected', ({ sessionId }: { sessionId: string }) => {
   console.log(`[ops-agent] connected as ${agent.id} (session=${sessionId}) -> ${useTls ? 'tls' : 'tcp'}://${host}:${port}`)
