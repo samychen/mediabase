@@ -11,6 +11,7 @@ import {
 } from './lib/conf.js'
 import { fmtClock, fmtDay } from './lib/_lib.js'
 import { escHtml } from './lib/replay-tools.js'
+import { setVisibleInterval } from './lib/visible-interval.js'
 import type { UiPanelDef } from '../types.ts'
 
 const TOKEN_SOON_MS = 10 * 60 * 1000
@@ -177,9 +178,9 @@ const plugin: UiPanelDef = {
     $id('eng-refresh').addEventListener('click', () => { void refreshEngine() })
     const isVisible = (): boolean =>
       document.visibilityState === 'visible' && ctx.activeView?.() === 'mtxconfig'
-    setInterval(() => {
+    setVisibleInterval(() => {
       if (isVisible()) void refreshEngine()
-    }, 10_000)
+    }, 10_000, { catchUpOnVisible: false })
     ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
       if (id === 'mtxconfig') void refreshEngine()
     })

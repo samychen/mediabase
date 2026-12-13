@@ -1,5 +1,6 @@
-// mse.ts — fMP4 Media Source Extensions playback powered by mp4box.js.
-import MP4Box, { type MP4BoxArrayBuffer, type MP4BoxInfo } from 'mp4box'
+// mse.ts — fMP4 Media Source Extensions playback with fast native ISO-BMFF parser
+// and lazy-loaded mp4box.js fallback for exotic codecs (AV1/VP9/Opus).
+import type { MP4BoxArrayBuffer, MP4BoxInfo } from 'mp4box'
 
 export type MseState = 'opening' | 'playing' | 'ended' | 'error'
 
@@ -129,11 +130,10 @@ function fallbackCodecString(init: Uint8Array, moovStart: number, moovEnd: numbe
 }
 
 /**
- * Parse an fMP4 init segment via mp4box.js (supporting H.264/HEVC/AV1/VP9 + AAC/Opus),
- * falling back to direct ISO-BMFF box inspection if needed.
- * Returns:
+ * Synchronously parse an fMP4 init segment via zero-dependency ISO-BMFF box inspection
+ * (H.264 / HEVC + AAC). Returns:
  *   string    — exact `video/mp4; codecs="…"`
- *   null      — init complete but no recognizable video codec
+ *   null      — init complete but no recognizable video codec (caller may use mp4box fallback)
  *   undefined — init segment not yet fully buffered
  */
 export function fmp4CodecString(init: Uint8Array): string | null | undefined {
@@ -141,8 +141,16 @@ export function fmp4CodecString(init: Uint8Array): string | null | undefined {
   if (ftyp === null) return undefined
   const moov = findBox(init, 0, init.length, ['moov'])
   if (moov === null || moov.partial) return undefined
+  return fallbackCodecString(init, moov.start, moov.end)
+}
 
+/**
+ * Async fallback using dynamically imported `mp4box` for non-H.264/HEVC tracks (AV1/VP9/Opus).
+ */
+async function parseCodecWithMp4Box(init: Uint8Array): Promise<string | null> {
   try {
+    const mod = await import('mp4box')
+    const MP4Box = mod.default
     const mp4 = MP4Box.createFile(false)
     let info: MP4BoxInfo | null = null
     mp4.onReady = (parsed) => {
@@ -162,10 +170,9 @@ export function fmp4CodecString(init: Uint8Array): string | null | undefined {
       }
     }
   } catch {
-    // Fall back to manual box inspection below.
+    // Ignore mp4box parse/load errors and fall back to generic video/mp4.
   }
-
-  return fallbackCodecString(init, moov.start, moov.end)
+  return null
 }
 
 const MAX_INIT_SCAN = 256 * 1024
@@ -615,6 +622,10 @@ export class MsePlayer {
           if (chunk.value) head = concat(head, chunk.value)
         }
         if (!isOpen()) return
+        if (mime === null && head.length > 0) {
+          mime = await parseCodecWithMp4Box(head)
+          if (!isOpen()) return
+        }
         const finalMime = typeof mime === 'string' ? mime : 'video/mp4'
         if (!MediaSource.isTypeSupported(finalMime)) {
           this.fail(new Error(`browser cannot play ${finalMime}`))

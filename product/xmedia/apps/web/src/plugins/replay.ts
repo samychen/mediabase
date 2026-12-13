@@ -14,6 +14,7 @@ import {
   instantReplayTargetMs,
   type PlaybackEntry,
 } from './lib/sync-math.js'
+import { setVisibleInterval } from './lib/visible-interval.js'
 import type { UiPanelDef } from '../types.ts'
 
 type ReplayTransition = 'cut' | 'dissolve'
@@ -1530,8 +1531,8 @@ const plugin: UiPanelDef = {
       }
     })
 
-    setInterval(() => {
-      if (document.visibilityState !== 'visible' || ctx.activeView?.() !== 'replay') return
+    setVisibleInterval(() => {
+      if (ctx.activeView?.() !== 'replay') return
       void ctx.call<{ playlist?: ReplayPlaylistState }>('mediamtx.replay.playlist.get').then((res) => {
         if (res && 'playlist' in res && res.playlist && res.playlist.revision !== playlist.revision) {
           applyPlaylistState(res.playlist)

@@ -122,6 +122,7 @@ add_executable(xmedia-bridge
   src/replay_playout.cc
   src/replay_playout.h
   src/sandbox.cc
+  src/video_encoder_helper.h
   src/xmedia_protocol.h)
 target_link_libraries(xmedia-bridge PRIVATE ${XMEDIA_BRIDGE_LIBS})
 if(DEFINED FFmpeg_INCLUDE_DIRS)

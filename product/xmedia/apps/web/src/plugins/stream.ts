@@ -3,6 +3,7 @@ import { MiniChart } from './lib/mini-chart.js'
 import { escHtml, pushPlaybackToLive } from './lib/replay-tools.js'
 import { BitrateTracker, evaluatePathHealth, healthBadgeClass } from './lib/stream-health.js'
 import { encodeSyncPayload, type PlaybackEntry } from './lib/sync-math.js'
+import { setVisibleInterval, type VisibleIntervalHandle } from './lib/visible-interval.js'
 import type { UiPanelDef } from '../types.ts'
 
 const $id = <T extends HTMLElement = HTMLElement>(root: HTMLElement, id: string): T =>
@@ -104,7 +105,7 @@ const plugin: UiPanelDef = {
     const bitrateTracker = new BitrateTracker(8)
 
     let charts: Record<string, MiniChart> = {}
-    let sessionDetailTimer: ReturnType<typeof setInterval> | null = null
+    let sessionDetailTimer: VisibleIntervalHandle | null = null
     let selectedPath: string | null = null
     let currentEntries: PlaybackEntry[] = []
     let activeTab: StreamSubTab = 'paths'
@@ -875,7 +876,7 @@ const plugin: UiPanelDef = {
       $id(el, 'session-list').style.display = ''
       $id(el, 'session-detail').style.display = 'none'
       $id(el, 'session-detail-title').textContent = ''
-      if (sessionDetailTimer !== null) { clearInterval(sessionDetailTimer); sessionDetailTimer = null }
+      if (sessionDetailTimer !== null) { sessionDetailTimer.dispose(); sessionDetailTimer = null }
     }
 
     const isStreamVisible = (): boolean =>
@@ -888,15 +889,17 @@ const plugin: UiPanelDef = {
       $id(el, 'session-detail').style.display = ''
       $id(el, 'session-detail-title').textContent = ` · ${sess.kind} · ${sess.path ?? '—'} · ${sess.remoteAddr ?? '—'}`
       $id(el, 'sess-info').textContent = JSON.stringify(sess, null, 2)
-      if (sessionDetailTimer !== null) clearInterval(sessionDetailTimer)
-      sessionDetailTimer = setInterval(async () => {
+      if (sessionDetailTimer !== null) sessionDetailTimer.dispose()
+      sessionDetailTimer = setVisibleInterval(() => {
         if (!isStreamVisible()) return
-        try {
-          const sessions = await call<{ sessions?: SessionInfo[] }>('mediamtx.sessions.list')
-          const updated = (sessions?.sessions ?? []).find((s) => s.id === sess.id)
-          if (updated) $id(el, 'sess-info').textContent = JSON.stringify(updated, null, 2)
-          else backToSessionList()
-        } catch { /* ignore */ }
+        void (async () => {
+          try {
+            const sessions = await call<{ sessions?: SessionInfo[] }>('mediamtx.sessions.list')
+            const updated = (sessions?.sessions ?? []).find((s) => s.id === sess.id)
+            if (updated) $id(el, 'sess-info').textContent = JSON.stringify(updated, null, 2)
+            else backToSessionList()
+          } catch { /* ignore */ }
+        })()
       }, 2000)
     }
 
@@ -1306,21 +1309,23 @@ const plugin: UiPanelDef = {
     initCharts()
     let pollTick = 0
     void refreshAll().then(() => {
-      setInterval(async () => {
+      setVisibleInterval(() => {
         if (!isStreamVisible()) return
-        pollTick += 1
-        if (!mtxOnline) {
-          await refreshMtx()
-          if (mtxOnline) await refreshAll()
-          return
-        }
-        if (pollTick % 3 === 0) {
-          await refreshAll()
-        } else {
-          await Promise.allSettled([refreshPaths(), refreshSessions(), refreshDelays()])
-          await refreshMetrics()
-        }
-      }, 4000)
+        void (async () => {
+          pollTick += 1
+          if (!mtxOnline) {
+            await refreshMtx()
+            if (mtxOnline) await refreshAll()
+            return
+          }
+          if (pollTick % 3 === 0) {
+            await refreshAll()
+          } else {
+            await Promise.allSettled([refreshPaths(), refreshSessions(), refreshDelays()])
+            await refreshMetrics()
+          }
+        })()
+      }, 4000, { catchUpOnVisible: false })
     })
     ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
       if (id === 'stream') {

@@ -1,9 +1,10 @@
 import { startWhep, nativeHlsSupported } from "../whep.js";
 import { e as escHtml } from "../assets/agent-md-C3TdGbiK.js";
-import { i as isHlsSupported, s as startHls } from "../assets/hls-CrnxfxQA.js";
+import { i as isHlsSupported, s as startHls } from "../assets/hls-DDIHzLDG.js";
 import { d as diagnoseLiveError } from "../assets/live-diagnose-HnannHsp.js";
 import { M as MiniChart } from "../assets/mini-chart-CfyW60J7.js";
-import "../assets/hls-DEoHuuT4.js";
+import { s as setVisibleInterval } from "../assets/visible-interval-CLURG5pc.js";
+import "../assets/preload-helper-BbOs9S9B.js";
 const DEFAULT_OVERLAY_CONFIG = {
   enabled: false,
   mode: "builtin-ograf",
@@ -2766,7 +2767,7 @@ const plugin = {
           consecutiveAutoRepublishFailures += 1;
           if (isAutoRepublish || consecutiveAutoRepublishFailures >= 2) {
             if (statusTimer !== null) {
-              clearInterval(statusTimer);
+              statusTimer.dispose();
               statusTimer = null;
             }
             note("片源过短或推流在首帧接通前已结束，已停止自动重推。请更换较长片源或检查输入源后重新「开播」。", true);
@@ -2826,7 +2827,7 @@ const plugin = {
         if (!activePath) {
           renderPublishState({ running: false, done: false });
           if (statusTimer !== null) {
-            clearInterval(statusTimer);
+            statusTimer.dispose();
             statusTimer = null;
           }
           return null;
@@ -2854,7 +2855,7 @@ const plugin = {
         $("live-metric").textContent = `${activePath} · 已下线`;
         $("stop").style.display = "none";
         if (statusTimer !== null) {
-          clearInterval(statusTimer);
+          statusTimer.dispose();
           statusTimer = null;
         }
         monitor.updateCharts(null);
@@ -2887,7 +2888,7 @@ const plugin = {
       renderPublishState(value);
       if (value.done && !value.ok && !value.running) {
         if (statusTimer !== null) {
-          clearInterval(statusTimer);
+          statusTimer.dispose();
           statusTimer = null;
         }
         note(`推流已中断：${value.error || "编码/写包失败"}。请重新开播。`, true);
@@ -2901,7 +2902,7 @@ const plugin = {
         if (!value.running && value.done && value.ok) {
           if (!loopIntent || currentJobKind !== "publish") {
             if (statusTimer !== null) {
-              clearInterval(statusTimer);
+              statusTimer.dispose();
               statusTimer = null;
             }
             wantPlaying = false;
@@ -2926,7 +2927,7 @@ const plugin = {
           return value;
         }
         if (!value.running && !value.done && statusTimer !== null) {
-          clearInterval(statusTimer);
+          statusTimer.dispose();
           statusTimer = null;
         }
       }
@@ -2934,10 +2935,10 @@ const plugin = {
     };
     const restartStatusTimer = () => {
       if (statusTimer !== null) {
-        clearInterval(statusTimer);
+        statusTimer.dispose();
         statusTimer = null;
       }
-      if (cfg.monitor.enabled) statusTimer = setInterval(() => {
+      if (cfg.monitor.enabled) statusTimer = setVisibleInterval(() => {
         void refreshPublish();
       }, cfg.monitor.interval);
     };
@@ -2995,7 +2996,7 @@ const plugin = {
         } else {
           note(`ABR ${results.length} 路任务已启动，正在接通画面…`, false);
         }
-        if (statusTimer === null) statusTimer = setInterval(() => {
+        if (statusTimer === null) statusTimer = setVisibleInterval(() => {
           void refreshPublish();
         }, cfg.monitor.interval);
         await watch();
@@ -3005,7 +3006,7 @@ const plugin = {
         const started = await startPublish();
         if (started && !started.error) {
           pushStudioEvent("live", "LIVE", "开始推流", input);
-          if (statusTimer === null) statusTimer = setInterval(() => {
+          if (statusTimer === null) statusTimer = setVisibleInterval(() => {
             void refreshPublish();
           }, cfg.monitor.interval);
           await watch();
@@ -3119,7 +3120,7 @@ const plugin = {
           renderUrls();
         }
         if (statusTimer === null && cfg.monitor.enabled) {
-          statusTimer = setInterval(() => {
+          statusTimer = setVisibleInterval(() => {
             void refreshPublish();
           }, cfg.monitor.interval);
         }
@@ -3452,7 +3453,7 @@ const plugin = {
       }
       renderStreamPills();
       if (statusTimer === null && cfg.monitor.enabled) {
-        statusTimer = setInterval(() => {
+        statusTimer = setVisibleInterval(() => {
           void refreshPublish();
         }, cfg.monitor.interval);
       }
@@ -3618,7 +3619,7 @@ const plugin = {
         if (!isRunning) {
           wantPlaying = false;
           if (statusTimer !== null) {
-            clearInterval(statusTimer);
+            statusTimer.dispose();
             statusTimer = null;
           }
           stopViewer();
@@ -3630,7 +3631,7 @@ const plugin = {
           return;
         }
         if (statusTimer === null && cfg.monitor.enabled) {
-          statusTimer = setInterval(() => {
+          statusTimer = setVisibleInterval(() => {
             void refreshPublish();
           }, cfg.monitor.interval);
         }
@@ -3643,7 +3644,7 @@ const plugin = {
       if (clk) clk.textContent = fmtClock(Date.now());
     };
     updateTlClock();
-    setInterval(updateTlClock, 1e3);
+    setVisibleInterval(updateTlClock, 1e3);
     toggleWatermarkPanel();
     syncCustomInputs();
     monitor.initCharts();
@@ -3690,7 +3691,7 @@ const plugin = {
       syncLoopIntent();
       const status = await refreshPublish();
       if (status && !status.error && status.running) {
-        if (statusTimer === null) statusTimer = setInterval(() => {
+        if (statusTimer === null) statusTimer = setVisibleInterval(() => {
           void refreshPublish();
         }, cfg.monitor.interval);
         await watch();
@@ -3701,7 +3702,7 @@ const plugin = {
           currentJobKind = firstLive.kind === "compose" ? "compose" : firstLive.kind === "external" ? "external" : "publish";
           const watchPath = poolPathOf(firstLive);
           if (statusTimer === null && cfg.monitor.enabled) {
-            statusTimer = setInterval(() => {
+            statusTimer = setVisibleInterval(() => {
               void refreshPublish();
             }, cfg.monitor.interval);
           }
@@ -3717,12 +3718,12 @@ const plugin = {
           }
         }
       }
-      setInterval(() => {
+      setVisibleInterval(() => {
         if (isLiveVisible()) void checkMtx();
-      }, 5e3);
-      setInterval(() => {
+      }, 5e3, { catchUpOnVisible: false });
+      setVisibleInterval(() => {
         if (isLiveVisible()) void refreshPool();
-      }, 2500);
+      }, 2500, { catchUpOnVisible: false });
       ctx.on("xmedia:view-activated", ({ id }) => {
         if (id === "live") {
           void checkMtx();

@@ -10,6 +10,7 @@ import {
   type JobFilter,
   type PublishJobLike,
 } from './lib/monitor-helpers.js'
+import { setVisibleInterval, type VisibleIntervalHandle } from './lib/visible-interval.js'
 import type { UiPanelDef } from '../types.ts'
 
 interface BakeStatus {
@@ -312,7 +313,7 @@ const plugin: UiPanelDef = {
 
     // ---- Tab 2: HTML 离屏烘焙 ----
     let bakeJobId: string | null = null
-    let bakeTimer: ReturnType<typeof setInterval> | null = null
+    let bakeTimer: VisibleIntervalHandle | null = null
     let lastBakeOutputPath = ''
 
     $id('bake-presets').addEventListener('click', (event) => {
@@ -360,9 +361,9 @@ const plugin: UiPanelDef = {
         attachBakeVideo(value.url)
         lastBakeOutputPath = (typeof value.output === 'string' && value.output.trim()) || $id<HTMLInputElement>('bake-out').value.trim()
         $id('bake-send-live').style.display = lastBakeOutputPath ? '' : 'none'
-        if (bakeTimer !== null) { clearInterval(bakeTimer); bakeTimer = null }
+        if (bakeTimer !== null) { bakeTimer.dispose(); bakeTimer = null }
       } else if (value && !value.error && value.done && bakeTimer !== null) {
-        clearInterval(bakeTimer); bakeTimer = null
+        bakeTimer.dispose(); bakeTimer = null
       }
       return value
     }
@@ -406,7 +407,7 @@ const plugin: UiPanelDef = {
         $id('bake-send-live').style.display = 'none'
         $id('bake-video').style.display = 'none'
         renderBakeState({ ...result, url: '' })
-        if (bakeTimer === null) bakeTimer = setInterval(() => { void refreshBake() }, 1000)
+        if (bakeTimer === null) bakeTimer = setVisibleInterval(() => { void refreshBake() }, 1000)
       }
     })
 
@@ -428,9 +429,9 @@ const plugin: UiPanelDef = {
       document.visibilityState === 'visible' && ctx.activeView?.() === 'monitor' && activeSubTab === 'transcode'
 
     void refreshJobs()
-    setInterval(() => {
+    setVisibleInterval(() => {
       if (isTranscodeVisible()) void refreshJobs()
-    }, 1000)
+    }, 1000, { catchUpOnVisible: false })
     ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
       if (id === 'monitor' && activeSubTab === 'transcode') void refreshJobs()
     })

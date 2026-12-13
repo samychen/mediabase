@@ -41,6 +41,7 @@ import {
 } from './lib/live-settings.js'
 import { ensureLiveStudioStyles, fmtClock, type StudioEvent, type StudioEventKind } from './lib/live-studio.js'
 import { adjustOverlayScore, buildOverlayDataPayload, resolveOverlayUrl } from './lib/overlay-state.js'
+import { setVisibleInterval, type VisibleIntervalHandle } from './lib/visible-interval.js'
 import type { UiPanelDef } from '../types.ts'
 
 const plugin: UiPanelDef = {
@@ -59,7 +60,7 @@ const plugin: UiPanelDef = {
     let viewers: ViewersInfo | null = null
     let whep: { pc?: RTCPeerConnection; close: () => Promise<void> | void } | null = null
     let hlsHandle: HlsHandle | null = null
-    let statusTimer: ReturnType<typeof setInterval> | null = null
+    let statusTimer: VisibleIntervalHandle | null = null
     let playbackError = ''
     let watchSeq = 0
     let currentJobId: string | null = null
@@ -921,7 +922,7 @@ const plugin: UiPanelDef = {
         if (streamEnded && loopIntent && !external) {
           consecutiveAutoRepublishFailures += 1
           if (isAutoRepublish || consecutiveAutoRepublishFailures >= 2) {
-            if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+            if (statusTimer !== null) { statusTimer.dispose(); statusTimer = null }
             note('片源过短或推流在首帧接通前已结束，已停止自动重推。请更换较长片源或检查输入源后重新「开播」。', true)
             return false
           }
@@ -977,7 +978,7 @@ const plugin: UiPanelDef = {
         const activePath = viewers?.path || ''
         if (!activePath) {
           renderPublishState({ running: false, done: false })
-          if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+          if (statusTimer !== null) { statusTimer.dispose(); statusTimer = null }
           return null
         }
         const stats = await call<{ online?: boolean; inboundBytes?: number; outboundBytes?: number; readerCount?: number }>('xmedia.media.stats', { path: activePath })
@@ -1002,7 +1003,7 @@ const plugin: UiPanelDef = {
         $('live-progress').style.width = '0%'
         $('live-metric').textContent = `${activePath} · 已下线`
         $('stop').style.display = 'none'
-        if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+        if (statusTimer !== null) { statusTimer.dispose(); statusTimer = null }
         monitor.updateCharts(null)
         return { kind: 'external', running: false, done: true, ok: true }
       }
@@ -1032,7 +1033,7 @@ const plugin: UiPanelDef = {
       }
       renderPublishState(value)
       if (value.done && !value.ok && !value.running) {
-        if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+        if (statusTimer !== null) { statusTimer.dispose(); statusTimer = null }
         note(`推流已中断：${value.error || '编码/写包失败'}。请重新开播。`, true)
         return value
       }
@@ -1043,7 +1044,7 @@ const plugin: UiPanelDef = {
         }
         if (!value.running && value.done && value.ok) {
           if (!loopIntent || currentJobKind !== 'publish') {
-            if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+            if (statusTimer !== null) { statusTimer.dispose(); statusTimer = null }
             wantPlaying = false
             stopViewer()
             note(currentJobKind === 'compose' ? '包装合成推流已结束。' : '片源已播完（未开启循环推流）。如需反复播放，请勾选「循环推流」后重新开播。', false)
@@ -1057,15 +1058,15 @@ const plugin: UiPanelDef = {
           return value
         }
         if (!value.running && !value.done && statusTimer !== null) {
-          clearInterval(statusTimer); statusTimer = null
+          statusTimer.dispose(); statusTimer = null
         }
       }
       return value
     }
 
     const restartStatusTimer = (): void => {
-      if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
-      if (cfg.monitor.enabled) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+      if (statusTimer !== null) { statusTimer.dispose(); statusTimer = null }
+      if (cfg.monitor.enabled) statusTimer = setVisibleInterval(() => { void refreshPublish() }, cfg.monitor.interval)
     }
 
     const ensureMtxReady = async (): Promise<boolean> => {
@@ -1119,7 +1120,7 @@ const plugin: UiPanelDef = {
         } else {
           note(`ABR ${results.length} 路任务已启动，正在接通画面…`, false)
         }
-        if (statusTimer === null) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+        if (statusTimer === null) statusTimer = setVisibleInterval(() => { void refreshPublish() }, cfg.monitor.interval)
         await watch()
         void refreshPool()
         void restreamCtrl.startEnabledRestreams()
@@ -1127,7 +1128,7 @@ const plugin: UiPanelDef = {
         const started = await startPublish()
         if (started && !started.error) {
           pushStudioEvent('live', 'LIVE', '开始推流', input)
-          if (statusTimer === null) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+          if (statusTimer === null) statusTimer = setVisibleInterval(() => { void refreshPublish() }, cfg.monitor.interval)
           await watch()
           void restreamCtrl.startEnabledRestreams()
         }
@@ -1223,7 +1224,7 @@ const plugin: UiPanelDef = {
         const v = await call<ViewersInfo>('xmedia.publish.viewers', { path: watchPath })
         if (v && !v.error) { viewers = v; renderUrls() }
         if (statusTimer === null && cfg.monitor.enabled) {
-          statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+          statusTimer = setVisibleInterval(() => { void refreshPublish() }, cfg.monitor.interval)
         }
         void watch(watchPath)
         void refreshPublish()
@@ -1462,7 +1463,7 @@ const plugin: UiPanelDef = {
       }
       renderStreamPills()
       if (statusTimer === null && cfg.monitor.enabled) {
-        statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+        statusTimer = setVisibleInterval(() => { void refreshPublish() }, cfg.monitor.interval)
       }
       void (async () => {
         await watch(path)
@@ -1624,7 +1625,7 @@ const plugin: UiPanelDef = {
         if (v && !v.error) { viewers = v; renderUrls() }
         if (!isRunning) {
           wantPlaying = false
-          if (statusTimer !== null) { clearInterval(statusTimer); statusTimer = null }
+          if (statusTimer !== null) { statusTimer.dispose(); statusTimer = null }
           stopViewer()
           setBadge('未就绪', 'cancel')
           $('live-progress').style.width = '0%'
@@ -1634,7 +1635,7 @@ const plugin: UiPanelDef = {
           return
         }
         if (statusTimer === null && cfg.monitor.enabled) {
-          statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+          statusTimer = setVisibleInterval(() => { void refreshPublish() }, cfg.monitor.interval)
         }
         await watch(watchPath)
         await refreshPublish()
@@ -1646,7 +1647,7 @@ const plugin: UiPanelDef = {
       if (clk) clk.textContent = fmtClock(Date.now())
     }
     updateTlClock()
-    setInterval(updateTlClock, 1000)
+    setVisibleInterval(updateTlClock, 1000)
 
     toggleWatermarkPanel()
     syncCustomInputs()
@@ -1694,7 +1695,7 @@ const plugin: UiPanelDef = {
       syncLoopIntent()
       const status = await refreshPublish()
       if (status && !status.error && status.running) {
-        if (statusTimer === null) statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+        if (statusTimer === null) statusTimer = setVisibleInterval(() => { void refreshPublish() }, cfg.monitor.interval)
         await watch()
       } else {
         const firstLive = lastPoolRows.find((r) => r.running)
@@ -1703,7 +1704,7 @@ const plugin: UiPanelDef = {
           currentJobKind = firstLive.kind === 'compose' ? 'compose' : firstLive.kind === 'external' ? 'external' : 'publish'
           const watchPath = poolPathOf(firstLive)
           if (statusTimer === null && cfg.monitor.enabled) {
-            statusTimer = setInterval(() => { void refreshPublish() }, cfg.monitor.interval)
+            statusTimer = setVisibleInterval(() => { void refreshPublish() }, cfg.monitor.interval)
           }
           renderStreamPills()
           if (watchPath && watchPath !== '—') {
@@ -1714,12 +1715,12 @@ const plugin: UiPanelDef = {
           }
         }
       }
-      setInterval(() => {
+      setVisibleInterval(() => {
         if (isLiveVisible()) void checkMtx()
-      }, 5000)
-      setInterval(() => {
+      }, 5000, { catchUpOnVisible: false })
+      setVisibleInterval(() => {
         if (isLiveVisible()) void refreshPool()
-      }, 2500)
+      }, 2500, { catchUpOnVisible: false })
       ctx.on<{ id?: string }>('xmedia:view-activated', ({ id }) => {
         if (id === 'live') {
           void checkMtx()

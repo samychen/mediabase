@@ -5,6 +5,7 @@ import { t as tracksSummary, c as fmtBytes, b as fmtDur, f as fmtDay, a as fmtCl
 import { M as MiniChart } from "../assets/mini-chart-CfyW60J7.js";
 import { p as pushPlaybackToLive, e as escHtml } from "../assets/replay-tools-C0Y7udJE.js";
 import { encodeSyncPayload } from "./lib/sync-math.js";
+import { s as setVisibleInterval } from "../assets/visible-interval-CLURG5pc.js";
 class BitrateTracker {
   constructor(maxSamples = 8) {
     __publicField(this, "maxSamples");
@@ -890,7 +891,7 @@ ${rows.join("\n")}` : "";
       $id(el, "session-detail").style.display = "none";
       $id(el, "session-detail-title").textContent = "";
       if (sessionDetailTimer !== null) {
-        clearInterval(sessionDetailTimer);
+        sessionDetailTimer.dispose();
         sessionDetailTimer = null;
       }
     };
@@ -905,16 +906,18 @@ ${rows.join("\n")}` : "";
       $id(el, "session-detail").style.display = "";
       $id(el, "session-detail-title").textContent = ` · ${sess.kind} · ${sess.path ?? "—"} · ${sess.remoteAddr ?? "—"}`;
       $id(el, "sess-info").textContent = JSON.stringify(sess, null, 2);
-      if (sessionDetailTimer !== null) clearInterval(sessionDetailTimer);
-      sessionDetailTimer = setInterval(async () => {
+      if (sessionDetailTimer !== null) sessionDetailTimer.dispose();
+      sessionDetailTimer = setVisibleInterval(() => {
         if (!isStreamVisible()) return;
-        try {
-          const sessions = await call("mediamtx.sessions.list");
-          const updated = ((sessions == null ? void 0 : sessions.sessions) ?? []).find((s) => s.id === sess.id);
-          if (updated) $id(el, "sess-info").textContent = JSON.stringify(updated, null, 2);
-          else backToSessionList();
-        } catch {
-        }
+        void (async () => {
+          try {
+            const sessions = await call("mediamtx.sessions.list");
+            const updated = ((sessions == null ? void 0 : sessions.sessions) ?? []).find((s) => s.id === sess.id);
+            if (updated) $id(el, "sess-info").textContent = JSON.stringify(updated, null, 2);
+            else backToSessionList();
+          } catch {
+          }
+        })();
       }, 2e3);
     };
     let editingAlertIndex = null;
@@ -1356,21 +1359,23 @@ ${rows.join("\n")}` : "";
     initCharts();
     let pollTick = 0;
     void refreshAll().then(() => {
-      setInterval(async () => {
+      setVisibleInterval(() => {
         if (!isStreamVisible()) return;
-        pollTick += 1;
-        if (!mtxOnline) {
-          await refreshMtx();
-          if (mtxOnline) await refreshAll();
-          return;
-        }
-        if (pollTick % 3 === 0) {
-          await refreshAll();
-        } else {
-          await Promise.allSettled([refreshPaths(), refreshSessions(), refreshDelays()]);
-          await refreshMetrics();
-        }
-      }, 4e3);
+        void (async () => {
+          pollTick += 1;
+          if (!mtxOnline) {
+            await refreshMtx();
+            if (mtxOnline) await refreshAll();
+            return;
+          }
+          if (pollTick % 3 === 0) {
+            await refreshAll();
+          } else {
+            await Promise.allSettled([refreshPaths(), refreshSessions(), refreshDelays()]);
+            await refreshMetrics();
+          }
+        })();
+      }, 4e3, { catchUpOnVisible: false });
     });
     ctx.on("xmedia:view-activated", ({ id }) => {
       if (id === "stream") {

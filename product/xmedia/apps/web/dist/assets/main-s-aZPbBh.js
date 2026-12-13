@@ -5,6 +5,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
 var _a, _b, _c, _d, _e, _f, _g;
 import { e as escHtml, r as renderMarkdown } from "./agent-md-C3TdGbiK.js";
 import { s as sanitizeStepResultForDisplay, e as extractStepImages, C as CUA_QUICK_SCENARIOS } from "./step-media-ZY4gfqia.js";
+import { _ as __vitePreload } from "./preload-helper-BbOs9S9B.js";
 import { m as mountThemePicker } from "./themes-B0pGT1oF.js";
 (function polyfill() {
   const relList = document.createElement("link").relList;
@@ -1418,12 +1419,12 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     $2("cp-provider-hint").textContent = preset.hint;
     $2("cp-base").placeholder = preset.baseHint;
     $2("cp-key-field").style.display = preset.keyRequired ? "" : "none";
-    const seen2 = /* @__PURE__ */ new Set();
+    const seen = /* @__PURE__ */ new Set();
     const groups = [];
     const addScannedGroup = (label, items) => {
       const uniq = items.filter((m) => {
-        if (seen2.has(m.id)) return false;
-        seen2.add(m.id);
+        if (seen.has(m.id)) return false;
+        seen.add(m.id);
         return true;
       });
       if (uniq.length === 0) return;
@@ -1431,8 +1432,8 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     };
     const addPresetGroup = (label, items) => {
       const uniq = items.filter((m) => {
-        if (seen2.has(m.id)) return false;
-        seen2.add(m.id);
+        if (seen.has(m.id)) return false;
+        seen.add(m.id);
         return true;
       });
       if (uniq.length === 0) return;
@@ -1946,88 +1947,6 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
   setInterval(refreshContext, 3e3);
   return { open, close, toggle, ask, refreshContext };
 }
-const scriptRel = "modulepreload";
-const assetsURL = function(dep, importerUrl) {
-  return new URL(dep, importerUrl).href;
-};
-const seen = {};
-const __vitePreload = function preload(baseModule, deps, importerUrl) {
-  let promise = Promise.resolve();
-  if (deps && deps.length > 0) {
-    let allSettled2 = function(promises) {
-      return Promise.all(
-        promises.map(
-          (p) => Promise.resolve(p).then(
-            (value) => ({ status: "fulfilled", value }),
-            (reason) => ({ status: "rejected", reason })
-          )
-        )
-      );
-    };
-    const links = document.getElementsByTagName("link");
-    const cspNonceMeta = document.querySelector(
-      "meta[property=csp-nonce]"
-    );
-    const cspNonce = (cspNonceMeta == null ? void 0 : cspNonceMeta.nonce) || (cspNonceMeta == null ? void 0 : cspNonceMeta.getAttribute("nonce"));
-    promise = allSettled2(
-      deps.map((dep) => {
-        dep = assetsURL(dep, importerUrl);
-        if (dep in seen) return;
-        seen[dep] = true;
-        const isCss = dep.endsWith(".css");
-        const cssSelector = isCss ? '[rel="stylesheet"]' : "";
-        const isBaseRelative = !!importerUrl;
-        if (isBaseRelative) {
-          for (let i = links.length - 1; i >= 0; i--) {
-            const link2 = links[i];
-            if (link2.href === dep && (!isCss || link2.rel === "stylesheet")) {
-              return;
-            }
-          }
-        } else if (document.querySelector(`link[href="${dep}"]${cssSelector}`)) {
-          return;
-        }
-        const link = document.createElement("link");
-        link.rel = isCss ? "stylesheet" : scriptRel;
-        if (!isCss) {
-          link.as = "script";
-        }
-        link.crossOrigin = "";
-        link.href = dep;
-        if (cspNonce) {
-          link.setAttribute("nonce", cspNonce);
-        }
-        document.head.appendChild(link);
-        if (isCss) {
-          return new Promise((res, rej) => {
-            link.addEventListener("load", res);
-            link.addEventListener(
-              "error",
-              () => rej(new Error(`Unable to preload CSS for ${dep}`))
-            );
-          });
-        }
-      })
-    );
-  }
-  function handlePreloadError(err) {
-    const e = new Event("vite:preloadError", {
-      cancelable: true
-    });
-    e.payload = err;
-    window.dispatchEvent(e);
-    if (!e.defaultPrevented) {
-      throw err;
-    }
-  }
-  return promise.then((res) => {
-    for (const item of res || []) {
-      if (item.status !== "rejected") continue;
-      handlePreloadError(item.reason);
-    }
-    return baseModule().catch(handlePreloadError);
-  });
-};
 let reactRuntimePromise = null;
 function loadReactRuntime() {
   if (reactRuntimePromise) return reactRuntimePromise;

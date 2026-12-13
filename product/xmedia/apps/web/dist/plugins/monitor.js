@@ -1,5 +1,6 @@
 import { s as shortPath } from "../assets/_lib-Bu1zt2Zh.js";
 import { a as deriveOutputPath } from "../assets/live-diagnose-HnannHsp.js";
+import { s as setVisibleInterval } from "../assets/visible-interval-CLURG5pc.js";
 const TRANSCODE_PRESETS = [
   { id: "copy", label: "直通拷贝 (Copy)", hint: "无损封装，速度最快", videoCodec: "", audioCodec: "" },
   { id: "h264-std", label: "H.264 通用兼容", hint: "libx264 + AAC", videoCodec: "libx264", audioCodec: "aac" },
@@ -363,11 +364,11 @@ const plugin = {
         lastBakeOutputPath = typeof value.output === "string" && value.output.trim() || $id("bake-out").value.trim();
         $id("bake-send-live").style.display = lastBakeOutputPath ? "" : "none";
         if (bakeTimer !== null) {
-          clearInterval(bakeTimer);
+          bakeTimer.dispose();
           bakeTimer = null;
         }
       } else if (value && !value.error && value.done && bakeTimer !== null) {
-        clearInterval(bakeTimer);
+        bakeTimer.dispose();
         bakeTimer = null;
       }
       return value;
@@ -416,7 +417,7 @@ const plugin = {
         $id("bake-send-live").style.display = "none";
         $id("bake-video").style.display = "none";
         renderBakeState({ ...result });
-        if (bakeTimer === null) bakeTimer = setInterval(() => {
+        if (bakeTimer === null) bakeTimer = setVisibleInterval(() => {
           void refreshBake();
         }, 1e3);
       }
@@ -444,9 +445,9 @@ const plugin = {
       return document.visibilityState === "visible" && ((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) === "monitor" && activeSubTab === "transcode";
     };
     void refreshJobs();
-    setInterval(() => {
+    setVisibleInterval(() => {
       if (isTranscodeVisible()) void refreshJobs();
-    }, 1e3);
+    }, 1e3, { catchUpOnVisible: false });
     ctx.on("xmedia:view-activated", ({ id }) => {
       if (id === "monitor" && activeSubTab === "transcode") void refreshJobs();
     });

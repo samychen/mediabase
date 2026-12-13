@@ -1,5 +1,6 @@
 import { f as fmtDay, a as fmtClock } from "../assets/_lib-Bu1zt2Zh.js";
 import { e as escHtml } from "../assets/replay-tools-C0Y7udJE.js";
+import { s as setVisibleInterval } from "../assets/visible-interval-CLURG5pc.js";
 function fieldKind(value) {
   if (typeof value === "boolean") return "bool";
   if (typeof value === "number") return "number";
@@ -254,9 +255,9 @@ const plugin = {
       var _a;
       return document.visibilityState === "visible" && ((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) === "mtxconfig";
     };
-    setInterval(() => {
+    setVisibleInterval(() => {
       if (isVisible()) void refreshEngine();
-    }, 1e4);
+    }, 1e4, { catchUpOnVisible: false });
     ctx.on("xmedia:view-activated", ({ id }) => {
       if (id === "mtxconfig") void refreshEngine();
     });

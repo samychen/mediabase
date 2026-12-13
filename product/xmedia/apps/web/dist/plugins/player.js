@@ -1,13 +1,12 @@
 import { startWhep, nativeHlsSupported } from "../whep.js";
-import { i as isHlsSupported, s as startHls } from "../assets/hls-CrnxfxQA.js";
+import { i as isHlsSupported, s as startHls } from "../assets/hls-DDIHzLDG.js";
 import { isSafariWebKit, MsePlayer } from "./lib/mse.js";
 import { chainOffsetMs } from "./lib/chain.js";
-import { t as tuneWhepLowLatency } from "../assets/media-slot-DTQ2PELi.js";
+import { t as tuneWhepLowLatency } from "../assets/media-slot-DoZfQ60D.js";
 import { SYNC_MAX_SLOTS, firstFreeSlot, locateInChain, syncRange, chainSeconds, parseSyncPayload, locateInSlot } from "./lib/sync-math.js";
 import { b as fmtDur, a as fmtClock } from "../assets/_lib-Bu1zt2Zh.js";
 import { l as loadClipMarkers, r as runClipExportFlow, a as addClipMarker, i as isTypingTarget, b as attachPanZoom, p as pushPlaybackToLive, c as removeClipMarker } from "../assets/replay-tools-C0Y7udJE.js";
-import "../assets/hls-DEoHuuT4.js";
-import "../assets/mp4box-B8Dr3sm0.js";
+import "../assets/preload-helper-BbOs9S9B.js";
 const SYNC_DEADBAND_S = 0.08;
 const HARD_SEEK_S = 1.5;
 const FRAME_STEP_MS = 40;

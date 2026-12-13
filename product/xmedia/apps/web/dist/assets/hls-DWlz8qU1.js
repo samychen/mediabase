@@ -4935,8 +4935,10 @@ function getNextFrag(details, sn) {
 }
 var NetworkErrorAction = {
   DoNothing: 0,
+  SendEndCallback: 1,
   SendAlternateToPenaltyBox: 2,
   RemoveAlternatePermanently: 3,
+  InsertDiscontinuity: 4,
   RetryRequest: 5
 };
 var ErrorActionFlags = {
@@ -5263,6 +5265,8 @@ class ErrorController extends Logger {
         if (!data.errorAction.resolved && data.details !== ErrorDetails.FRAG_GAP && data.details !== ErrorDetails.PLAYLIST_UNCHANGED_ERROR && !isAppendStateRelated(data)) {
           data.fatal = true;
         }
+        break;
+      case NetworkErrorAction.RetryRequest:
         break;
     }
     const flags = ((_data$errorAction2 = data.errorAction) == null ? void 0 : _data$errorAction2.flags) || 0;
@@ -37364,5 +37368,53 @@ class Hls {
 }
 Hls.defaultConfig = void 0;
 export {
-  Hls as H
+  AbrController,
+  AttrList,
+  AudioStreamController,
+  AudioTrackController,
+  BaseLoader,
+  BasePlaylistController,
+  BaseSegment,
+  BaseStreamController,
+  BufferController,
+  CMCDController,
+  CapLevelController,
+  ChunkMetadata,
+  ContentSteeringController,
+  Cues,
+  DateRange,
+  EMEController,
+  ErrorActionFlags,
+  ErrorController,
+  ErrorDetails,
+  ErrorTypes,
+  Events,
+  FPSController,
+  FetchLoader,
+  Fragment,
+  Hls,
+  HlsSkip,
+  HlsUrlParameters,
+  KeySystemFormats,
+  KeySystems,
+  Level,
+  LevelDetails,
+  LevelKey,
+  LoadStats,
+  LoaderContextType,
+  M3U8Parser,
+  MetadataSchema,
+  NetworkErrorAction,
+  Part,
+  PlaylistLevelType,
+  SubtitleStreamController,
+  SubtitleTrackController,
+  TimelineController,
+  XhrLoader,
+  Hls as default,
+  fetchSupported,
+  getMediaSource,
+  isMSESupported,
+  isSupported,
+  requestMediaKeySystemAccess
 };

@@ -1,9 +1,8 @@
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["../../assets/mp4box.all-4o8AZ9dr.js","../../assets/mp4box-B8Dr3sm0.js"])))=>i.map(i=>d[i]);
 var __defProp = Object.defineProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
-import { r as requireMp4box_all, g as getDefaultExportFromCjs } from "../../assets/mp4box-B8Dr3sm0.js";
-var mp4box_allExports = requireMp4box_all();
-const MP4Box = /* @__PURE__ */ getDefaultExportFromCjs(mp4box_allExports);
+import { _ as __vitePreload } from "../../assets/preload-helper-BbOs9S9B.js";
 function u32(buf, off) {
   return (buf[off] ?? 0) << 24 | (buf[off + 1] ?? 0) << 16 | (buf[off + 2] ?? 0) << 8 | (buf[off + 3] ?? 0);
 }
@@ -117,12 +116,17 @@ function fallbackCodecString(init, moovStart, moovEnd) {
   return `video/mp4; codecs="${audio !== null ? `${video},${audio}` : video}"`;
 }
 function fmp4CodecString(init) {
-  var _a, _b;
   const ftyp = findBox(init, 0, init.length, ["ftyp"]);
   if (ftyp === null) return void 0;
   const moov = findBox(init, 0, init.length, ["moov"]);
   if (moov === null || moov.partial) return void 0;
+  return fallbackCodecString(init, moov.start, moov.end);
+}
+async function parseCodecWithMp4Box(init) {
+  var _a, _b;
   try {
+    const mod = await __vitePreload(() => import("../../assets/mp4box.all-4o8AZ9dr.js").then((n) => n.m), true ? __vite__mapDeps([0,1]) : void 0, import.meta.url);
+    const MP4Box = mod.default;
     const mp4 = MP4Box.createFile(false);
     let info = null;
     mp4.onReady = (parsed) => {
@@ -143,7 +147,7 @@ function fmp4CodecString(init) {
     }
   } catch {
   }
-  return fallbackCodecString(init, moov.start, moov.end);
+  return null;
 }
 const MAX_INIT_SCAN = 256 * 1024;
 const MAX_BUFFERED_AHEAD = 8 * 1024 * 1024;
@@ -531,6 +535,10 @@ class MsePlayer {
           if (chunk.value) head = concat(head, chunk.value);
         }
         if (!isOpen()) return;
+        if (mime === null && head.length > 0) {
+          mime = await parseCodecWithMp4Box(head);
+          if (!isOpen()) return;
+        }
         const finalMime = typeof mime === "string" ? mime : "video/mp4";
         if (!MediaSource.isTypeSupported(finalMime)) {
           this.fail(new Error(`browser cannot play ${finalMime}`));

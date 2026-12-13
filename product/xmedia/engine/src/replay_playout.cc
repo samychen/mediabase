@@ -27,6 +27,7 @@ extern "C" {
 
 #include "base/logging.h"
 #include "media/transcode/flv_rtmp_reassembler.h"
+#include "video_encoder_helper.h"
 
 namespace xmedia_bridge {
 
@@ -508,37 +509,25 @@ void ReplayPlayoutRunner::WorkerLoop() {
   const int out_h = av_buffersink_get_h(sink);
   const AVRational sink_tb = av_buffersink_get_time_base(sink);
 
-  // 3. Open video encoder (libx264 baseline zerolatency, -an for WHEP compatibility).
-  const AVCodec* venc_codec = avcodec_find_encoder_by_name(cfg_.video_codec.c_str());
-  if (!venc_codec) venc_codec = avcodec_find_encoder(AV_CODEC_ID_H264);
-  AVCodecContext* venc = venc_codec ? avcodec_alloc_context3(venc_codec) : nullptr;
+  // 3. Open video encoder (prefer h264_videotoolbox hardware acceleration on macOS,
+  //    transparently falling back to libx264 baseline zerolatency).
+  H264EncoderParams enc_params;
+  enc_params.requested_codec = cfg_.video_codec;
+  enc_params.width = out_w;
+  enc_params.height = out_h;
+  enc_params.fps = cfg_.fps;
+  enc_params.gop = cfg_.gop;
+  enc_params.bitrate_kbps = cfg_.video_bitrate_kbps;
+  enc_params.preset = cfg_.preset;
+  enc_params.tune = cfg_.tune;
+  enc_params.profile = cfg_.profile;
+  enc_params.realtime = IsNetworkUrl(cfg_.output);
+  std::string chosen_encoder;
+  std::string enc_err;
+  AVCodecContext* venc = OpenOptimalH264Encoder(enc_params, &chosen_encoder, &enc_err);
   if (!venc) {
     avfilter_graph_free(&graph);
-    fail_and_exit("video encoder unavailable: " + cfg_.video_codec);
-    return;
-  }
-  venc->width = out_w;
-  venc->height = out_h;
-  venc->pix_fmt = AV_PIX_FMT_YUV420P;
-  venc->time_base = AVRational{1, cfg_.fps};
-  venc->framerate = AVRational{cfg_.fps, 1};
-  venc->gop_size = cfg_.gop;
-  venc->max_b_frames = 0;
-  venc->bit_rate = static_cast<int64_t>(cfg_.video_bitrate_kbps) * 1000;
-  venc->rc_max_rate = static_cast<int64_t>(cfg_.video_bitrate_kbps) * 1150;
-  venc->rc_buffer_size = static_cast<int>(static_cast<int64_t>(cfg_.video_bitrate_kbps) * 1500);
-  venc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-
-  AVDictionary* enc_opts = nullptr;
-  av_dict_set(&enc_opts, "preset", cfg_.preset.c_str(), 0);
-  av_dict_set(&enc_opts, "tune", cfg_.tune.c_str(), 0);
-  av_dict_set(&enc_opts, "profile", cfg_.profile.c_str(), 0);
-  const int enc_ret = avcodec_open2(venc, venc_codec, &enc_opts);
-  av_dict_free(&enc_opts);
-  if (enc_ret < 0) {
-    avcodec_free_context(&venc);
-    avfilter_graph_free(&graph);
-    fail_and_exit("avcodec_open2 failed: " + AvErrStr(enc_ret));
+    fail_and_exit("open video encoder failed: " + enc_err);
     return;
   }
 
@@ -617,8 +606,10 @@ void ReplayPlayoutRunner::WorkerLoop() {
     return;
   }
 
+  const bool is_network_out = IsNetworkUrl(cfg_.output);
   LOG(INFO) << "[replay-playout] LIVE " << inputs.size() << " clips ("
-            << out_w << "x" << out_h << "@" << cfg_.fps << "fps) -> " << cfg_.output;
+            << out_w << "x" << out_h << "@" << cfg_.fps << "fps, enc=" << chosen_encoder
+            << ") -> " << cfg_.output;
   if (on_progress_) on_progress_(10);
 
   // 5. Demand-driven filtergraph execution loop:
@@ -655,6 +646,7 @@ void ReplayPlayoutRunner::WorkerLoop() {
         return false;
       }
       out_pkt->stream_index = vstream->index;
+      out_pkt->pos = -1;
       av_packet_rescale_ts(out_pkt, venc->time_base, vstream->time_base);
       const int wr = av_interleaved_write_frame(out.fmt, out_pkt);
       av_packet_unref(out_pkt);
@@ -662,7 +654,7 @@ void ReplayPlayoutRunner::WorkerLoop() {
         write_err = "av_interleaved_write_frame failed: " + AvErrStr(wr);
         return false;
       }
-      if (out.fmt->pb) avio_flush(out.fmt->pb);
+      if (is_network_out && out.fmt->pb) avio_flush(out.fmt->pb);
     }
     return true;
   };
@@ -728,12 +720,15 @@ void ReplayPlayoutRunner::WorkerLoop() {
       }
       if (pret == AVERROR_EOF) {
         src_eof_sent[idx] = true;
+        // Immediately release finished clip's HTTP socket and decoder memory.
+        inputs[idx]->Close();
       }
     } else {
       av_frame_unref(decoded);
       const int eof_ret = av_buffersrc_add_frame_flags(srcs[idx], nullptr, 0);
       (void)eof_ret;
       src_eof_sent[idx] = true;
+      inputs[idx]->Close();
     }
   }
 

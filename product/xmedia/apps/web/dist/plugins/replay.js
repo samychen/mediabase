@@ -1,13 +1,13 @@
 import { chainOffsetMs, chainTotalMs, chainLocate } from "./lib/chain.js";
-import { M as MediaSlot } from "../assets/media-slot-DTQ2PELi.js";
+import { M as MediaSlot } from "../assets/media-slot-DoZfQ60D.js";
 import { b as fmtDur } from "../assets/_lib-Bu1zt2Zh.js";
 import { r as runClipExportFlow, i as isTypingTarget, e as escHtml } from "../assets/replay-tools-C0Y7udJE.js";
 import { instantReplayTargetMs, chainPosToEpochMs, epochMsToChainPos, fmtTimecode } from "./lib/sync-math.js";
+import { s as setVisibleInterval } from "../assets/visible-interval-CLURG5pc.js";
 import "../whep.js";
 import "./lib/mse.js";
-import "../assets/mp4box-B8Dr3sm0.js";
-import "../assets/hls-CrnxfxQA.js";
-import "../assets/hls-DEoHuuT4.js";
+import "../assets/preload-helper-BbOs9S9B.js";
+import "../assets/hls-DDIHzLDG.js";
 const ROLE_STORAGE_KEY = "xmedia:replay:operatorRole:v1";
 const MULTIVIEW_STORAGE_KEY = "xmedia:replay:multiview:v1";
 const STYLE_CSS = `
@@ -1422,9 +1422,9 @@ const plugin = {
         renderPlayoutBar();
       }
     });
-    setInterval(() => {
+    setVisibleInterval(() => {
       var _a;
-      if (document.visibilityState !== "visible" || ((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) !== "replay") return;
+      if (((_a = ctx.activeView) == null ? void 0 : _a.call(ctx)) !== "replay") return;
       void ctx.call("mediamtx.replay.playlist.get").then((res) => {
         if (res && "playlist" in res && res.playlist && res.playlist.revision !== playlist.revision) {
           applyPlaylistState(res.playlist);

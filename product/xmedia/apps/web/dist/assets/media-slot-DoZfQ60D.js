@@ -3,7 +3,7 @@ var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { en
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 import { startWhep } from "../whep.js";
 import { MsePlayer, isSafariWebKit } from "../plugins/lib/mse.js";
-import { s as startHls } from "./hls-CrnxfxQA.js";
+import { s as startHls } from "./hls-DDIHzLDG.js";
 import { chainTotalMs, chainLocate } from "../plugins/lib/chain.js";
 import { b as attachPanZoom } from "./replay-tools-C0Y7udJE.js";
 function tuneWhepLowLatency(pc, delaySec = 0.04) {
