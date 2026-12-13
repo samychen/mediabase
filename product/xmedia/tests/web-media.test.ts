@@ -182,4 +182,33 @@ describe('xmedia web media utilities', () => {
       Object.defineProperty(globalThis, 'document', { configurable: true, value: origDoc })
     }
   })
+
+  it('live-config 4k-hevc preset and autoProxy assemble expected publish params', async () => {
+    const { BUILTIN_PRESETS, DEFAULT_CONFIG, buildPublishParams } = await import('../apps/web/src/plugins/lib/live-config.ts')
+    const p4k = BUILTIN_PRESETS.find((p) => p.id === '4k-hevc')
+    expect(p4k).toBeDefined()
+    expect(p4k?.videoCodec).toBe('hevc')
+    expect(p4k?.width).toBe(3840)
+    expect(p4k?.height).toBe(2160)
+    expect(p4k?.videoBitrate).toBe(18000)
+
+    const cfg = {
+      ...structuredClone(DEFAULT_CONFIG),
+      transcodeMode: 'preset' as const,
+      selectedPreset: '4k-hevc',
+      autoProxy: true,
+    }
+    const params = buildPublishParams(cfg, { input: '/tmp/4k.mp4', jobId: 'j-4k', path: 'cam4k' })
+    expect(params.videoCodec).toBe('hevc')
+    expect(params.width).toBe(3840)
+    expect(params.height).toBe(2160)
+    expect(params.fps).toBe(30)
+    expect(params.profile).toBe('main')
+    expect(params.videoBitrate).toBe(18000)
+    expect(params.autoProxy).toBe(true)
+
+    const cfgNoProxy = { ...cfg, autoProxy: false }
+    const paramsNoProxy = buildPublishParams(cfgNoProxy, { input: '/tmp/4k.mp4', jobId: 'j-4k-2', path: 'cam4k' })
+    expect(paramsNoProxy.autoProxy).toBeUndefined()
+  })
 })

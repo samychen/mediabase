@@ -35,6 +35,16 @@ export async function bootXmedia(env: Record<string, string> = {}): Promise<Boot
       XMEDIA_STUDIO_SCRIPT: FAKE_STUDIO,
       XMEDIA_STUDIO_PORT: studioPort,
       XMEDIA_LOG_LEVEL: 'warn',
+      // Isolate tests from developer shell LLM env vars so studio model-config
+      // tests do not inherit a host-level DeepSeek/OpenAI configuration.
+      XMEDIA_LLM_BASE: '',
+      XMEDIA_LLM_KEY: '',
+      XMEDIA_LLM_MODEL: '',
+      XMEDIA_LLM_ENDPOINT: '',
+      XMEDIA_LLM_API_KEY: '',
+      LLM_BASE: '',
+      LLM_KEY: '',
+      LLM_MODEL: '',
       ...env,
     },
   })

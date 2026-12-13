@@ -95,6 +95,7 @@ function buildOverlayDataPayload(cfg) {
 }
 const BUILTIN_PRESETS = [
   { id: "passthrough", name: "直通 (无转码)", videoCodec: "copy", audioCodec: "copy", videoBitrate: 0, audioBitrate: 0, width: 0, height: 0, fps: 0, gop: 0, profile: "", desc: "原封不动转发，适合已是标准编码的源" },
+  { id: "4k-hevc", name: "4K 超清 (HEVC)", videoCodec: "hevc", audioCodec: "aac", videoBitrate: 18e3, audioBitrate: 192, width: 3840, height: 2160, fps: 30, gop: 60, profile: "main", desc: "4K HEVC 硬编，18 Mbps，推荐搭配伴生 _proxy 监看" },
   { id: "1080p", name: "1080p 高清", videoCodec: "libx264", audioCodec: "aac", videoBitrate: 5e3, audioBitrate: 128, width: 1920, height: 1080, fps: 30, gop: 60, profile: "high", desc: "主流高清，5 Mbps，适合 PC/TV" },
   { id: "720p", name: "720p 标清", videoCodec: "libx264", audioCodec: "aac", videoBitrate: 2500, audioBitrate: 128, width: 1280, height: 720, fps: 30, gop: 60, profile: "high", desc: "移动端首选，2.5 Mbps" },
   { id: "480p", name: "480p 流畅", videoCodec: "libx264", audioCodec: "aac", videoBitrate: 1e3, audioBitrate: 96, width: 896, height: 480, fps: 30, gop: 60, profile: "main", desc: "弱网兜底，1 Mbps（128 字节对齐）" },
@@ -122,6 +123,7 @@ const DEFAULT_CONFIG = {
   input: "",
   path: "",
   loop: false,
+  autoProxy: false,
   transcodeMode: "preset",
   selectedPreset: "720p",
   abrLadder: "live-standard",
@@ -315,6 +317,7 @@ function buildPublishParams(cfg, baseParams) {
       params.height = alignHeight(preset.height) || void 0;
       params.fps = preset.fps || void 0;
       params.gop = preset.gop || void 0;
+      params.profile = preset.profile || void 0;
       params.videoBitrate = preset.videoBitrate || void 0;
       params.ffmpegPreset = "veryfast";
       params.ffmpegTune = "zerolatency";
@@ -379,6 +382,9 @@ function buildPublishParams(cfg, baseParams) {
     params.maxRetries = cfg.retry.maxRetries;
     params.retryInterval = cfg.retry.retryInterval;
     params.alertWebhook = cfg.retry.alertWebhook || void 0;
+  }
+  if (cfg.autoProxy) {
+    params.autoProxy = true;
   }
   return params;
 }
@@ -1751,7 +1757,7 @@ function renderCustomMode(c) {
   const cu = c.custom;
   return `
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px">
-      <div><label class="label">视频编码器</label><select id="vcodec" class="btn" style="width:100%"><option value="libx264" ${cu.videoCodec === "libx264" ? "selected" : ""}>libx264 (CPU)</option><option value="h264_videotoolbox" ${cu.videoCodec === "h264_videotoolbox" ? "selected" : ""}>h264_videotoolbox (macOS 硬编)</option><option value="h264_nvenc" ${cu.videoCodec === "h264_nvenc" ? "selected" : ""}>h264_nvenc (NVIDIA)</option><option value="h264_qsv" ${cu.videoCodec === "h264_qsv" ? "selected" : ""}>h264_qsv (Intel)</option><option value="h264_amf" ${cu.videoCodec === "h264_amf" ? "selected" : ""}>h264_amf (AMD)</option><option value="libx265" ${cu.videoCodec === "libx265" ? "selected" : ""}>libx265 (HEVC)</option><option value="copy" ${cu.videoCodec === "copy" ? "selected" : ""}>copy (直通)</option></select></div>
+      <div><label class="label">视频编码器</label><select id="vcodec" class="btn" style="width:100%"><option value="libx264" ${cu.videoCodec === "libx264" ? "selected" : ""}>libx264 (CPU)</option><option value="h264_videotoolbox" ${cu.videoCodec === "h264_videotoolbox" ? "selected" : ""}>h264_videotoolbox (macOS 硬编)</option><option value="hevc" ${cu.videoCodec === "hevc" ? "selected" : ""}>hevc (HEVC 硬编优先)</option><option value="h264_nvenc" ${cu.videoCodec === "h264_nvenc" ? "selected" : ""}>h264_nvenc (NVIDIA)</option><option value="h264_qsv" ${cu.videoCodec === "h264_qsv" ? "selected" : ""}>h264_qsv (Intel)</option><option value="h264_amf" ${cu.videoCodec === "h264_amf" ? "selected" : ""}>h264_amf (AMD)</option><option value="libx265" ${cu.videoCodec === "libx265" ? "selected" : ""}>libx265 (HEVC)</option><option value="copy" ${cu.videoCodec === "copy" ? "selected" : ""}>copy (直通)</option></select></div>
       <div><label class="label">音频编码器</label><select id="acodec" class="btn" style="width:100%"><option value="aac" ${cu.audioCodec === "aac" ? "selected" : ""}>aac</option><option value="libmp3lame" ${cu.audioCodec === "libmp3lame" ? "selected" : ""}>mp3</option><option value="copy" ${cu.audioCodec === "copy" ? "selected" : ""}>copy</option><option value="none" ${cu.audioCodec === "none" ? "selected" : ""}>无音频</option></select></div>
       <div><label class="label">视频码率</label><input id="vbitrate" type="number" class="grow" min="0" max="50000" step="100" value="${cu.videoBitrate}" placeholder="Kbps, 0=VBR"></div>
       <div><label class="label">音频码率</label><input id="abitrate" type="number" class="grow" min="0" max="512" step="8" value="${cu.audioBitrate}" placeholder="Kbps"></div>
@@ -1778,6 +1784,10 @@ function renderTranscodePanel(el, c) {
         <option value="abr" ${mode === "abr" ? "selected" : ""}>ABR 多码率阶梯</option>
         <option value="custom" ${mode === "custom" ? "selected" : ""}>完全自定义</option>
       </select>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer" title="同步生成 360p H.264 伴生代理流 (<path>_proxy)，用于多画面墙低开销监看">
+        <input id="auto-proxy" type="checkbox" ${c.autoProxy ? "checked" : ""}>
+        <span>伴生代理流 (<code>_proxy</code> 360p)</span>
+      </label>
     </div>
     <div id="mode-preset" style="display:${mode === "preset" ? "" : "none"}">${renderPresetMode(c)}</div>
     <div id="mode-abr" style="display:${mode === "abr" ? "" : "none"}">${renderABRMode(c)}</div>
@@ -1937,6 +1947,9 @@ const plugin = {
               <label class="label" style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer">
                 <input id="loop" type="checkbox" ${c.loop ? "checked" : ""}>循环推流
               </label>
+              <label class="label" style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer" title="自动伴随推送 360p 代理流到 <path>_proxy，供导播台低带宽多画面监看">
+                <input id="live-auto-proxy" type="checkbox" ${c.autoProxy ? "checked" : ""}>代理流 (_proxy)
+              </label>
               <button id="go" class="btn primary" style="padding:7px 18px;font-size:13.5px">▶ 开播</button>
               <button id="stop" class="btn danger" style="display:none;padding:7px 16px">■ 停播</button>
               <button id="hls" class="btn">HLS 回退</button>
@@ -1948,6 +1961,7 @@ const plugin = {
             <span class="label">快捷预设</span>
             <button type="button" class="xm-chip ${c.transcodeMode === "preset" && c.selectedPreset === "720p" && !c.loop ? "active" : ""}" data-quick-preset="smooth">🚀 直播流畅 (720p)</button>
             <button type="button" class="xm-chip ${c.transcodeMode === "preset" && c.selectedPreset === "1080p" && c.record.enabled ? "active" : ""}" data-quick-preset="hd-rec">🎬 高清录制 (1080p)</button>
+            <button type="button" class="xm-chip ${c.transcodeMode === "preset" && c.selectedPreset === "4k-hevc" ? "active" : ""}" data-quick-preset="uhd-4k">✨ 4K 超清 (2160p HEVC)</button>
             <button type="button" class="xm-chip ${c.transcodeMode === "preset" && c.selectedPreset === "480p" && c.loop ? "active" : ""}" data-quick-preset="loop-test">🔁 循环压测 (480p)</button>
             <span class="xm-st-mtx">
               <span id="mtx-badge" class="badge pause" title="MediaMTX 流服务状态">流服务检测中…</span>
@@ -3192,17 +3206,33 @@ const plugin = {
       cfg.path = e.target.value;
       saveConfig(cfg);
     });
+    const syncAutoProxyCheckboxes = (checked) => {
+      const top = el.querySelector("#live-auto-proxy");
+      if (top) top.checked = checked;
+      const drawerChk = el.querySelector("#auto-proxy");
+      if (drawerChk) drawerChk.checked = checked;
+    };
     $("loop").addEventListener("change", (e) => {
       const checked = e.target.checked;
       cfg.loop = checked;
       loopIntent = checked;
       saveConfig(cfg);
     });
+    $("live-auto-proxy").addEventListener("change", (e) => {
+      const checked = e.target.checked;
+      cfg.autoProxy = checked;
+      syncAutoProxyCheckboxes(checked);
+      saveConfig(cfg);
+    });
     const CUSTOM_INPUT_IDS = ["vcodec", "acodec", "vbitrate", "abitrate", "width", "height", "fps", "gop", "profile", "ffmpeg-preset", "ffmpeg-tune"];
     el.addEventListener("change", (e) => {
       const t = e.target;
       const id = t.id;
-      if (id === "transcode-mode") {
+      if (id === "auto-proxy") {
+        cfg.autoProxy = t.checked;
+        syncAutoProxyCheckboxes(cfg.autoProxy);
+        saveConfig(cfg);
+      } else if (id === "transcode-mode") {
         cfg.transcodeMode = t.value;
         saveConfig(cfg);
         renderTranscodePanel(el, cfg);
@@ -3420,6 +3450,11 @@ const plugin = {
           cfg = applyPreset(cfg, "1080p");
           cfg.loop = false;
           cfg.record.enabled = true;
+        } else if (key === "uhd-4k") {
+          cfg.selectedPreset = "4k-hevc";
+          cfg = applyPreset(cfg, "4k-hevc");
+          cfg.loop = false;
+          cfg.autoProxy = true;
         } else if (key === "loop-test") {
           cfg.selectedPreset = "480p";
           cfg = applyPreset(cfg, "480p");
@@ -3428,6 +3463,7 @@ const plugin = {
         }
         loopIntent = cfg.loop;
         $("loop").checked = cfg.loop;
+        syncAutoProxyCheckboxes(cfg.autoProxy);
         const recChk = el.querySelector("#rec-enabled");
         if (recChk) recChk.checked = cfg.record.enabled;
         (_a2 = el.querySelector("#studio-rec-pill")) == null ? void 0 : _a2.classList.toggle("active", cfg.record.enabled);

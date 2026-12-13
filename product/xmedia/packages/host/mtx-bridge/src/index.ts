@@ -579,12 +579,18 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
   const dismissedPaths = new Set<string>()
 
   async function deletePath(pathName: string): Promise<void> {
+    let configNotFound: RpcError | null = null
     try {
       await mtx('DELETE', `/v3/config/paths/delete/${encodeURIComponent(pathName)}`)
     } catch (e) {
       // Dynamic all_others paths have no dedicated config entry (MediaMTX answers 404).
-      if (!(e instanceof RpcError && e.code === RpcCode.NOT_FOUND)) throw e
+      if (e instanceof RpcError && e.code === RpcCode.NOT_FOUND) {
+        configNotFound = e
+      } else {
+        throw e
+      }
     }
+    let kicked = 0
     try {
       const sessions = await listSessions(SESSION_KINDS)
       for (const s of sessions) {
@@ -592,9 +598,20 @@ export function apply(ctx: Context, rawConfig: BridgeConfig): void {
         const route = SESSION_KICK_ROUTE[s.kind]
         if (route !== null) {
           await mtx('POST', `${route}${encodeURIComponent(s.id)}`).catch(() => undefined)
+          kicked += 1
         }
       }
     } catch { /* best-effort */ }
+    if (configNotFound !== null && kicked === 0) {
+      // Only treat a missing config entry as OK when a dynamic runtime path
+      // actually exists (all_others); deleting an already-gone path must still
+      // surface MediaMTX's NOT_FOUND error contract.
+      try {
+        await mtx('GET', `/v3/paths/get/${encodeURIComponent(pathName)}`)
+      } catch {
+        throw configNotFound
+      }
+    }
     dismissedPaths.add(pathName)
     log.info(`path deleted: ${pathName}`)
   }

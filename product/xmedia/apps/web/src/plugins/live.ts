@@ -102,6 +102,9 @@ const plugin: UiPanelDef = {
               <label class="label" style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer">
                 <input id="loop" type="checkbox" ${c.loop ? 'checked' : ''}>循环推流
               </label>
+              <label class="label" style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer" title="自动伴随推送 360p 代理流到 <path>_proxy，供导播台低带宽多画面监看">
+                <input id="live-auto-proxy" type="checkbox" ${c.autoProxy ? 'checked' : ''}>代理流 (_proxy)
+              </label>
               <button id="go" class="btn primary" style="padding:7px 18px;font-size:13.5px">▶ 开播</button>
               <button id="stop" class="btn danger" style="display:none;padding:7px 16px">■ 停播</button>
               <button id="hls" class="btn">HLS 回退</button>
@@ -113,6 +116,7 @@ const plugin: UiPanelDef = {
             <span class="label">快捷预设</span>
             <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '720p' && !c.loop ? 'active' : ''}" data-quick-preset="smooth">🚀 直播流畅 (720p)</button>
             <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '1080p' && c.record.enabled ? 'active' : ''}" data-quick-preset="hd-rec">🎬 高清录制 (1080p)</button>
+            <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '4k-hevc' ? 'active' : ''}" data-quick-preset="uhd-4k">✨ 4K 超清 (2160p HEVC)</button>
             <button type="button" class="xm-chip ${c.transcodeMode === 'preset' && c.selectedPreset === '480p' && c.loop ? 'active' : ''}" data-quick-preset="loop-test">🔁 循环压测 (480p)</button>
             <span class="xm-st-mtx">
               <span id="mtx-badge" class="badge pause" title="MediaMTX 流服务状态">流服务检测中…</span>
@@ -1281,10 +1285,22 @@ const plugin: UiPanelDef = {
     })
     $('input').addEventListener('input', (e) => { cfg.input = (e.target as HTMLInputElement).value; saveConfig(cfg) })
     $('path').addEventListener('input', (e) => { cfg.path = (e.target as HTMLInputElement).value; saveConfig(cfg) })
+    const syncAutoProxyCheckboxes = (checked: boolean): void => {
+      const top = el.querySelector<HTMLInputElement>('#live-auto-proxy')
+      if (top) top.checked = checked
+      const drawerChk = el.querySelector<HTMLInputElement>('#auto-proxy')
+      if (drawerChk) drawerChk.checked = checked
+    }
     $('loop').addEventListener('change', (e) => {
       const checked = (e.target as HTMLInputElement).checked
       cfg.loop = checked
       loopIntent = checked
+      saveConfig(cfg)
+    })
+    $('live-auto-proxy').addEventListener('change', (e) => {
+      const checked = (e.target as HTMLInputElement).checked
+      cfg.autoProxy = checked
+      syncAutoProxyCheckboxes(checked)
       saveConfig(cfg)
     })
 
@@ -1292,7 +1308,11 @@ const plugin: UiPanelDef = {
     el.addEventListener('change', (e) => {
       const t = e.target as HTMLInputElement | HTMLSelectElement
       const id = t.id
-      if (id === 'transcode-mode') {
+      if (id === 'auto-proxy') {
+        cfg.autoProxy = (t as HTMLInputElement).checked
+        syncAutoProxyCheckboxes(cfg.autoProxy)
+        saveConfig(cfg)
+      } else if (id === 'transcode-mode') {
         cfg.transcodeMode = t.value as LiveConfig['transcodeMode']
         saveConfig(cfg)
         renderTranscodePanel(el, cfg)
@@ -1432,6 +1452,11 @@ const plugin: UiPanelDef = {
           cfg = applyPreset(cfg, '1080p')
           cfg.loop = false
           cfg.record.enabled = true
+        } else if (key === 'uhd-4k') {
+          cfg.selectedPreset = '4k-hevc'
+          cfg = applyPreset(cfg, '4k-hevc')
+          cfg.loop = false
+          cfg.autoProxy = true
         } else if (key === 'loop-test') {
           cfg.selectedPreset = '480p'
           cfg = applyPreset(cfg, '480p')
@@ -1440,6 +1465,7 @@ const plugin: UiPanelDef = {
         }
         loopIntent = cfg.loop
         $<HTMLInputElement>('loop').checked = cfg.loop
+        syncAutoProxyCheckboxes(cfg.autoProxy)
         const recChk = el.querySelector<HTMLInputElement>('#rec-enabled')
         if (recChk) recChk.checked = cfg.record.enabled
         el.querySelector('#studio-rec-pill')?.classList.toggle('active', cfg.record.enabled)

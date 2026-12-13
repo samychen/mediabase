@@ -172,6 +172,10 @@ export interface XmediaPublishOptions {
   recordSegmentDuration?: number | undefined
   recordMaxDuration?: number | undefined
   backupOut?: string | undefined
+  /** Auto-spawn a lightweight 360p H.264 companion stream at `<path>_proxy` for multiview walls. */
+  autoProxy?: boolean | undefined
+  /** Explicit companion proxy output URL (overrides derived `<output>_proxy`). */
+  proxyOut?: string | undefined
   maxRetries?: number | undefined
   retryInterval?: number | undefined
   alertWebhook?: string | undefined
@@ -607,6 +611,8 @@ const PublishStartParamsS = z.object({
   recordSegmentDuration: z.natural().min(1).description('分段时长(秒)'),
   recordMaxDuration: z.natural().description('最大录制时长(秒, 0=不限)'),
   backupOut: z.string().description('可选冗余/备份输出（本地 MP4 路径或备用 RTMP URL，失败不中断主路）'),
+  autoProxy: z.boolean().description('自动伴随生成 360p 低码率 H.264 代理流（<path>_proxy），供导播台多画面墙低带宽监看'),
+  proxyOut: z.string().description('自定义伴随代理流输出地址（省略时由 autoProxy 自动推导为 <output>_proxy）'),
   // Retry / alert
   maxRetries: z.natural().max(10).description('最大重试次数'),
   retryInterval: z.natural().min(1).max(300).description('重试间隔(秒)'),
@@ -741,6 +747,8 @@ export function serializePublishOptions(options: XmediaPublishStartOptions): str
   if (options.recordSegmentDuration !== undefined) obj.recordSegmentDuration = options.recordSegmentDuration
   if (options.recordMaxDuration !== undefined) obj.recordMaxDuration = options.recordMaxDuration
   if (options.backupOut !== undefined && options.backupOut.trim()) obj.backupOut = options.backupOut.trim()
+  if (options.autoProxy === true) obj.autoProxy = true
+  if (options.proxyOut !== undefined && options.proxyOut.trim()) obj.proxyOut = options.proxyOut.trim()
   if (options.maxRetries !== undefined) obj.maxRetries = options.maxRetries
   if (options.retryInterval !== undefined) obj.retryInterval = options.retryInterval
   if (options.alertWebhook !== undefined) obj.alertWebhook = options.alertWebhook
@@ -2515,6 +2523,8 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       recordSegmentDuration: p.recordSegmentDuration,
       recordMaxDuration: p.recordMaxDuration,
       backupOut: p.backupOut,
+      autoProxy: p.autoProxy,
+      proxyOut: p.proxyOut,
       maxRetries: p.maxRetries,
       retryInterval: p.retryInterval,
       alertWebhook: p.alertWebhook,
@@ -3015,6 +3025,8 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
       recordSegmentDuration: a.recordSegmentDuration === undefined ? undefined : Number(a.recordSegmentDuration),
       recordMaxDuration: a.recordMaxDuration === undefined ? undefined : Number(a.recordMaxDuration),
       backupOut: a.backupOut === undefined ? undefined : String(a.backupOut),
+      autoProxy: a.autoProxy === undefined ? undefined : Boolean(a.autoProxy),
+      proxyOut: a.proxyOut === undefined ? undefined : String(a.proxyOut),
       maxRetries: a.maxRetries === undefined ? undefined : Number(a.maxRetries),
       retryInterval: a.retryInterval === undefined ? undefined : Number(a.retryInterval),
       alertWebhook: a.alertWebhook === undefined ? undefined : String(a.alertWebhook),

@@ -174,6 +174,39 @@ bool IsSrtUrl(std::string_view url) {
          url[5] == '/';
 }
 
+// Derive companion `_proxy` network URL for low-bitrate multiview monitoring.
+// Examples:
+//   rtmp://127.0.0.1:1935/cam1 -> rtmp://127.0.0.1:1935/cam1_proxy
+//   srt://127.0.0.1:8890?streamid=publish:cam1&pkt_size=1316
+//     -> srt://127.0.0.1:8890?streamid=publish:cam1_proxy&pkt_size=1316
+std::string DeriveProxyUrl(std::string_view output) {
+  if (!IsNetworkUrl(output)) return "";
+  if (IsSrtUrl(output)) {
+    const std::string_view marker = "streamid=publish:";
+    const size_t pos = output.find(marker);
+    if (pos == std::string_view::npos) return "";
+    const size_t path_start = pos + marker.size();
+    const size_t path_end = output.find('&', path_start);
+    const std::string_view path =
+        path_end == std::string_view::npos ? output.substr(path_start)
+                                           : output.substr(path_start, path_end - path_start);
+    if (path.empty() || path.ends_with("_proxy")) return "";
+    std::string out(output.substr(0, path_start));
+    out.append(path);
+    out.append("_proxy");
+    if (path_end != std::string_view::npos) out.append(output.substr(path_end));
+    return out;
+  }
+  const size_t cut = output.find_first_of("?#");
+  std::string_view base = cut == std::string_view::npos ? output : output.substr(0, cut);
+  while (!base.empty() && base.back() == '/') base.remove_suffix(1);
+  if (base.empty() || base.ends_with("_proxy")) return "";
+  std::string out(base);
+  out.append("_proxy");
+  if (cut != std::string_view::npos) out.append(output.substr(cut));
+  return out;
+}
+
 bool IsHevcCodec(std::string_view vcodec) {
   return vcodec == "libx265" || vcodec == "hevc" || vcodec == "h265" ||
          vcodec == "hevc_videotoolbox";
@@ -325,6 +358,7 @@ struct Job {
   PublishSnapshot snap GUARDED_BY(lock);
   std::unique_ptr<xmedia::media::TranscodeJob> job;
   std::unique_ptr<xmedia::media::TranscodeJob> backup_job;
+  std::unique_ptr<xmedia::media::TranscodeJob> proxy_job;
   std::unique_ptr<xmedia_bridge::ProgramDelayRunner> delay_job;
   std::unique_ptr<xmedia_bridge::MultiInputCompositeRunner> composite_job;
   std::unique_ptr<xmedia_bridge::ReplayPlayoutRunner> replay_job;
@@ -744,6 +778,7 @@ class Bridge {
         if (job->delay_job) job->delay_job->Cancel();
         if (job->job) job->job->Cancel();
         if (job->backup_job) job->backup_job->Cancel();
+        if (job->proxy_job) job->proxy_job->Cancel();
         finished_jobs.push_back(std::move(job));
       }
       jobs_.clear();
@@ -1113,6 +1148,7 @@ class Bridge {
           std::string reason;
           if (!ok) reason = status.error().ToString();
           if (raw->backup_job) raw->backup_job->Cancel();
+          if (raw->proxy_job) raw->proxy_job->Cancel();
           {
             xb::AutoLock l(raw->lock);
             raw->snap.running = false;
@@ -1166,6 +1202,65 @@ class Bridge {
                   << " (format=" << backup_params.output_format << ")";
       }
     }
+    const bool auto_proxy = JsonBoolField(options_json, "autoProxy", false);
+    std::string proxy_out = JsonStringField(options_json, "proxyOut");
+    if (proxy_out.empty() && auto_proxy && IsNetworkUrl(output)) {
+      proxy_out = DeriveProxyUrl(output);
+    }
+    if (!proxy_out.empty() && proxy_out != output) {
+      xmedia::media::TranscodeParams proxy_params;
+      proxy_params.output_path = proxy_out;
+      proxy_params.output_format =
+          IsSrtUrl(proxy_out) ? "mpegts" : (IsNetworkUrl(proxy_out) ? "flv" : "mp4");
+      proxy_params.realtime = realtime;
+      proxy_params.finalize_on_cancel = !IsNetworkUrl(proxy_out);
+      proxy_params.video_codec.codec = "libx264";
+      if (ShouldPreferHardwareVideoEncode("libx264")) {
+        proxy_params.video_codec.prefer_hardware = true;
+        proxy_params.video_codec.options.emplace_back("allow_sw", "1");
+        if (IsNetworkUrl(proxy_out)) {
+          proxy_params.video_codec.options.emplace_back("realtime", "1");
+        }
+      }
+      proxy_params.video_codec.width = 640;
+      proxy_params.video_codec.height = 360;
+      proxy_params.video_codec.fps_num = 30;
+      proxy_params.video_codec.fps_den = 1;
+      proxy_params.video_codec.gop = 30;
+      proxy_params.video_codec.bit_rate = 800000;
+      proxy_params.video_codec.crf = -1;
+      proxy_params.video_codec.preset = "veryfast";
+      proxy_params.video_codec.options.emplace_back("profile", "baseline");
+      proxy_params.video_codec.options.emplace_back("bf", "0");
+      proxy_params.video_codec.options.emplace_back("b", "800k");
+      proxy_params.video_codec.options.emplace_back("maxrate", "1000k");
+      proxy_params.video_codec.options.emplace_back("bufsize", "1600k");
+      proxy_params.audio_codec.codec = "none";
+      proxy_params.filter_complex =
+          "[0:v]scale=640:360:force_original_aspect_ratio=decrease,"
+          "pad=640:360:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p";
+      raw->proxy_job = std::make_unique<xmedia::media::TranscodeJob>();
+      const bool proxy_started = raw->proxy_job->Start(
+          input, proxy_params,
+          [](int) {},
+          [jobId, proxy_out](xmedia::media::Status status) {
+            if (!static_cast<bool>(status)) {
+              LOG(WARNING) << "[xmedia-bridge] proxy stream failed for " << jobId
+                           << " (" << proxy_out << "): " << status.error().ToString();
+            } else {
+              LOG(INFO) << "[xmedia-bridge] proxy stream finished for " << jobId
+                        << " (" << proxy_out << ")";
+            }
+          });
+      if (!proxy_started) {
+        LOG(WARNING) << "[xmedia-bridge] failed to start proxy stream " << proxy_out
+                     << " for " << jobId << ", continuing primary-only";
+        raw->proxy_job.reset();
+      } else {
+        LOG(INFO) << "[xmedia-bridge] companion proxy stream started: " << proxy_out
+                  << " (640x360@30fps 800kbps)";
+      }
+    }
     LOG(INFO) << "[xmedia-bridge] publish " << input << " -> " << output
               << " (format=" << (format.empty() ? "auto" : format)
               << " realtime=" << (realtime ? 1 : 0) << ")";
@@ -1188,6 +1283,7 @@ class Bridge {
       if (raw->composite_job) raw->composite_job->Cancel();
       if (raw->job) raw->job->Cancel();
       if (raw->backup_job) raw->backup_job->Cancel();
+      if (raw->proxy_job) raw->proxy_job->Cancel();
       if (raw->delay_job) raw->delay_job->Cancel();
     }
     return StatusOf(jobId);
@@ -1205,6 +1301,7 @@ class Bridge {
       if (raw->composite_job) raw->composite_job->Pause();
       if (raw->job) raw->job->Pause();
       if (raw->backup_job) raw->backup_job->Pause();
+      if (raw->proxy_job) raw->proxy_job->Pause();
       if (raw->delay_job) raw->delay_job->Pause();
       bool first = false;
       {
@@ -1231,6 +1328,7 @@ class Bridge {
       if (raw->composite_job) raw->composite_job->Resume();
       if (raw->job) raw->job->Resume();
       if (raw->backup_job) raw->backup_job->Resume();
+      if (raw->proxy_job) raw->proxy_job->Resume();
       if (raw->delay_job) raw->delay_job->Resume();
       bool first = false;
       {

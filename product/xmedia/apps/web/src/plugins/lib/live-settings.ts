@@ -87,7 +87,7 @@ export function renderCustomMode(c: LiveConfig): string {
   const cu = c.custom
   return `
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px">
-      <div><label class="label">视频编码器</label><select id="vcodec" class="btn" style="width:100%"><option value="libx264" ${cu.videoCodec === 'libx264' ? 'selected' : ''}>libx264 (CPU)</option><option value="h264_videotoolbox" ${cu.videoCodec === 'h264_videotoolbox' ? 'selected' : ''}>h264_videotoolbox (macOS 硬编)</option><option value="h264_nvenc" ${cu.videoCodec === 'h264_nvenc' ? 'selected' : ''}>h264_nvenc (NVIDIA)</option><option value="h264_qsv" ${cu.videoCodec === 'h264_qsv' ? 'selected' : ''}>h264_qsv (Intel)</option><option value="h264_amf" ${cu.videoCodec === 'h264_amf' ? 'selected' : ''}>h264_amf (AMD)</option><option value="libx265" ${cu.videoCodec === 'libx265' ? 'selected' : ''}>libx265 (HEVC)</option><option value="copy" ${cu.videoCodec === 'copy' ? 'selected' : ''}>copy (直通)</option></select></div>
+      <div><label class="label">视频编码器</label><select id="vcodec" class="btn" style="width:100%"><option value="libx264" ${cu.videoCodec === 'libx264' ? 'selected' : ''}>libx264 (CPU)</option><option value="h264_videotoolbox" ${cu.videoCodec === 'h264_videotoolbox' ? 'selected' : ''}>h264_videotoolbox (macOS 硬编)</option><option value="hevc" ${cu.videoCodec === 'hevc' ? 'selected' : ''}>hevc (HEVC 硬编优先)</option><option value="h264_nvenc" ${cu.videoCodec === 'h264_nvenc' ? 'selected' : ''}>h264_nvenc (NVIDIA)</option><option value="h264_qsv" ${cu.videoCodec === 'h264_qsv' ? 'selected' : ''}>h264_qsv (Intel)</option><option value="h264_amf" ${cu.videoCodec === 'h264_amf' ? 'selected' : ''}>h264_amf (AMD)</option><option value="libx265" ${cu.videoCodec === 'libx265' ? 'selected' : ''}>libx265 (HEVC)</option><option value="copy" ${cu.videoCodec === 'copy' ? 'selected' : ''}>copy (直通)</option></select></div>
       <div><label class="label">音频编码器</label><select id="acodec" class="btn" style="width:100%"><option value="aac" ${cu.audioCodec === 'aac' ? 'selected' : ''}>aac</option><option value="libmp3lame" ${cu.audioCodec === 'libmp3lame' ? 'selected' : ''}>mp3</option><option value="copy" ${cu.audioCodec === 'copy' ? 'selected' : ''}>copy</option><option value="none" ${cu.audioCodec === 'none' ? 'selected' : ''}>无音频</option></select></div>
       <div><label class="label">视频码率</label><input id="vbitrate" type="number" class="grow" min="0" max="50000" step="100" value="${cu.videoBitrate}" placeholder="Kbps, 0=VBR"></div>
       <div><label class="label">音频码率</label><input id="abitrate" type="number" class="grow" min="0" max="512" step="8" value="${cu.audioBitrate}" placeholder="Kbps"></div>
@@ -115,6 +115,10 @@ export function renderTranscodePanel(el: HTMLElement, c: LiveConfig): void {
         <option value="abr" ${mode === 'abr' ? 'selected' : ''}>ABR 多码率阶梯</option>
         <option value="custom" ${mode === 'custom' ? 'selected' : ''}>完全自定义</option>
       </select>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer" title="同步生成 360p H.264 伴生代理流 (<path>_proxy)，用于多画面墙低开销监看">
+        <input id="auto-proxy" type="checkbox" ${c.autoProxy ? 'checked' : ''}>
+        <span>伴生代理流 (<code>_proxy</code> 360p)</span>
+      </label>
     </div>
     <div id="mode-preset" style="display:${mode === 'preset' ? '' : 'none'}">${renderPresetMode(c)}</div>
     <div id="mode-abr" style="display:${mode === 'abr' ? '' : 'none'}">${renderABRMode(c)}</div>

@@ -20,6 +20,7 @@ export interface LiveConfig {
   input: string
   path: string
   loop: boolean
+  autoProxy: boolean
   transcodeMode: 'preset' | 'abr' | 'custom'
   selectedPreset: string
   abrLadder: string
@@ -124,6 +125,7 @@ export interface MtxStatus {
 
 export const BUILTIN_PRESETS: TranscodePreset[] = [
   { id: 'passthrough', name: '直通 (无转码)', videoCodec: 'copy', audioCodec: 'copy', videoBitrate: 0, audioBitrate: 0, width: 0, height: 0, fps: 0, gop: 0, profile: '', desc: '原封不动转发，适合已是标准编码的源' },
+  { id: '4k-hevc', name: '4K 超清 (HEVC)', videoCodec: 'hevc', audioCodec: 'aac', videoBitrate: 18000, audioBitrate: 192, width: 3840, height: 2160, fps: 30, gop: 60, profile: 'main', desc: '4K HEVC 硬编，18 Mbps，推荐搭配伴生 _proxy 监看' },
   { id: '1080p', name: '1080p 高清', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 5000, audioBitrate: 128, width: 1920, height: 1080, fps: 30, gop: 60, profile: 'high', desc: '主流高清，5 Mbps，适合 PC/TV' },
   { id: '720p', name: '720p 标清', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 2500, audioBitrate: 128, width: 1280, height: 720, fps: 30, gop: 60, profile: 'high', desc: '移动端首选，2.5 Mbps' },
   { id: '480p', name: '480p 流畅', videoCodec: 'libx264', audioCodec: 'aac', videoBitrate: 1000, audioBitrate: 96, width: 896, height: 480, fps: 30, gop: 60, profile: 'main', desc: '弱网兜底，1 Mbps（128 字节对齐）' },
@@ -154,6 +156,7 @@ export const DEFAULT_CONFIG: LiveConfig = {
   input: '',
   path: '',
   loop: false,
+  autoProxy: false,
   transcodeMode: 'preset',
   selectedPreset: '720p',
   abrLadder: 'live-standard',
@@ -355,6 +358,7 @@ export function buildPublishParams(
       params.height = alignHeight(preset.height) || undefined
       params.fps = preset.fps || undefined
       params.gop = preset.gop || undefined
+      params.profile = preset.profile || undefined
       params.videoBitrate = preset.videoBitrate || undefined
       params.ffmpegPreset = 'veryfast'
       params.ffmpegTune = 'zerolatency'
@@ -421,6 +425,9 @@ export function buildPublishParams(
     params.maxRetries = cfg.retry.maxRetries
     params.retryInterval = cfg.retry.retryInterval
     params.alertWebhook = cfg.retry.alertWebhook || undefined
+  }
+  if (cfg.autoProxy) {
+    params.autoProxy = true
   }
   return params
 }
