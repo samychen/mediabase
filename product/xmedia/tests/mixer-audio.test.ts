@@ -5,6 +5,7 @@ import {
   buildObsRequest,
   buildVisionFilterComplex,
   buildXfadeFilter,
+  collectReadyProxyPaths,
   createInitialMixerState,
   cutDirectlyToProgram,
   cutToReplay,
@@ -66,10 +67,19 @@ describe('vision mixer state, FFmpeg filter_complex & OBS v5 protocol', () => {
 
     st = syncMixerSources(st, [
       { name: 'cam1', ready: true, readers: 3 },
+      { name: 'cam1_proxy', ready: true, readers: 1 },
       { name: 'cam3', ready: true, readers: 0 },
+      { name: 'cam3_proxy', ready: false, readers: 0 },
     ])
     expect(st.pgmPath).toBe('cam1')
     expect(st.sources.map((s) => s.path)).toEqual(['cam1', 'cam3'])
+    expect(resolveCompositeInputs({ ...st, layout: 'split-2' })).toEqual(['cam1', 'cam1'])
+    const proxies = collectReadyProxyPaths([
+      { name: 'cam1', ready: true },
+      { name: 'cam1_proxy', ready: true },
+      { name: 'cam3_proxy', ready: false },
+    ])
+    expect([...proxies]).toEqual(['cam1_proxy'])
   })
 
   it('builds valid FFmpeg filter_complex graphs for single, PiP, split-2, quad-4 and xfade', () => {

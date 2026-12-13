@@ -1,5 +1,6 @@
 import { e as escHtml } from "../assets/agent-md-C3TdGbiK.js";
-import { M as MediaSlot } from "../assets/media-slot-rY2Kp8Tb.js";
+import { M as MediaSlot } from "../assets/media-slot-Cf9VXe2O.js";
+import { r as resolveMultiviewPath } from "../assets/replay-tools-D2NRgFXX.js";
 import "../whep.js";
 import "./lib/mse.js";
 import "../assets/preload-helper-BbOs9S9B.js";
@@ -7,7 +8,6 @@ import "../assets/hls-DDIHzLDG.js";
 import "./lib/chain.js";
 import "../assets/_lib-Bu1zt2Zh.js";
 import "./lib/sync-math.js";
-import "../assets/replay-tools-BY9mRjuB.js";
 const VISION_LAYOUTS = [
   { id: "single", label: "单画面", inputs: 1, description: "全屏输出主 PGM 信号" },
   { id: "pip-br", label: "画中画 · 右下", inputs: 2, description: "PGM 主画 + PVW 右下小窗" },
@@ -24,8 +24,16 @@ const TRANSITION_KINDS = [
   { id: "wipeleft", label: "左划像 WIPE L" },
   { id: "wiperight", label: "右划像 WIPE R" }
 ];
+const MIXER_PROXY_SUFFIX = "_proxy";
+function collectReadyProxyPaths(paths) {
+  const out = /* @__PURE__ */ new Set();
+  for (const p of paths) {
+    if (p.ready && p.name.endsWith(MIXER_PROXY_SUFFIX)) out.add(p.name);
+  }
+  return out;
+}
 function normalizeMixerSources(paths) {
-  return paths.map((p, idx) => {
+  return paths.filter((p) => !p.name.endsWith(MIXER_PROXY_SUFFIX)).map((p, idx) => {
     const readers = Array.isArray(p.readers) ? p.readers.length : typeof p.readers === "number" ? p.readers : 0;
     const isReplay = p.name === "pgm-replay" || p.name.includes("replay");
     return {
@@ -544,6 +552,9 @@ const plugin = {
             <div class="xm-mx-tally" id="mx-tally-strip"></div>
           </div>
           <div class="xm-mx-btn-row">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer" title="当存在 <path>_proxy 伴生代理流时，PVW/PGM 预监自动优先拉取低码率代理流（合成推流仍使用原始高清主路）">
+              <input type="checkbox" id="mx-proxy-preview" checked /> 代理流预监 (_proxy)
+            </label>
             <button type="button" id="mx-replay-btn" class="secondary">⚡ 切入慢动作 (pgm-replay)</button>
             <button type="button" id="mx-refresh-btn" class="secondary">↻ 刷新信号源</button>
           </div>
@@ -714,6 +725,8 @@ const plugin = {
     `;
     let state = createInitialMixerState([]);
     let endpoints = { hls: null, webrtc: null, playback: null };
+    let readyProxyPaths = /* @__PURE__ */ new Set();
+    let preferProxyPreview = true;
     const pvwSlot = new MediaSlot();
     const pgmSlot = new MediaSlot();
     let attachedPvw = "";
@@ -799,16 +812,19 @@ const plugin = {
         metaEl.textContent = "offline";
         return;
       }
-      if (isPvw && attachedPvw === path || !isPvw && attachedPgm === path) return;
+      const resolved = preferProxyPreview ? resolveMultiviewPath(path, readyProxyPaths) : { path, isProxy: false };
+      const playPath = resolved.path;
+      const proxyPrefix = resolved.isProxy ? "PROXY · " : "";
+      if (isPvw && attachedPvw === playPath || !isPvw && attachedPgm === playPath) return;
       const empty = stage.querySelector(".xm-mx-empty");
       if (empty) empty.remove();
       const ghost = stage.querySelector(".xm-mx-pip-ghost");
-      slot.attachLive(stage, ghost, path, endpoints, {
+      slot.attachLive(stage, ghost, playPath, endpoints, {
         onTransport: (t) => {
-          metaEl.textContent = t.toUpperCase();
+          metaEl.textContent = `${proxyPrefix}${t.toUpperCase()}`;
         },
         onFps: (fps) => {
-          metaEl.textContent = `${slot.transport.toUpperCase()} · ${fps} fps`;
+          metaEl.textContent = `${proxyPrefix}${slot.transport.toUpperCase()} · ${fps} fps`;
         },
         onError: (msg) => {
           metaEl.textContent = msg.slice(0, 28);
@@ -818,8 +834,8 @@ const plugin = {
         slot.video.muted = isPvw || !audioCtx;
         if (!isPvw && audioCtx) bindPgmVideoToAudio(slot.video);
       }
-      if (isPvw) attachedPvw = path;
-      else attachedPgm = path;
+      if (isPvw) attachedPvw = playPath;
+      else attachedPgm = playPath;
     };
     const renderVision = () => {
       var _a;
@@ -852,11 +868,12 @@ const plugin = {
           const isPvw = s.path === state.pvwPath;
           const isPgm = s.path === state.pgmPath;
           const cls = isPgm ? "is-pgm" : isPvw ? "is-pvw" : "";
+          const hasProxy = readyProxyPaths.has(`${s.path}${MIXER_PROXY_SUFFIX}`);
           const badge = isPgm ? "🔴 PGM" : isPvw ? "🟢 PVW" : s.ready ? "● READY" : "○ IDLE";
           return `
               <div class="xm-mx-src ${cls}" data-path="${escHtml(s.path)}">
                 <div class="xm-mx-src-top">
-                  <span>${escHtml(s.label)}</span>
+                  <span>${escHtml(s.label)}${hasProxy ? ' <small style="color:var(--xm-accent);font-weight:600">PROXY</small>' : ""}</span>
                   <span style="font-size:11px">${badge}</span>
                 </div>
                 <div class="xm-mx-src-meta">
@@ -1268,9 +1285,11 @@ const plugin = {
       if (!epRes.error && epRes.endpoints) endpoints = epRes.endpoints;
       if (!mixerRes.error && mixerRes.mixer) applyMixerStatus(mixerRes.mixer);
       const rawPaths = !pathRes.error && Array.isArray(pathRes.paths) ? pathRes.paths : [];
+      readyProxyPaths = collectReadyProxyPaths(rawPaths);
       state = state.sources.length === 0 ? createInitialMixerState(rawPaths, q("#mx-out-path").value.trim() || "pgm-live") : syncMixerSources(state, rawPaths);
-      if (rawPaths.length > 0 && strips.every((s) => !rawPaths.some((p) => p.name === s.sourcePath))) {
-        strips = createDefaultAudioStrips(rawPaths.map((p) => p.name));
+      const primaryPaths = rawPaths.filter((p) => !p.name.endsWith(MIXER_PROXY_SUFFIX));
+      if (primaryPaths.length > 0 && strips.every((s) => !primaryPaths.some((p) => p.name === s.sourcePath))) {
+        strips = createDefaultAudioStrips(primaryPaths.map((p) => p.name));
       }
       renderVision();
     };
@@ -1308,6 +1327,10 @@ const plugin = {
       ctx.show(res);
       statusEl.textContent = res.error ? `停止失败：${res.error.message ?? ""}` : "合成推流已停止";
     };
+    q("#mx-proxy-preview").addEventListener("change", (e) => {
+      preferProxyPreview = e.target.checked;
+      renderVision();
+    });
     q("#mx-refresh-btn").addEventListener("click", () => {
       void refreshSources();
     });

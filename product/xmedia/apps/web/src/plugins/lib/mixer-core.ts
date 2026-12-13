@@ -66,23 +66,35 @@ export interface RawPathWire {
   readers?: number | unknown[];
 }
 
+export const MIXER_PROXY_SUFFIX = '_proxy';
+
+export function collectReadyProxyPaths(paths: readonly RawPathWire[]): Set<string> {
+  const out = new Set<string>();
+  for (const p of paths) {
+    if (p.ready && p.name.endsWith(MIXER_PROXY_SUFFIX)) out.add(p.name);
+  }
+  return out;
+}
+
 export function normalizeMixerSources(paths: readonly RawPathWire[]): MixerSource[] {
-  return paths.map((p, idx) => {
-    const readers = Array.isArray(p.readers)
-      ? p.readers.length
-      : typeof p.readers === 'number'
-        ? p.readers
-        : 0;
-    const isReplay = p.name === 'pgm-replay' || p.name.includes('replay');
-    return {
-      id: `cam-${idx + 1}`,
-      label: isReplay ? `慢动作 (${p.name})` : `CAM ${idx + 1} · ${p.name}`,
-      path: p.name,
-      ready: Boolean(p.ready),
-      readers,
-      ...(isReplay ? { isReplay: true } : {}),
-    };
-  });
+  return paths
+    .filter((p) => !p.name.endsWith(MIXER_PROXY_SUFFIX))
+    .map((p, idx) => {
+      const readers = Array.isArray(p.readers)
+        ? p.readers.length
+        : typeof p.readers === 'number'
+          ? p.readers
+          : 0;
+      const isReplay = p.name === 'pgm-replay' || p.name.includes('replay');
+      return {
+        id: `cam-${idx + 1}`,
+        label: isReplay ? `慢动作 (${p.name})` : `CAM ${idx + 1} · ${p.name}`,
+        path: p.name,
+        ready: Boolean(p.ready),
+        readers,
+        ...(isReplay ? { isReplay: true } : {}),
+      };
+    });
 }
 
 export function createInitialMixerState(

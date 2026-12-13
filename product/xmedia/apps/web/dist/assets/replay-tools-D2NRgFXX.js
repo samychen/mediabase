@@ -324,13 +324,13 @@ async function pushPlaybackToLive(opts) {
 }
 export {
   PROXY_STREAM_SUFFIX as P,
-  addClipMarker as a,
-  attachPanZoom as b,
-  removeClipMarker as c,
-  resolveMultiviewPath as d,
+  runClipExportFlow as a,
+  addClipMarker as b,
+  attachPanZoom as c,
+  removeClipMarker as d,
   escHtml as e,
   isTypingTarget as i,
   loadClipMarkers as l,
   pushPlaybackToLive as p,
-  runClipExportFlow as r
+  resolveMultiviewPath as r
 };

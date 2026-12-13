@@ -2,13 +2,16 @@
 import type { UiPanelDef, XMediaContext } from '../types.js'
 import { escHtml } from './lib/agent-md.js'
 import { MediaSlot, type EndpointsWire } from './lib/media-slot.js'
+import { resolveMultiviewPath } from './lib/replay-tools.js'
 import {
+  MIXER_PROXY_SUFFIX,
   OBS_OP,
   TRANSITION_KINDS,
   VISION_LAYOUTS,
   buildObsIdentify,
   buildObsRequest,
   buildVisionFilterComplex,
+  collectReadyProxyPaths,
   computeObsAuthChallenge,
   createInitialMixerState,
   cutDirectlyToProgram,
@@ -165,6 +168,9 @@ const plugin: UiPanelDef = {
             <div class="xm-mx-tally" id="mx-tally-strip"></div>
           </div>
           <div class="xm-mx-btn-row">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer" title="当存在 <path>_proxy 伴生代理流时，PVW/PGM 预监自动优先拉取低码率代理流（合成推流仍使用原始高清主路）">
+              <input type="checkbox" id="mx-proxy-preview" checked /> 代理流预监 (_proxy)
+            </label>
             <button type="button" id="mx-replay-btn" class="secondary">⚡ 切入慢动作 (pgm-replay)</button>
             <button type="button" id="mx-refresh-btn" class="secondary">↻ 刷新信号源</button>
           </div>
@@ -337,6 +343,8 @@ const plugin: UiPanelDef = {
     // ── State & DOM refs ──────────────────────────────────────────────────
     let state: VisionMixerState = createInitialMixerState([])
     let endpoints: EndpointsWire = { hls: null, webrtc: null, playback: null }
+    let readyProxyPaths = new Set<string>()
+    let preferProxyPreview = true
     const pvwSlot = new MediaSlot()
     const pgmSlot = new MediaSlot()
     let attachedPvw = ''
@@ -439,18 +447,23 @@ const plugin: UiPanelDef = {
         metaEl.textContent = 'offline'
         return
       }
-      if ((isPvw && attachedPvw === path) || (!isPvw && attachedPgm === path)) return
+      const resolved = preferProxyPreview
+        ? resolveMultiviewPath(path, readyProxyPaths)
+        : { path, isProxy: false }
+      const playPath = resolved.path
+      const proxyPrefix = resolved.isProxy ? 'PROXY · ' : ''
+      if ((isPvw && attachedPvw === playPath) || (!isPvw && attachedPgm === playPath)) return
 
       const empty = stage.querySelector('.xm-mx-empty')
       if (empty) empty.remove()
       const ghost = stage.querySelector('.xm-mx-pip-ghost')
 
-      slot.attachLive(stage, ghost, path, endpoints, {
+      slot.attachLive(stage, ghost, playPath, endpoints, {
         onTransport: (t) => {
-          metaEl.textContent = t.toUpperCase()
+          metaEl.textContent = `${proxyPrefix}${t.toUpperCase()}`
         },
         onFps: (fps) => {
-          metaEl.textContent = `${slot.transport.toUpperCase()} · ${fps} fps`
+          metaEl.textContent = `${proxyPrefix}${slot.transport.toUpperCase()} · ${fps} fps`
         },
         onError: (msg) => {
           metaEl.textContent = msg.slice(0, 28)
@@ -461,8 +474,8 @@ const plugin: UiPanelDef = {
         slot.video.muted = isPvw || !audioCtx
         if (!isPvw && audioCtx) bindPgmVideoToAudio(slot.video)
       }
-      if (isPvw) attachedPvw = path
-      else attachedPgm = path
+      if (isPvw) attachedPvw = playPath
+      else attachedPgm = playPath
     }
 
     const renderVision = (): void => {
@@ -501,11 +514,12 @@ const plugin: UiPanelDef = {
             const isPvw = s.path === state.pvwPath
             const isPgm = s.path === state.pgmPath
             const cls = isPgm ? 'is-pgm' : isPvw ? 'is-pvw' : ''
+            const hasProxy = readyProxyPaths.has(`${s.path}${MIXER_PROXY_SUFFIX}`)
             const badge = isPgm ? '🔴 PGM' : isPvw ? '🟢 PVW' : s.ready ? '● READY' : '○ IDLE'
             return `
               <div class="xm-mx-src ${cls}" data-path="${escHtml(s.path)}">
                 <div class="xm-mx-src-top">
-                  <span>${escHtml(s.label)}</span>
+                  <span>${escHtml(s.label)}${hasProxy ? ' <small style="color:var(--xm-accent);font-weight:600">PROXY</small>' : ''}</span>
                   <span style="font-size:11px">${badge}</span>
                 </div>
                 <div class="xm-mx-src-meta">
@@ -966,12 +980,14 @@ const plugin: UiPanelDef = {
       if (!epRes.error && epRes.endpoints) endpoints = epRes.endpoints
       if (!mixerRes.error && mixerRes.mixer) applyMixerStatus(mixerRes.mixer)
       const rawPaths = !pathRes.error && Array.isArray(pathRes.paths) ? pathRes.paths : []
+      readyProxyPaths = collectReadyProxyPaths(rawPaths)
       state = state.sources.length === 0
         ? createInitialMixerState(rawPaths, q<HTMLInputElement>('#mx-out-path').value.trim() || 'pgm-live')
         : syncMixerSources(state, rawPaths)
 
-      if (rawPaths.length > 0 && strips.every((s) => !rawPaths.some((p) => p.name === s.sourcePath))) {
-        strips = createDefaultAudioStrips(rawPaths.map((p) => p.name))
+      const primaryPaths = rawPaths.filter((p) => !p.name.endsWith(MIXER_PROXY_SUFFIX))
+      if (primaryPaths.length > 0 && strips.every((s) => !primaryPaths.some((p) => p.name === s.sourcePath))) {
+        strips = createDefaultAudioStrips(primaryPaths.map((p) => p.name))
       }
       renderVision()
     }
@@ -1016,6 +1032,10 @@ const plugin: UiPanelDef = {
     }
 
     // ── Event bindings ────────────────────────────────────────────────────
+    q<HTMLInputElement>('#mx-proxy-preview').addEventListener('change', (e) => {
+      preferProxyPreview = (e.target as HTMLInputElement).checked
+      renderVision()
+    })
     q<HTMLButtonElement>('#mx-refresh-btn').addEventListener('click', () => { void refreshSources() })
     q<HTMLButtonElement>('#mx-replay-btn').addEventListener('click', () => {
       applyProgramSwitch(state.inReplay ? returnFromReplay(state) : cutToReplay(state, 'pgm-replay'))

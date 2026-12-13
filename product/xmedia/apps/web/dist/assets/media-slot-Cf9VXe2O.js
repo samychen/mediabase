@@ -5,7 +5,7 @@ import { startWhep } from "../whep.js";
 import { MsePlayer, isSafariWebKit } from "../plugins/lib/mse.js";
 import { s as startHls } from "./hls-DDIHzLDG.js";
 import { chainTotalMs, chainLocate } from "../plugins/lib/chain.js";
-import { b as attachPanZoom } from "./replay-tools-BY9mRjuB.js";
+import { c as attachPanZoom } from "./replay-tools-D2NRgFXX.js";
 function tuneWhepLowLatency(pc, delaySec = 0.04) {
   var _a;
   try {
