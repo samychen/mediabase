@@ -26,10 +26,29 @@ import { MetricsCollector, type OpsMetricProbe } from './metrics.js'
 export {
   createProcessProbe,
   MetricsCollector,
+  parseDarwinNetstatIbn,
   parseDarwinVmStat,
+  parseDfOutput,
+  parseDockerPs,
+  parseLinuxDiskStats,
+  parseLinuxProcNetDev,
+  parseListeningPorts,
+  parseNvidiaSmiCsv,
+  parseServicesOutput,
+  parseTcpStates,
+  parseTopProcesses,
   type MetricsCollectorOptions,
   type OpsMetricProbe,
 } from './metrics.js'
+export {
+  createLogsChannelHandler,
+  executeLogTail,
+  validateLogFilePath,
+  type LogsHandlerOptions,
+  type LogSourceKind,
+  type LogTailRequest,
+  type LogTailResponse,
+} from './logs.js'
 export { applyOtaUpdate, computeSha256File, type OtaUpdateRequest, type OtaUpdateResult } from './ota.js'
 export {
   createTerminalChannelHandler,

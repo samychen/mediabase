@@ -147,7 +147,7 @@ export interface OpsAuditEntry {
   ts: number
   actor: string
   nodeId: string
-  action: 'terminal.exec' | 'terminal.denied' | 'portfwd.open' | 'portfwd.denied' | 'node.disconnect'
+  action: 'terminal.exec' | 'terminal.denied' | 'portfwd.open' | 'portfwd.denied' | 'node.disconnect' | 'logs.tail'
   target: string
   allowed: boolean
   detail?: string

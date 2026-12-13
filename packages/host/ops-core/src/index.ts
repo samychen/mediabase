@@ -1,14 +1,28 @@
 // @mediabase/ops-core — Cordis host plugin providing base-framework node gateway,
-// multiplexed control channels, heartbeat supervision, and control-plane API/tools
+// multiplexed control channels, heartbeat supervision, synthetic probes, live logs,
+// custom alert rules, webhook notifications, and control-plane API/tools
 // shared by all mediabase products (`product/*`).
 
+import os from 'node:os'
+import path from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { RpcCode, RpcError } from '@mediabase/rpc'
 import { parse, z, type Schema } from '@mediabase/schema'
 import type {} from '@mediabase/api'
 import type {} from '@mediabase/log'
 import type {} from '@mediabase/tools'
-import type { AlertStatus, OpsAlert, OpsDiagnosticBundle } from './alerts.js'
+import type {
+  AlertMetricKey,
+  AlertNotificationChannel,
+  AlertOperator,
+  AlertSeverity,
+  AlertStatus,
+  NotificationChannelType,
+  NotificationDispatchResult,
+  OpsAlert,
+  OpsAlertRule,
+  OpsDiagnosticBundle,
+} from './alerts.js'
 import {
   OpsGateway,
   type ExecCommandOptions,
@@ -16,10 +30,13 @@ import {
   type OpsGatewayAddress,
   type OpsGatewayTlsOptions,
   type OpsNodeSnapshot,
+  type TailLogsOptions,
+  type TailLogsResult,
 } from './gateway.js'
 import type { NodeMetricSample } from './metrics.js'
 import type { MuxStream } from './protocol.js'
 import type { OpsAuditEntry } from './security.js'
+import type { SyntheticCheckResult, SyntheticCheckType, SyntheticTarget } from './synthetic.js'
 
 export {
   DEFAULT_MAX_FRAME_BYTES,
@@ -45,12 +62,20 @@ export {
 export { verifyClientCertificate, verifyToken, type ClientCertCheckResult } from './auth.js'
 export {
   MetricsRingBuffer,
+  type ContainerEntry,
   type CpuMetrics,
+  type DiskIoMetrics,
   type DiskMetrics,
+  type GpuMetrics,
+  type ListeningPortEntry,
   type MemoryMetrics,
   type MetricsBufferOptions,
+  type NetworkInterfaceMetrics,
   type NodeMetricSample,
   type ProbeReading,
+  type ProcessEntry,
+  type ServiceEntry,
+  type TcpConnectionStats,
 } from './metrics.js'
 export {
   CommandPolicy,
@@ -68,13 +93,30 @@ export {
 export {
   AlertEngine,
   buildDiagnosticContext,
+  formatNotificationPayload,
   type AlertEngineOptions,
+  type AlertMetricKey,
+  type AlertNotificationChannel,
+  type AlertOperator,
   type AlertSeverity,
   type AlertStatus,
   type AlertThresholds,
+  type NotificationChannelType,
+  type NotificationDispatchResult,
   type OpsAlert,
+  type OpsAlertRule,
   type OpsDiagnosticBundle,
 } from './alerts.js'
+export {
+  SyntheticMonitor,
+  parseHostPort,
+  probeSslCertificate,
+  probeTcpPort,
+  type SyntheticCheckResult,
+  type SyntheticCheckType,
+  type SyntheticMonitorOptions,
+  type SyntheticTarget,
+} from './synthetic.js'
 export {
   OpsGateway,
   type ExecCommandOptions,
@@ -83,6 +125,8 @@ export {
   type OpsGatewayOptions,
   type OpsGatewayTlsOptions,
   type OpsNodeSnapshot,
+  type TailLogsOptions,
+  type TailLogsResult,
 } from './gateway.js'
 
 export interface OpsStatus {
@@ -104,12 +148,24 @@ export interface OpsService {
   openNodeStream(nodeId: string, channel: string, metadata?: Record<string, unknown>): MuxStream
   openPortForward(nodeId: string, targetHost: string, targetPort: number): MuxStream
   execCommand(nodeId: string, command: string, options?: ExecCommandOptions): Promise<ExecCommandResult>
+  tailLogs(nodeId: string, options: TailLogsOptions): Promise<TailLogsResult>
   disconnectNode(nodeId: string): boolean
   latestMetrics(nodeId?: string): NodeMetricSample | Record<string, NodeMetricSample> | undefined
   metricsHistory(nodeId: string, limit?: number): NodeMetricSample[]
   listAudit(options?: { nodeId?: string; limit?: number }): OpsAuditEntry[]
   listAlerts(options?: { nodeId?: string; status?: AlertStatus; limit?: number }): OpsAlert[]
   resolveAlert(alertId: string): boolean
+  listAlertRules(): OpsAlertRule[]
+  upsertAlertRule(input: Omit<OpsAlertRule, 'id'> & { id?: string }): OpsAlertRule
+  deleteAlertRule(ruleId: string): boolean
+  listNotificationChannels(): AlertNotificationChannel[]
+  upsertNotificationChannel(input: Omit<AlertNotificationChannel, 'id'> & { id?: string }): AlertNotificationChannel
+  deleteNotificationChannel(channelId: string): boolean
+  testNotificationChannel(channelId: string): Promise<NotificationDispatchResult>
+  listSynthetic(): { targets: SyntheticTarget[]; results: SyntheticCheckResult[] }
+  upsertSynthetic(input: Omit<SyntheticTarget, 'id'> & { id?: string }): SyntheticTarget
+  deleteSynthetic(id: string): boolean
+  runSynthetic(id?: string): Promise<SyntheticCheckResult[]>
   buildDiagnosticBundle(nodeId: string, recentLogs?: string[]): OpsDiagnosticBundle | null
 }
 
@@ -139,6 +195,7 @@ export interface OpsCoreConfig {
   handshakeTimeoutMs?: number
   heartbeatIntervalMs?: number
   heartbeatTimeoutMs?: number
+  statePath?: string
 }
 
 export const Config: Schema<OpsCoreConfig, OpsCoreConfig> = z.object({
@@ -154,6 +211,7 @@ export const Config: Schema<OpsCoreConfig, OpsCoreConfig> = z.object({
   handshakeTimeoutMs: z.number().default(10_000).description('agent auth handshake timeout in ms'),
   heartbeatIntervalMs: z.number().default(15_000).description('expected agent heartbeat interval in ms'),
   heartbeatTimeoutMs: z.number().default(45_000).description('evict silent nodes after this duration in ms'),
+  statePath: z.string().description('JSON file path to persist alert rules, webhook channels & synthetic checks'),
 })
 
 export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
@@ -178,6 +236,9 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
           }
         : undefined
 
+    const resolvedStatePath =
+      config.statePath || path.join(os.homedir(), '.mediabase', 'ops-state.json')
+
     gateway = new OpsGateway({
       host: config.host ?? '127.0.0.1',
       port: config.port ?? 9443,
@@ -186,6 +247,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       handshakeTimeoutMs: config.handshakeTimeoutMs ?? 10_000,
       heartbeatIntervalMs: config.heartbeatIntervalMs ?? 15_000,
       heartbeatTimeoutMs: config.heartbeatTimeoutMs ?? 45_000,
+      statePath: resolvedStatePath,
     })
 
     gateway.on('node-connected', (node: OpsNodeSnapshot) => {
@@ -215,6 +277,13 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       })
   }
 
+  const requireGateway = (): OpsGateway => {
+    if (!gateway) {
+      throw new RpcError(RpcCode.UNAVAILABLE, 'ops-core gateway is not enabled')
+    }
+    return gateway
+  }
+
   const service: OpsService = {
     get gateway(): OpsGateway | null {
       return gateway
@@ -238,33 +307,31 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       return gateway?.getNode(nodeId)
     },
     async pingNode(nodeId: string, timeoutMs = 5000): Promise<number> {
-      if (!gateway) {
-        throw new RpcError(RpcCode.UNAVAILABLE, 'ops-core gateway is not enabled')
-      }
+      const gw = requireGateway()
       try {
-        return await gateway.pingNode(nodeId, timeoutMs)
+        return await gw.pingNode(nodeId, timeoutMs)
       } catch (err) {
         throw new RpcError(RpcCode.NOT_FOUND, err instanceof Error ? err.message : String(err))
       }
     },
     openNodeStream(nodeId: string, channel: string, metadata?: Record<string, unknown>): MuxStream {
-      if (!gateway) {
-        throw new RpcError(RpcCode.UNAVAILABLE, 'ops-core gateway is not enabled')
-      }
-      return gateway.openNodeStream(nodeId, channel, metadata)
+      return requireGateway().openNodeStream(nodeId, channel, metadata)
     },
     openPortForward(nodeId: string, targetHost: string, targetPort: number): MuxStream {
-      if (!gateway) {
-        throw new RpcError(RpcCode.UNAVAILABLE, 'ops-core gateway is not enabled')
-      }
-      return gateway.openPortForward(nodeId, targetHost, targetPort)
+      return requireGateway().openPortForward(nodeId, targetHost, targetPort)
     },
     async execCommand(nodeId: string, command: string, options?: ExecCommandOptions): Promise<ExecCommandResult> {
-      if (!gateway) {
-        throw new RpcError(RpcCode.UNAVAILABLE, 'ops-core gateway is not enabled')
-      }
+      const gw = requireGateway()
       try {
-        return await gateway.execNodeCommand(nodeId, command, options)
+        return await gw.execNodeCommand(nodeId, command, options)
+      } catch (err) {
+        throw new RpcError(RpcCode.NOT_FOUND, err instanceof Error ? err.message : String(err))
+      }
+    },
+    async tailLogs(nodeId: string, options: TailLogsOptions): Promise<TailLogsResult> {
+      const gw = requireGateway()
+      try {
+        return await gw.tailNodeLogs(nodeId, options)
       } catch (err) {
         throw new RpcError(RpcCode.NOT_FOUND, err instanceof Error ? err.message : String(err))
       }
@@ -287,6 +354,68 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     },
     resolveAlert(alertId: string): boolean {
       return gateway ? gateway.alerts.resolveById(alertId) : false
+    },
+    listAlertRules(): OpsAlertRule[] {
+      return gateway ? gateway.alerts.listRules() : []
+    },
+    upsertAlertRule(input: Omit<OpsAlertRule, 'id'> & { id?: string }): OpsAlertRule {
+      const gw = requireGateway()
+      const rule = gw.alerts.upsertRule(input)
+      gw.saveState()
+      return rule
+    },
+    deleteAlertRule(ruleId: string): boolean {
+      const gw = requireGateway()
+      const deleted = gw.alerts.deleteRule(ruleId)
+      if (deleted) gw.saveState()
+      return deleted
+    },
+    listNotificationChannels(): AlertNotificationChannel[] {
+      return gateway ? gateway.alerts.listChannels() : []
+    },
+    upsertNotificationChannel(
+      input: Omit<AlertNotificationChannel, 'id'> & { id?: string },
+    ): AlertNotificationChannel {
+      const gw = requireGateway()
+      const ch = gw.alerts.upsertChannel(input)
+      gw.saveState()
+      return ch
+    },
+    deleteNotificationChannel(channelId: string): boolean {
+      const gw = requireGateway()
+      const deleted = gw.alerts.deleteChannel(channelId)
+      if (deleted) gw.saveState()
+      return deleted
+    },
+    async testNotificationChannel(channelId: string): Promise<NotificationDispatchResult> {
+      return requireGateway().alerts.testChannel(channelId)
+    },
+    listSynthetic(): { targets: SyntheticTarget[]; results: SyntheticCheckResult[] } {
+      if (!gateway) return { targets: [], results: [] }
+      return {
+        targets: gateway.synthetic.listTargets(),
+        results: gateway.synthetic.listResults(),
+      }
+    },
+    upsertSynthetic(input: Omit<SyntheticTarget, 'id'> & { id?: string }): SyntheticTarget {
+      const gw = requireGateway()
+      const target = gw.synthetic.upsertTarget(input)
+      gw.saveState()
+      return target
+    },
+    deleteSynthetic(id: string): boolean {
+      const gw = requireGateway()
+      const deleted = gw.synthetic.deleteTarget(id)
+      if (deleted) gw.saveState()
+      return deleted
+    },
+    async runSynthetic(id?: string): Promise<SyntheticCheckResult[]> {
+      const gw = requireGateway()
+      if (id) {
+        const one = await gw.synthetic.runOne(id)
+        return one ? [one] : []
+      }
+      return gw.synthetic.runAll()
     },
     buildDiagnosticBundle(nodeId: string, recentLogs?: string[]): OpsDiagnosticBundle | null {
       return gateway ? gateway.buildDiagnosticBundle(nodeId, recentLogs) : null
@@ -346,7 +475,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     }),
     ctx.api.register({
       name: 'ops.metrics.latest',
-      description: '获取指定节点或全部节点的最新系统指标与产品探针快照',
+      description: '获取指定节点或全部节点的最新系统指标、硬件、进程、端口、容器、服务与探针快照',
       params: z.object({
         nodeId: z.string().description('可选节点 ID，不传则返回全部节点最新快照'),
       }),
@@ -357,7 +486,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       description: '获取指定节点的时序指标历史样本',
       params: z.object({
         nodeId: z.string().required().description('节点唯一标识'),
-        limit: z.number().default(60).description('返回最近样本条数'),
+        limit: z.number().default(120).description('返回最近样本条数'),
       }),
       handler: (p) => service.metricsHistory(p.nodeId, p.limit),
     }),
@@ -376,6 +505,80 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
           ...(p.cwd !== undefined ? { cwd: p.cwd } : {}),
           timeoutMs: p.timeoutMs,
         }),
+    }),
+    ctx.api.register({
+      name: 'ops.logs.tail',
+      description: '安全查看指定在线节点的日志文件、systemd journald 或系统日志尾部',
+      params: z.object({
+        nodeId: z.string().required().description('节点唯一标识'),
+        source: z.string().default('system').description('日志来源：file | journald | system'),
+        target: z.string().description('文件路径（file）或 unit 名（journald）'),
+        lines: z.number().default(100).description('返回行数（1-500）'),
+        filter: z.string().description('可选关键字过滤'),
+      }),
+      handler: (p) => {
+        const src = p.source === 'file' || p.source === 'journald' ? p.source : 'system'
+        return service.tailLogs(p.nodeId, {
+          source: src,
+          ...(p.target !== undefined ? { target: p.target } : {}),
+          lines: p.lines,
+          ...(p.filter !== undefined ? { filter: p.filter } : {}),
+        })
+      },
+    }),
+    ctx.api.register({
+      name: 'ops.synthetic.list',
+      description: '查询所有 HTTP/TCP/SSL 拨测目标及最新探测结果',
+      params: z.object({}),
+      handler: () => service.listSynthetic(),
+    }),
+    ctx.api.register({
+      name: 'ops.synthetic.upsert',
+      description: '创建或更新 HTTP/TCP/SSL 拨测目标',
+      mutates: true,
+      params: z.object({
+        id: z.string().description('可选 ID（更新时传入）'),
+        name: z.string().required().description('拨测名称'),
+        type: z.string().required().description('类型：http | tcp | ssl'),
+        target: z.string().required().description('目标 URL 或 host:port'),
+        enabled: z.boolean().default(true).description('是否启用'),
+        intervalMs: z.number().default(60000).description('探测周期（毫秒）'),
+        timeoutMs: z.number().default(5000).description('超时（毫秒）'),
+        expectedStatus: z.number().description('可选期望 HTTP 状态码'),
+        sslWarnDays: z.number().default(14).description('SSL 证书剩余天数告警阈值'),
+      }),
+      handler: (p) => {
+        const type: SyntheticCheckType = p.type === 'tcp' || p.type === 'ssl' ? p.type : 'http'
+        return service.upsertSynthetic({
+          ...(p.id !== undefined ? { id: p.id } : {}),
+          name: p.name,
+          type,
+          target: p.target,
+          enabled: p.enabled,
+          intervalMs: p.intervalMs,
+          timeoutMs: p.timeoutMs,
+          ...(p.expectedStatus !== undefined ? { expectedStatus: p.expectedStatus } : {}),
+          sslWarnDays: p.sslWarnDays,
+        })
+      },
+    }),
+    ctx.api.register({
+      name: 'ops.synthetic.delete',
+      description: '删除指定拨测目标',
+      mutates: true,
+      params: z.object({
+        id: z.string().required().description('拨测目标 ID'),
+      }),
+      handler: (p) => ({ id: p.id, deleted: service.deleteSynthetic(p.id) }),
+    }),
+    ctx.api.register({
+      name: 'ops.synthetic.run',
+      description: '立即执行指定或全部拨测目标并返回结果',
+      mutates: true,
+      params: z.object({
+        id: z.string().description('可选拨测目标 ID，不传则执行全部'),
+      }),
+      handler: (p) => service.runSynthetic(p.id),
     }),
     ctx.api.register({
       name: 'ops.audit.list',
@@ -418,6 +621,106 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       }),
     }),
     ctx.api.register({
+      name: 'ops.alerts.rules.list',
+      description: '查询所有自定义告警规则',
+      params: z.object({}),
+      handler: () => service.listAlertRules(),
+    }),
+    ctx.api.register({
+      name: 'ops.alerts.rules.upsert',
+      description: '创建或更新自定义告警规则',
+      mutates: true,
+      params: z.object({
+        id: z.string().description('可选规则 ID'),
+        name: z.string().required().description('规则名称'),
+        enabled: z.boolean().default(true).description('是否启用'),
+        metric: z.string().required().description('指标名（cpu|memory|disk|gpu_util|gpu_temp|net_rx_mbps|net_tx_mbps|tcp_established|container_down）'),
+        operator: z.string().default('>=').description('比较符（>=|>|<=|<）'),
+        threshold: z.number().required().description('阈值'),
+        severity: z.string().default('warning').description('级别（info|warning|critical）'),
+        nodePattern: z.string().description('可选节点名称包含匹配'),
+        durationMs: z.number().default(0).description('持续触发时长（毫秒）'),
+        cooldownMs: z.number().default(0).description('通知静默期（毫秒）'),
+      }),
+      handler: (p) =>
+        service.upsertAlertRule({
+          ...(p.id !== undefined ? { id: p.id } : {}),
+          name: p.name,
+          enabled: p.enabled,
+          metric: p.metric as AlertMetricKey,
+          operator: (p.operator === '>' || p.operator === '<=' || p.operator === '<' ? p.operator : '>=') as AlertOperator,
+          threshold: p.threshold,
+          severity: (p.severity === 'critical' || p.severity === 'info' ? p.severity : 'warning') as AlertSeverity,
+          ...(p.nodePattern !== undefined ? { nodePattern: p.nodePattern } : {}),
+          durationMs: p.durationMs,
+          cooldownMs: p.cooldownMs,
+        }),
+    }),
+    ctx.api.register({
+      name: 'ops.alerts.rules.delete',
+      description: '删除指定自定义告警规则',
+      mutates: true,
+      params: z.object({
+        ruleId: z.string().required().description('规则 ID'),
+      }),
+      handler: (p) => ({ ruleId: p.ruleId, deleted: service.deleteAlertRule(p.ruleId) }),
+    }),
+    ctx.api.register({
+      name: 'ops.alerts.channels.list',
+      description: '查询所有告警通知渠道（飞书/钉钉/企微/Slack/Webhook）',
+      params: z.object({}),
+      handler: () => service.listNotificationChannels(),
+    }),
+    ctx.api.register({
+      name: 'ops.alerts.channels.upsert',
+      description: '创建或更新告警通知渠道',
+      mutates: true,
+      params: z.object({
+        id: z.string().description('可选渠道 ID'),
+        name: z.string().required().description('渠道名称'),
+        type: z.string().required().description('类型：feishu | dingtalk | wecom | slack | webhook'),
+        url: z.string().required().description('Webhook URL'),
+        enabled: z.boolean().default(true).description('是否启用'),
+        minSeverity: z.string().default('warning').description('最低推送级别（info|warning|critical）'),
+        notifyOnResolve: z.boolean().default(true).description('恢复时是否推送'),
+      }),
+      handler: (p) => {
+        const type: NotificationChannelType =
+          p.type === 'feishu' || p.type === 'dingtalk' || p.type === 'wecom' || p.type === 'slack'
+            ? p.type
+            : 'webhook'
+        const minSeverity: AlertSeverity =
+          p.minSeverity === 'critical' || p.minSeverity === 'info' ? p.minSeverity : 'warning'
+        return service.upsertNotificationChannel({
+          ...(p.id !== undefined ? { id: p.id } : {}),
+          name: p.name,
+          type,
+          url: p.url,
+          enabled: p.enabled,
+          minSeverity,
+          notifyOnResolve: p.notifyOnResolve,
+        })
+      },
+    }),
+    ctx.api.register({
+      name: 'ops.alerts.channels.delete',
+      description: '删除指定告警通知渠道',
+      mutates: true,
+      params: z.object({
+        channelId: z.string().required().description('渠道 ID'),
+      }),
+      handler: (p) => ({ channelId: p.channelId, deleted: service.deleteNotificationChannel(p.channelId) }),
+    }),
+    ctx.api.register({
+      name: 'ops.alerts.channels.test',
+      description: '向指定通知渠道发送测试告警消息',
+      mutates: true,
+      params: z.object({
+        channelId: z.string().required().description('渠道 ID'),
+      }),
+      handler: (p) => service.testNotificationChannel(p.channelId),
+    }),
+    ctx.api.register({
       name: 'ops.diagnose.context',
       description: '汇总指定节点的在线状态、活跃告警、指标趋势与审计记录，用于 AI 根因诊断',
       params: z.object({
@@ -446,7 +749,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     }),
     ctx.tools.register({
       name: 'ops.metrics.latest',
-      description: '查询运维节点的最新 CPU、内存、磁盘与产品进程探针指标',
+      description: '查询运维节点的最新 CPU、内存、磁盘、网络、GPU、进程、端口、容器与产品探针指标',
       mutates: false,
       params: z.object({
         nodeId: z.string().description('可选节点 ID'),
@@ -454,8 +757,15 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       execute: (p) => service.latestMetrics(typeof p['nodeId'] === 'string' ? p['nodeId'] : undefined),
     }),
     ctx.tools.register({
+      name: 'ops.synthetic.list',
+      description: '查看 HTTP/TCP/SSL 拨测目标及最新可用性与证书剩余天数',
+      mutates: false,
+      params: z.object({}),
+      execute: () => service.listSynthetic(),
+    }),
+    ctx.tools.register({
       name: 'ops.audit.list',
-      description: '查看最近运维终端执行、拦截与端口转发的审计记录',
+      description: '查看最近运维终端执行、拦截、日志查看与端口转发的审计记录',
       mutates: false,
       params: z.object({
         nodeId: z.string().description('可选节点 ID'),
@@ -469,7 +779,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     }),
     ctx.tools.register({
       name: 'ops.alerts.list',
-      description: '查看当前触发中或历史运维告警（CPU/内存/磁盘阈值、探针异常、心跳超时）',
+      description: '查看当前触发中或历史运维告警（CPU/内存/磁盘/GPU/自定义规则/拨测/探针/心跳超时）',
       mutates: false,
       params: z.object({
         nodeId: z.string().description('可选节点 ID'),
@@ -502,7 +812,8 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
   ctx.capabilities.register({
     id: 'ops-core',
     title: '基础框架运维网关',
-    description: '跨产品共享的 TLS/mTLS 节点长连接网关、多路复用信道、时序指标、受控终端、告警与 AI 诊断能力',
+    description:
+      '跨产品共享的 TLS/mTLS 节点长连接网关、全量主机/GPU/容器/服务指标、HTTP/TCP/SSL 拨测、安全日志查看、受控终端、自定义告警规则、多渠道 Webhook 通知与 AI 诊断能力',
     services: ['ops'],
     api: [
       'ops.status',
@@ -513,9 +824,21 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       'ops.metrics.latest',
       'ops.metrics.history',
       'ops.terminal.exec',
+      'ops.logs.tail',
+      'ops.synthetic.list',
+      'ops.synthetic.upsert',
+      'ops.synthetic.delete',
+      'ops.synthetic.run',
       'ops.audit.list',
       'ops.alerts.list',
       'ops.alerts.resolve',
+      'ops.alerts.rules.list',
+      'ops.alerts.rules.upsert',
+      'ops.alerts.rules.delete',
+      'ops.alerts.channels.list',
+      'ops.alerts.channels.upsert',
+      'ops.alerts.channels.delete',
+      'ops.alerts.channels.test',
       'ops.diagnose.context',
     ],
   })

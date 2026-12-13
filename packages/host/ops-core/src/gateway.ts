@@ -1,16 +1,20 @@
 // @mediabase/ops-core — TLS/TCP long-connection node gateway with handshake auth,
-// live node registry, heartbeat supervision, and multiplexed stream dispatch.
+// live node registry, heartbeat supervision, synthetic checks, log tailing,
+// persistent rules/channels, and multiplexed stream dispatch.
 
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
+import fs, { readFileSync } from 'node:fs'
 import net from 'node:net'
+import path from 'node:path'
 import tls from 'node:tls'
 import {
   AlertEngine,
   buildDiagnosticContext,
   type AlertEngineOptions,
+  type AlertNotificationChannel,
   type OpsAlert,
+  type OpsAlertRule,
   type OpsDiagnosticBundle,
 } from './alerts.js'
 import { verifyClientCertificate, verifyToken } from './auth.js'
@@ -31,6 +35,12 @@ import {
   OpsAuditLog,
   type CommandPolicyOptions,
 } from './security.js'
+import {
+  SyntheticMonitor,
+  type SyntheticCheckResult,
+  type SyntheticMonitorOptions,
+  type SyntheticTarget,
+} from './synthetic.js'
 
 export interface OpsGatewayTlsOptions {
   certPath?: string
@@ -54,7 +64,10 @@ export interface OpsGatewayOptions {
   maxMetricSamplesPerNode?: number
   commandPolicy?: CommandPolicyOptions
   auditLogPath?: string
+  /** Optional JSON file path to persist alert rules, notification channels & synthetic targets. */
+  statePath?: string
   alerts?: AlertEngineOptions
+  synthetic?: SyntheticMonitorOptions
 }
 
 export interface ExecCommandOptions {
@@ -70,6 +83,24 @@ export interface ExecCommandResult {
   exitCode: number | null
   deniedReason?: string
   matchedRule?: string
+}
+
+export interface TailLogsOptions {
+  source: 'file' | 'journald' | 'system'
+  target?: string
+  lines?: number
+  filter?: string
+  timeoutMs?: number
+  actor?: string
+}
+
+export interface TailLogsResult {
+  ok: boolean
+  source: 'file' | 'journald' | 'system'
+  target: string
+  lines: string[]
+  truncated?: boolean
+  error?: string
 }
 
 export interface OpsNodeSnapshot {
@@ -100,6 +131,13 @@ interface ActiveNodeRecord {
   session: MuxSession
 }
 
+interface PersistedOpsState {
+  version: 1
+  rules?: OpsAlertRule[]
+  channels?: AlertNotificationChannel[]
+  syntheticTargets?: SyntheticTarget[]
+}
+
 export class OpsGateway extends EventEmitter {
   private readonly host: string
   private readonly requestedPort: number
@@ -108,6 +146,7 @@ export class OpsGateway extends EventEmitter {
   private readonly handshakeTimeoutMs: number
   private readonly heartbeatIntervalMs: number
   private readonly heartbeatTimeoutMs: number
+  private readonly statePath: string | undefined
 
   private server: net.Server | tls.Server | null = null
   private boundAddress: OpsGatewayAddress | null = null
@@ -117,6 +156,7 @@ export class OpsGateway extends EventEmitter {
   readonly commandPolicy: CommandPolicy
   readonly audit: OpsAuditLog
   readonly alerts: AlertEngine
+  readonly synthetic: SyntheticMonitor
 
   constructor(options: OpsGatewayOptions = {}) {
     super()
@@ -127,6 +167,7 @@ export class OpsGateway extends EventEmitter {
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15_000
     this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 45_000
+    this.statePath = options.statePath
     this.metrics = new MetricsRingBuffer(
       options.maxMetricSamplesPerNode !== undefined
         ? { maxSamplesPerNode: options.maxMetricSamplesPerNode }
@@ -137,8 +178,17 @@ export class OpsGateway extends EventEmitter {
       options.auditLogPath !== undefined ? { filePath: options.auditLogPath } : {},
     )
     this.alerts = new AlertEngine(options.alerts)
+    this.synthetic = new SyntheticMonitor(options.synthetic)
     this.alerts.on('alert', (alert: OpsAlert) => this.emit('alert', alert))
     this.alerts.on('alert-resolved', (alert: OpsAlert) => this.emit('alert-resolved', alert))
+    this.synthetic.on('result', (res: SyntheticCheckResult) => {
+      this.alerts.evaluateSyntheticResult(res)
+      this.emit('synthetic-result', res)
+    })
+
+    if (this.statePath) {
+      this.loadState()
+    }
   }
 
   get address(): OpsGatewayAddress | null {
@@ -147,6 +197,42 @@ export class OpsGateway extends EventEmitter {
 
   get isListening(): boolean {
     return this.boundAddress !== null
+  }
+
+  saveState(): void {
+    if (!this.statePath) return
+    try {
+      const dir = path.dirname(this.statePath)
+      fs.mkdirSync(dir, { recursive: true })
+      const alertState = this.alerts.exportState()
+      const payload: PersistedOpsState = {
+        version: 1,
+        rules: alertState.rules,
+        channels: alertState.channels,
+        syntheticTargets: this.synthetic.exportState(),
+      }
+      fs.writeFileSync(this.statePath, JSON.stringify(payload, null, 2), 'utf8')
+    } catch {
+      // ignore persistence write failure on read-only filesystem
+    }
+  }
+
+  loadState(): void {
+    if (!this.statePath) return
+    try {
+      if (!fs.existsSync(this.statePath)) return
+      const raw = fs.readFileSync(this.statePath, 'utf8')
+      const parsed = JSON.parse(raw) as PersistedOpsState
+      this.alerts.importState({
+        ...(parsed.rules ? { rules: parsed.rules } : {}),
+        ...(parsed.channels ? { channels: parsed.channels } : {}),
+      })
+      if (Array.isArray(parsed.syntheticTargets)) {
+        this.synthetic.importState(parsed.syntheticTargets)
+      }
+    } catch {
+      // ignore corrupted state file
+    }
   }
 
   async start(): Promise<OpsGatewayAddress> {
@@ -200,11 +286,13 @@ export class OpsGateway extends EventEmitter {
     const sweepInterval = Math.max(1000, Math.min(this.heartbeatIntervalMs, 10_000))
     this.sweepTimer = setInterval(() => this.sweepStaleNodes(), sweepInterval)
     this.sweepTimer.unref()
+    this.synthetic.start()
 
     return this.boundAddress
   }
 
   async stop(): Promise<void> {
+    this.synthetic.stop()
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer)
       this.sweepTimer = null
@@ -262,6 +350,80 @@ export class OpsGateway extends EventEmitter {
       allowed: true,
     })
     return true
+  }
+
+  /**
+   * Tail logs on a connected ops-agent over the multiplexed 'logs' channel.
+   */
+  async tailNodeLogs(nodeId: string, options: TailLogsOptions): Promise<TailLogsResult> {
+    const actor = options.actor ?? 'api'
+    const stream = this.openNodeStream(nodeId, 'logs')
+    this.audit.record({
+      actor,
+      nodeId,
+      action: 'logs.tail',
+      target: `${options.source}:${options.target ?? 'default'}`,
+      allowed: true,
+    })
+
+    const timeoutMs = Math.max(1000, Math.min(options.timeoutMs ?? 10_000, 30_000))
+    const reqId = randomUUID()
+
+    return new Promise<TailLogsResult>((resolve, reject) => {
+      let settled = false
+      const finish = (result: TailLogsResult) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        stream.close()
+        resolve(result)
+      }
+
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        stream.close()
+        reject(new Error(`ops-core: logs.tail timed out after ${timeoutMs}ms`))
+      }, timeoutMs)
+
+      stream.on('data', (chunk: Buffer) => {
+        try {
+          const msg = JSON.parse(chunk.toString('utf8')) as TailLogsResult
+          finish(msg)
+        } catch {
+          finish({
+            ok: false,
+            source: options.source,
+            target: options.target ?? '',
+            lines: [],
+            error: 'malformed log tail response JSON',
+          })
+        }
+      })
+
+      stream.once('close', () => {
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          resolve({
+            ok: false,
+            source: options.source,
+            target: options.target ?? '',
+            lines: [],
+            error: 'logs stream closed before response',
+          })
+        }
+      })
+
+      stream.sendJson({
+        type: 'tail',
+        id: reqId,
+        source: options.source,
+        ...(options.target !== undefined ? { target: options.target } : {}),
+        ...(options.lines !== undefined ? { lines: options.lines } : {}),
+        ...(options.filter !== undefined ? { filter: options.filter } : {}),
+      })
+    })
   }
 
   /**
@@ -521,7 +683,6 @@ export class OpsGateway extends EventEmitter {
         ...(tlsSubjectCn !== undefined ? { tlsSubjectCn } : {}),
       }
 
-      // If an older session exists for the same nodeId, replace it cleanly.
       const existing = this.nodes.get(auth.nodeId)
       if (existing) {
         existing.session.close()
@@ -552,7 +713,6 @@ export class OpsGateway extends EventEmitter {
           stream.on('data', (chunk: Buffer) => {
             try {
               const parsed = JSON.parse(chunk.toString('utf8')) as NodeMetricSample
-              // Bind nodeId to authenticated session identity to prevent spoofing.
               const sample: NodeMetricSample = { ...parsed, nodeId: auth.nodeId }
               this.metrics.push(sample)
               this.alerts.evaluateMetrics(sample)

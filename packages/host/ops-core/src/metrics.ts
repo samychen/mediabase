@@ -17,10 +17,80 @@ export interface MemoryMetrics {
 
 export interface DiskMetrics {
   mount: string
+  filesystem?: string
   totalBytes: number
   usedBytes: number
   freeBytes: number
   usagePercent: number
+}
+
+export interface NetworkInterfaceMetrics {
+  iface: string
+  rxBytesPerSec: number
+  txBytesPerSec: number
+  totalRxBytes: number
+  totalTxBytes: number
+}
+
+export interface DiskIoMetrics {
+  readBytesPerSec: number
+  writeBytesPerSec: number
+  readOpsPerSec: number
+  writeOpsPerSec: number
+}
+
+export interface TcpConnectionStats {
+  established: number
+  listen: number
+  timeWait: number
+  closeWait: number
+  total: number
+}
+
+export interface GpuMetrics {
+  index: number
+  name: string
+  vendor: string
+  utilizationPercent?: number
+  memoryUsedMb?: number
+  memoryTotalMb?: number
+  temperatureC?: number
+  encoderPercent?: number
+  decoderPercent?: number
+}
+
+export interface ProcessEntry {
+  pid: number
+  name: string
+  cpuPercent: number
+  memPercent: number
+  rssKb: number
+  command: string
+}
+
+export interface ListeningPortEntry {
+  protocol: string
+  address: string
+  port: number
+  pid?: number
+  process?: string
+}
+
+export interface ContainerEntry {
+  id: string
+  name: string
+  image: string
+  state: string
+  status: string
+  cpuPercent?: number
+  memUsage?: string
+}
+
+export interface ServiceEntry {
+  name: string
+  manager: 'systemd' | 'launchd'
+  status: string
+  subState?: string
 }
 
 export interface ProbeReading {
@@ -38,10 +108,18 @@ export interface NodeMetricSample {
   memory: MemoryMetrics
   disks: DiskMetrics[]
   probes: ProbeReading[]
+  network?: NetworkInterfaceMetrics[]
+  diskIo?: DiskIoMetrics
+  tcp?: TcpConnectionStats
+  gpus?: GpuMetrics[]
+  topProcesses?: ProcessEntry[]
+  listeningPorts?: ListeningPortEntry[]
+  containers?: ContainerEntry[]
+  services?: ServiceEntry[]
 }
 
 export interface MetricsBufferOptions {
-  /** Maximum samples retained per node (default: 360, e.g. 30m at 5s cadence). */
+  /** Maximum samples retained per node (default: 720, e.g. 1h at 5s cadence). */
   maxSamplesPerNode?: number
 }
 
@@ -50,7 +128,7 @@ export class MetricsRingBuffer {
   private readonly store = new Map<string, NodeMetricSample[]>()
 
   constructor(options: MetricsBufferOptions = {}) {
-    this.maxSamplesPerNode = Math.max(1, options.maxSamplesPerNode ?? 360)
+    this.maxSamplesPerNode = Math.max(1, options.maxSamplesPerNode ?? 720)
   }
 
   push(sample: NodeMetricSample): void {

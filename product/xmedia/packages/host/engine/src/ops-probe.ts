@@ -1,8 +1,18 @@
 // @xmedia/host-engine — XMedia-specific ops-agent health probe for hardware
 // video acceleration (NVENC/QSV/VAAPI/VideoToolbox) and MediaMTX live stream
-// pipeline liveness. Compatible with @mediabase/ops-agent's OpsMetricProbe.
+// pipeline liveness & per-stream telemetry. Compatible with @mediabase/ops-agent's OpsMetricProbe.
 
 import { probeHwAccel, type HwAccelCapabilities } from './hwaccel'
+
+export interface XmediaStreamSummary {
+  name: string
+  ready: boolean
+  sourceType: string
+  tracks: number
+  readers: number
+  bytesReceived: number
+  bytesSent: number
+}
 
 export interface XmediaOpsProbeReading {
   probe: string
@@ -33,7 +43,7 @@ export interface XmediaMediaProbeOptions {
 
 /**
  * Create a pluggable ops-agent probe that reports XMedia hardware encoder
- * readiness (NVENC / VAAPI / QSV / VideoToolbox) and MediaMTX live stream count.
+ * readiness (NVENC / VAAPI / QSV / VideoToolbox) and MediaMTX live stream details.
  */
 export function createXmediaMediaProbe(options: XmediaMediaProbeOptions = {}): XmediaOpsProbe {
   const probeName = options.name ?? 'xmedia-media'
@@ -50,8 +60,12 @@ export function createXmediaMediaProbe(options: XmediaMediaProbeOptions = {}): X
       const hasHw = hw.nvenc || hw.vaapi || hw.qsv || hw.videotoolbox
 
       let mtxReachable = false
+      let totalPaths = 0
       let activePaths = 0
       let totalReaders = 0
+      let totalBytesReceived = 0
+      let totalBytesSent = 0
+      let streams: XmediaStreamSummary[] = []
       let mtxError: string | undefined
 
       try {
@@ -61,14 +75,40 @@ export function createXmediaMediaProbe(options: XmediaMediaProbeOptions = {}): X
         if (resp.ok) {
           mtxReachable = true
           const body = (await resp.json()) as {
-            items?: Array<{ ready?: boolean; readers?: unknown[] }>
+            items?: Array<{
+              name?: string
+              ready?: boolean
+              source?: { type?: string } | null
+              tracks?: unknown[]
+              readers?: unknown[]
+              bytesReceived?: number
+              bytesSent?: number
+            }>
           }
           const items = Array.isArray(body.items) ? body.items : []
+          totalPaths = items.length
           activePaths = items.filter((p) => p.ready === true).length
           totalReaders = items.reduce(
             (sum, p) => sum + (Array.isArray(p.readers) ? p.readers.length : 0),
             0,
           )
+          totalBytesReceived = items.reduce(
+            (sum, p) => sum + (typeof p.bytesReceived === 'number' && Number.isFinite(p.bytesReceived) ? p.bytesReceived : 0),
+            0,
+          )
+          totalBytesSent = items.reduce(
+            (sum, p) => sum + (typeof p.bytesSent === 'number' && Number.isFinite(p.bytesSent) ? p.bytesSent : 0),
+            0,
+          )
+          streams = items.slice(0, 20).map((p) => ({
+            name: String(p.name ?? ''),
+            ready: p.ready === true,
+            sourceType: String(p.source?.type ?? 'none'),
+            tracks: Array.isArray(p.tracks) ? p.tracks.length : 0,
+            readers: Array.isArray(p.readers) ? p.readers.length : 0,
+            bytesReceived: typeof p.bytesReceived === 'number' && Number.isFinite(p.bytesReceived) ? p.bytesReceived : 0,
+            bytesSent: typeof p.bytesSent === 'number' && Number.isFinite(p.bytesSent) ? p.bytesSent : 0,
+          }))
         } else {
           mtxError = `MediaMTX API returned HTTP ${resp.status}`
         }
@@ -94,8 +134,12 @@ export function createXmediaMediaProbe(options: XmediaMediaProbeOptions = {}): X
           preferredH264: hw.preferredH264,
           preferredHevc: hw.preferredHevc,
           mtxReachable,
+          totalPaths,
           activePaths,
           totalReaders,
+          totalBytesReceived,
+          totalBytesSent,
+          streamsJson: JSON.stringify(streams),
         },
         ...(errors.length > 0 ? { error: errors.join('; ') } : {}),
       }
