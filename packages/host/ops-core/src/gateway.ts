@@ -19,6 +19,11 @@ import {
   type AuthPayload,
   type MuxStream,
 } from './protocol.js'
+import {
+  CommandPolicy,
+  OpsAuditLog,
+  type CommandPolicyOptions,
+} from './security.js'
 
 export interface OpsGatewayTlsOptions {
   certPath?: string
@@ -40,6 +45,23 @@ export interface OpsGatewayOptions {
   heartbeatIntervalMs?: number
   heartbeatTimeoutMs?: number
   maxMetricSamplesPerNode?: number
+  commandPolicy?: CommandPolicyOptions
+  auditLogPath?: string
+}
+
+export interface ExecCommandOptions {
+  actor?: string
+  cwd?: string
+  timeoutMs?: number
+}
+
+export interface ExecCommandResult {
+  allowed: boolean
+  stdout: string
+  stderr: string
+  exitCode: number | null
+  deniedReason?: string
+  matchedRule?: string
 }
 
 export interface OpsNodeSnapshot {
@@ -84,6 +106,8 @@ export class OpsGateway extends EventEmitter {
   private sweepTimer: ReturnType<typeof setInterval> | null = null
   private readonly nodes = new Map<string, ActiveNodeRecord>()
   readonly metrics: MetricsRingBuffer
+  readonly commandPolicy: CommandPolicy
+  readonly audit: OpsAuditLog
 
   constructor(options: OpsGatewayOptions = {}) {
     super()
@@ -98,6 +122,10 @@ export class OpsGateway extends EventEmitter {
       options.maxMetricSamplesPerNode !== undefined
         ? { maxSamplesPerNode: options.maxMetricSamplesPerNode }
         : {},
+    )
+    this.commandPolicy = new CommandPolicy(options.commandPolicy)
+    this.audit = new OpsAuditLog(
+      options.auditLogPath !== undefined ? { filePath: options.auditLogPath } : {},
     )
   }
 
@@ -209,12 +237,162 @@ export class OpsGateway extends EventEmitter {
     return rec.session.openStream(channel, metadata)
   }
 
-  disconnectNode(nodeId: string): boolean {
+  disconnectNode(nodeId: string, actor = 'system'): boolean {
     const rec = this.nodes.get(nodeId)
     if (!rec) return false
     rec.session.close()
     this.nodes.delete(nodeId)
+    this.audit.record({
+      actor,
+      nodeId,
+      action: 'node.disconnect',
+      target: nodeId,
+      allowed: true,
+    })
     return true
+  }
+
+  /**
+   * Execute a guarded command on a connected ops-agent over the multiplexed 'terminal' channel.
+   */
+  async execNodeCommand(
+    nodeId: string,
+    command: string,
+    options: ExecCommandOptions = {},
+  ): Promise<ExecCommandResult> {
+    const actor = options.actor ?? 'api'
+    const verdict = this.commandPolicy.evaluate(command)
+    if (!verdict.allowed) {
+      this.audit.record({
+        actor,
+        nodeId,
+        action: 'terminal.denied',
+        target: command,
+        allowed: false,
+        ...(verdict.reason !== undefined ? { detail: verdict.reason } : {}),
+      })
+      return {
+        allowed: false,
+        stdout: '',
+        stderr: '',
+        exitCode: -1,
+        ...(verdict.reason !== undefined ? { deniedReason: verdict.reason } : {}),
+        ...(verdict.matchedRule !== undefined ? { matchedRule: verdict.matchedRule } : {}),
+      }
+    }
+
+    const stream = this.openNodeStream(nodeId, 'terminal')
+    this.audit.record({
+      actor,
+      nodeId,
+      action: 'terminal.exec',
+      target: command,
+      allowed: true,
+    })
+
+    const timeoutMs = Math.max(1000, Math.min(options.timeoutMs ?? 30_000, 120_000))
+    const reqId = randomUUID()
+
+    return new Promise<ExecCommandResult>((resolve, reject) => {
+      let stdout = ''
+      let stderr = ''
+      let settled = false
+
+      const finish = (result: ExecCommandResult) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        stream.close()
+        resolve(result)
+      }
+
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        stream.close()
+        reject(new Error(`ops-core: terminal command timed out after ${timeoutMs}ms`))
+      }, timeoutMs)
+
+      stream.on('data', (chunk: Buffer) => {
+        let msg: {
+          type?: string
+          data?: string
+          code?: number | null
+          reason?: string
+          matchedRule?: string
+          message?: string
+        }
+        try {
+          msg = JSON.parse(chunk.toString('utf8')) as typeof msg
+        } catch {
+          return
+        }
+        switch (msg.type) {
+          case 'stdout':
+            stdout += msg.data ?? ''
+            break
+          case 'stderr':
+            stderr += msg.data ?? ''
+            break
+          case 'denied':
+            finish({
+              allowed: false,
+              stdout,
+              stderr,
+              exitCode: -1,
+              ...(msg.reason !== undefined ? { deniedReason: msg.reason } : {}),
+              ...(msg.matchedRule !== undefined ? { matchedRule: msg.matchedRule } : {}),
+            })
+            break
+          case 'exit':
+            finish({ allowed: true, stdout, stderr, exitCode: msg.code ?? 0 })
+            break
+          case 'error':
+            finish({
+              allowed: true,
+              stdout,
+              stderr: stderr + (msg.message ? `${msg.message}\n` : ''),
+              exitCode: 1,
+            })
+            break
+        }
+      })
+
+      stream.once('close', () => {
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          resolve({ allowed: true, stdout, stderr, exitCode: null })
+        }
+      })
+
+      stream.sendJson({
+        type: 'exec',
+        id: reqId,
+        command,
+        ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+        timeoutMs,
+      })
+    })
+  }
+
+  /**
+   * Open an audited multiplexed port-forward stream to a connected ops-agent.
+   */
+  openPortForward(
+    nodeId: string,
+    targetHost: string,
+    targetPort: number,
+    options: { actor?: string } = {},
+  ): MuxStream {
+    this.audit.record({
+      actor: options.actor ?? 'api',
+      nodeId,
+      action: 'portfwd.open',
+      target: `${targetHost}:${targetPort}`,
+      allowed: true,
+    })
+    return this.openNodeStream(nodeId, 'portfwd', { targetHost, targetPort })
   }
 
   /**

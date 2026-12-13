@@ -10,12 +10,15 @@ import type {} from '@mediabase/log'
 import type {} from '@mediabase/tools'
 import {
   OpsGateway,
+  type ExecCommandOptions,
+  type ExecCommandResult,
   type OpsGatewayAddress,
   type OpsGatewayTlsOptions,
   type OpsNodeSnapshot,
 } from './gateway.js'
 import type { NodeMetricSample } from './metrics.js'
 import type { MuxStream } from './protocol.js'
+import type { OpsAuditEntry } from './security.js'
 
 export {
   DEFAULT_MAX_FRAME_BYTES,
@@ -49,7 +52,22 @@ export {
   type ProbeReading,
 } from './metrics.js'
 export {
+  CommandPolicy,
+  DEFAULT_BLOCKED_COMMAND_RULES,
+  OpsAuditLog,
+  PortForwardPolicy,
+  type CommandEvaluation,
+  type CommandPolicyOptions,
+  type CommandRule,
+  type OpsAuditEntry,
+  type OpsAuditLogOptions,
+  type PortForwardEvaluation,
+  type PortForwardPolicyOptions,
+} from './security.js'
+export {
   OpsGateway,
+  type ExecCommandOptions,
+  type ExecCommandResult,
   type OpsGatewayAddress,
   type OpsGatewayOptions,
   type OpsGatewayTlsOptions,
@@ -73,9 +91,12 @@ export interface OpsService {
   getNode(nodeId: string): OpsNodeSnapshot | undefined
   pingNode(nodeId: string, timeoutMs?: number): Promise<number>
   openNodeStream(nodeId: string, channel: string, metadata?: Record<string, unknown>): MuxStream
+  openPortForward(nodeId: string, targetHost: string, targetPort: number): MuxStream
+  execCommand(nodeId: string, command: string, options?: ExecCommandOptions): Promise<ExecCommandResult>
   disconnectNode(nodeId: string): boolean
   latestMetrics(nodeId?: string): NodeMetricSample | Record<string, NodeMetricSample> | undefined
   metricsHistory(nodeId: string, limit?: number): NodeMetricSample[]
+  listAudit(options?: { nodeId?: string; limit?: number }): OpsAuditEntry[]
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -212,6 +233,22 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       }
       return gateway.openNodeStream(nodeId, channel, metadata)
     },
+    openPortForward(nodeId: string, targetHost: string, targetPort: number): MuxStream {
+      if (!gateway) {
+        throw new RpcError(RpcCode.UNAVAILABLE, 'ops-core gateway is not enabled')
+      }
+      return gateway.openPortForward(nodeId, targetHost, targetPort)
+    },
+    async execCommand(nodeId: string, command: string, options?: ExecCommandOptions): Promise<ExecCommandResult> {
+      if (!gateway) {
+        throw new RpcError(RpcCode.UNAVAILABLE, 'ops-core gateway is not enabled')
+      }
+      try {
+        return await gateway.execNodeCommand(nodeId, command, options)
+      } catch (err) {
+        throw new RpcError(RpcCode.NOT_FOUND, err instanceof Error ? err.message : String(err))
+      }
+    },
     disconnectNode(nodeId: string): boolean {
       return gateway ? gateway.disconnectNode(nodeId) : false
     },
@@ -221,6 +258,9 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     },
     metricsHistory(nodeId: string, limit = 60): NodeMetricSample[] {
       return gateway ? gateway.metrics.history(nodeId, limit) : []
+    },
+    listAudit(options?: { nodeId?: string; limit?: number }): OpsAuditEntry[] {
+      return gateway ? gateway.audit.list(options) : []
     },
   }
 
@@ -292,6 +332,35 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       }),
       handler: (p) => service.metricsHistory(p.nodeId, p.limit),
     }),
+    ctx.api.register({
+      name: 'ops.terminal.exec',
+      description: '在指定在线节点执行受命令策略与审计日志保护的远程诊断命令',
+      mutates: true,
+      params: z.object({
+        nodeId: z.string().required().description('节点唯一标识'),
+        command: z.string().required().description('要执行的命令（经命令黑名单策略校验）'),
+        cwd: z.string().description('可选工作目录'),
+        timeoutMs: z.number().default(30000).description('命令超时毫秒数'),
+      }),
+      handler: (p) =>
+        service.execCommand(p.nodeId, p.command, {
+          ...(p.cwd !== undefined ? { cwd: p.cwd } : {}),
+          timeoutMs: p.timeoutMs,
+        }),
+    }),
+    ctx.api.register({
+      name: 'ops.audit.list',
+      description: '查询最近的运维操作与拦截审计日志',
+      params: z.object({
+        nodeId: z.string().description('可选节点 ID 过滤'),
+        limit: z.number().default(100).description('返回最近条数'),
+      }),
+      handler: (p) =>
+        service.listAudit({
+          ...(p.nodeId !== undefined ? { nodeId: p.nodeId } : {}),
+          limit: p.limit,
+        }),
+    }),
     ctx.tools.register({
       name: 'ops.status',
       description: '查看 mediabase 运维网关（ops-core）当前状态与在线节点数',
@@ -315,12 +384,26 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       }),
       execute: (p) => service.latestMetrics(typeof p['nodeId'] === 'string' ? p['nodeId'] : undefined),
     }),
+    ctx.tools.register({
+      name: 'ops.audit.list',
+      description: '查看最近运维终端执行、拦截与端口转发的审计记录',
+      mutates: false,
+      params: z.object({
+        nodeId: z.string().description('可选节点 ID'),
+        limit: z.number().default(50).description('返回条数'),
+      }),
+      execute: (p) =>
+        service.listAudit({
+          ...(typeof p['nodeId'] === 'string' ? { nodeId: p['nodeId'] } : {}),
+          ...(typeof p['limit'] === 'number' ? { limit: p['limit'] } : {}),
+        }),
+    }),
   ]
 
   ctx.capabilities.register({
     id: 'ops-core',
     title: '基础框架运维网关',
-    description: '跨产品共享的 TLS/mTLS 节点长连接网关、多路复用信道、时序指标缓冲与心跳监控能力',
+    description: '跨产品共享的 TLS/mTLS 节点长连接网关、多路复用信道、时序指标、受控终端与审计能力',
     services: ['ops'],
     api: [
       'ops.status',
@@ -330,6 +413,8 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       'ops.nodes.disconnect',
       'ops.metrics.latest',
       'ops.metrics.history',
+      'ops.terminal.exec',
+      'ops.audit.list',
     ],
   })
 

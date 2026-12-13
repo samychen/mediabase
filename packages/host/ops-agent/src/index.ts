@@ -25,6 +25,16 @@ import { MetricsCollector, type OpsMetricProbe } from './metrics.js'
 
 export { createProcessProbe, MetricsCollector, type MetricsCollectorOptions, type OpsMetricProbe } from './metrics.js'
 export { applyOtaUpdate, computeSha256File, type OtaUpdateRequest, type OtaUpdateResult } from './ota.js'
+export {
+  createTerminalChannelHandler,
+  type TerminalHandlerOptions,
+  type TerminalRequestMessage,
+  type TerminalResponseMessage,
+} from './terminal.js'
+export {
+  createPortForwardChannelHandler,
+  type PortForwardHandlerOptions,
+} from './portfwd.js'
 
 export interface OpsAgentTlsOptions {
   enabled?: boolean
