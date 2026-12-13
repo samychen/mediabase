@@ -46,7 +46,11 @@ vi.mock('../apps/web/src/plugins/lib/mini-chart.js', () => ({
   },
 }))
 
+import asrPlugin from '../apps/web/src/plugins/asr.ts'
 import configPlugin from '../apps/web/src/plugins/config.ts'
+import livePlugin from '../apps/web/src/plugins/live.ts'
+import livecgPlugin from '../apps/web/src/plugins/livecg.ts'
+import mamPlugin from '../apps/web/src/plugins/mam.ts'
 import marketPlugin from '../apps/web/src/plugins/market.ts'
 import mixerPlugin from '../apps/web/src/plugins/mixer.ts'
 import monitorPlugin from '../apps/web/src/plugins/monitor.ts'
@@ -405,5 +409,91 @@ describe('monitor.ts, studio.ts, market.ts unmount lifecycle cleanup', () => {
     marketPlugin.unmount?.(marketRoot)
     expect(rmWinSpy.mock.calls.some(([ev]) => ev === 'xmedia:dsh-settings-changed')).toBe(true)
     marketRoot.remove()
+  })
+})
+
+describe('live.ts, asr.ts, livecg.ts, mam.ts interactions & unmount leak guard', () => {
+  it('applies 4K HEVC preset with autoProxy, toggles settings drawer, and cleans up live.ts on unmount', async () => {
+    const root = document.createElement('div')
+    root.id = 'view-live'
+    document.body.appendChild(root)
+
+    const addDocSpy = vi.spyOn(document, 'addEventListener')
+    const rmDocSpy = vi.spyOn(document, 'removeEventListener')
+    const { ctx, activeListenerCount } = createMockContext((method) => {
+      if (method === 'mediamtx.status') return { status: { online: false } }
+      if (method === 'xmedia.engine.state') return { binaryStale: false }
+      if (method === 'xmedia.publish.viewers') return { path: 'live', publish: '', whep: '', hls: '' }
+      if (method === 'xmedia.publish.jobs' || method === 'xmedia.compose.jobs' || method === 'xmedia.events') return []
+      if (method === 'xmedia.publish.status') return { running: false, done: false }
+      return {}
+    }, 'live')
+
+    livePlugin.mount(root, ctx)
+    await flushMicrotasks()
+
+    root.querySelector<HTMLButtonElement>('button[data-quick-preset="uhd-4k"]')!.click()
+    expect(root.querySelector<HTMLInputElement>('#live-auto-proxy')?.checked).toBe(true)
+    expect(root.querySelector('#player-state')?.textContent).toContain('4K 超清')
+
+    const drawer = root.querySelector<HTMLElement>('#studio-settings-drawer')!
+    root.querySelector<HTMLButtonElement>('#studio-settings-btn')!.click()
+    expect(drawer.classList.contains('open')).toBe(true)
+    root.querySelector<HTMLButtonElement>('#studio-settings-close')!.click()
+    expect(drawer.classList.contains('open')).toBe(false)
+
+    expect(activeListenerCount()).toBeGreaterThan(0)
+    expect(addDocSpy.mock.calls.filter(([ev]) => ev === 'visibilitychange').length).toBeGreaterThanOrEqual(1)
+
+    livePlugin.unmount?.(root)
+    expect(activeListenerCount()).toBe(0)
+    expect(rmDocSpy.mock.calls.filter(([ev]) => ev === 'visibilitychange').length).toBeGreaterThanOrEqual(1)
+    root.remove()
+  })
+
+  it('mounts and cleanly unmounts asr.ts, livecg.ts, and mam.ts without listener leaks', async () => {
+    const asrRoot = document.createElement('div')
+    asrRoot.id = 'view-asr'
+    document.body.appendChild(asrRoot)
+    const asrBundle = createMockContext((method) => {
+      if (method === 'mediamtx.paths.list') return { paths: [] }
+      return {}
+    }, 'asr')
+    asrPlugin.mount(asrRoot, asrBundle.ctx)
+    await flushMicrotasks()
+    expect(asrRoot.querySelector('.xm-asr-wrap')).not.toBeNull()
+    asrPlugin.unmount?.(asrRoot)
+    expect(asrBundle.activeListenerCount()).toBe(0)
+    asrRoot.remove()
+
+    const cgRoot = document.createElement('div')
+    cgRoot.id = 'view-livecg'
+    document.body.appendChild(cgRoot)
+    const cgBundle = createMockContext(() => ({}), 'livecg')
+    livecgPlugin.mount(cgRoot, cgBundle.ctx)
+    await flushMicrotasks()
+    const tplBtns = cgRoot.querySelectorAll<HTMLButtonElement>('.xm-cg-tpl')
+    expect(tplBtns.length).toBeGreaterThan(1)
+    tplBtns[1]!.click()
+    const tplBtnsAfter = cgRoot.querySelectorAll<HTMLButtonElement>('.xm-cg-tpl')
+    expect(tplBtnsAfter[1]!.classList.contains('active')).toBe(true)
+    livecgPlugin.unmount?.(cgRoot)
+    expect(cgBundle.activeListenerCount()).toBe(0)
+    cgRoot.remove()
+
+    const mamRoot = document.createElement('div')
+    mamRoot.id = 'view-mam'
+    document.body.appendChild(mamRoot)
+    const mamBundle = createMockContext((method) => {
+      if (method === 'mediamtx.recordings.list') return { recordings: [] }
+      if (method === 'mediamtx.paths.list') return { paths: [] }
+      return {}
+    }, 'mam')
+    mamPlugin.mount(mamRoot, mamBundle.ctx)
+    await flushMicrotasks()
+    expect(mamRoot.querySelector('.xm-mam-wrap')).not.toBeNull()
+    mamPlugin.unmount?.(mamRoot)
+    expect(mamBundle.activeListenerCount()).toBe(0)
+    mamRoot.remove()
   })
 })
