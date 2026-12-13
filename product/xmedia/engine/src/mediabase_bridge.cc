@@ -836,7 +836,7 @@ class Bridge {
     xmedia::media::TranscodeParams params;
     params.output_path = output;
     params.output_format = format;
-    params.video_codec.codec = vcodec;
+    params.video_codec.codec = (vcodec == "libx265" || vcodec == "hevc_videotoolbox") ? "hevc" : vcodec;
     params.audio_codec.codec = acodec;
     params.realtime = realtime;
     if (ShouldPreferHardwareVideoEncode(vcodec)) {
@@ -1949,7 +1949,7 @@ class Bridge {
         params->video_codec.bit_rate = 28000000;
         params->video_codec.preset = "veryfast";
       } else {
-        params->video_codec.codec = "libx265";
+        params->video_codec.codec = "hevc";
         params->video_codec.bit_rate = 22000000;
         params->video_codec.preset = "veryfast";
         params->video_codec.options.emplace_back("profile", "main");
