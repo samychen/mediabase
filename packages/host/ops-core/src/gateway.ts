@@ -1,6 +1,7 @@
 // @mediabase/ops-core — TLS/TCP long-connection node gateway with handshake auth,
-// live node registry, heartbeat supervision, synthetic checks, log tailing,
-// persistent rules/channels, and multiplexed stream dispatch.
+// live & offline node registry, heartbeat supervision, synthetic checks, log tailing,
+// remote FS browser, OTA trigger, batch & scheduled jobs, metrics snapshots,
+// Prometheus export, fleet inspection, and multiplexed stream dispatch.
 
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -11,14 +12,24 @@ import tls from 'node:tls'
 import {
   AlertEngine,
   buildDiagnosticContext,
+  buildFleetInspectionReport,
   type AlertEngineOptions,
   type AlertNotificationChannel,
+  type FleetInspectionReport,
   type OpsAlert,
   type OpsAlertRule,
   type OpsDiagnosticBundle,
+  type OpsSilence,
 } from './alerts.js'
 import { verifyClientCertificate, verifyToken } from './auth.js'
-import { MetricsRingBuffer, type NodeMetricSample } from './metrics.js'
+import {
+  OpsJobScheduler,
+  toBatchNodeResult,
+  type OpsBatchNodeResult,
+  type OpsJobRunRecord,
+  type OpsScheduledJob,
+} from './jobs.js'
+import { MetricsRingBuffer, renderPrometheusMetrics, type NodeMetricSample } from './metrics.js'
 import {
   decodeJsonPayload,
   encodeJsonFrame,
@@ -64,8 +75,10 @@ export interface OpsGatewayOptions {
   maxMetricSamplesPerNode?: number
   commandPolicy?: CommandPolicyOptions
   auditLogPath?: string
-  /** Optional JSON file path to persist alert rules, notification channels & synthetic targets. */
+  /** Optional JSON file path to persist alert rules, notification channels, silences, jobs, known nodes & synthetic targets. */
   statePath?: string
+  /** Optional JSON file path to persist rolling metric snapshots across restarts. */
+  metricsSnapshotPath?: string
   alerts?: AlertEngineOptions
   synthetic?: SyntheticMonitorOptions
 }
@@ -103,6 +116,72 @@ export interface TailLogsResult {
   error?: string
 }
 
+export interface FsEntry {
+  name: string
+  path: string
+  isDir: boolean
+  size: number
+  mtimeMs: number
+}
+
+export interface FsListOptions {
+  type: 'list'
+  dirPath?: string
+  timeoutMs?: number
+  actor?: string
+}
+
+export interface FsReadOptions {
+  type: 'read'
+  filePath: string
+  encoding?: 'utf8' | 'base64'
+  maxBytes?: number
+  timeoutMs?: number
+  actor?: string
+}
+
+export type BrowseFsOptions = FsListOptions | FsReadOptions
+
+export interface FsListResult {
+  ok: boolean
+  type: 'list'
+  dirPath: string
+  parentPath: string | null
+  entries: FsEntry[]
+  error?: string
+}
+
+export interface FsReadResult {
+  ok: boolean
+  type: 'read'
+  filePath: string
+  encoding: 'utf8' | 'base64'
+  size: number
+  truncated: boolean
+  content: string
+  error?: string
+}
+
+export type BrowseFsResult = FsListResult | FsReadResult
+
+export interface TriggerOtaOptions {
+  targetPath: string
+  candidatePath: string
+  expectedSha256: string
+  targetVersion: string
+  timeoutMs?: number
+  actor?: string
+}
+
+export interface TriggerOtaResult {
+  ok: boolean
+  targetVersion: string
+  sha256: string
+  backupPath?: string
+  rolledBack: boolean
+  error?: string
+}
+
 export interface OpsNodeSnapshot {
   nodeId: string
   sessionId: string
@@ -116,7 +195,8 @@ export interface OpsNodeSnapshot {
   connectedAt: number
   lastHeartbeatAt: number
   rttMs: number | null
-  status: 'online' | 'stale'
+  status: 'online' | 'stale' | 'offline'
+  disconnectedAt?: number
   tlsSubjectCn?: string
 }
 
@@ -135,7 +215,10 @@ interface PersistedOpsState {
   version: 1
   rules?: OpsAlertRule[]
   channels?: AlertNotificationChannel[]
+  silences?: OpsSilence[]
   syntheticTargets?: SyntheticTarget[]
+  jobs?: OpsScheduledJob[]
+  knownNodes?: OpsNodeSnapshot[]
 }
 
 export class OpsGateway extends EventEmitter {
@@ -147,16 +230,20 @@ export class OpsGateway extends EventEmitter {
   private readonly heartbeatIntervalMs: number
   private readonly heartbeatTimeoutMs: number
   private readonly statePath: string | undefined
+  private readonly metricsSnapshotPath: string | undefined
 
   private server: net.Server | tls.Server | null = null
   private boundAddress: OpsGatewayAddress | null = null
   private sweepTimer: ReturnType<typeof setInterval> | null = null
+  private snapshotTimer: ReturnType<typeof setInterval> | null = null
   private readonly nodes = new Map<string, ActiveNodeRecord>()
+  private readonly knownNodes = new Map<string, OpsNodeSnapshot>()
   readonly metrics: MetricsRingBuffer
   readonly commandPolicy: CommandPolicy
   readonly audit: OpsAuditLog
   readonly alerts: AlertEngine
   readonly synthetic: SyntheticMonitor
+  readonly jobs: OpsJobScheduler
 
   constructor(options: OpsGatewayOptions = {}) {
     super()
@@ -168,6 +255,9 @@ export class OpsGateway extends EventEmitter {
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15_000
     this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 45_000
     this.statePath = options.statePath
+    this.metricsSnapshotPath =
+      options.metricsSnapshotPath ??
+      (options.statePath ? path.join(path.dirname(options.statePath), 'ops-metrics-snapshot.json') : undefined)
     this.metrics = new MetricsRingBuffer(
       options.maxMetricSamplesPerNode !== undefined
         ? { maxSamplesPerNode: options.maxMetricSamplesPerNode }
@@ -179,15 +269,29 @@ export class OpsGateway extends EventEmitter {
     )
     this.alerts = new AlertEngine(options.alerts)
     this.synthetic = new SyntheticMonitor(options.synthetic)
+    this.jobs = new OpsJobScheduler({
+      execBatch: (command, targetNodes, opts) => this.execBatchCommand(command, targetNodes, opts),
+    })
     this.alerts.on('alert', (alert: OpsAlert) => this.emit('alert', alert))
     this.alerts.on('alert-resolved', (alert: OpsAlert) => this.emit('alert-resolved', alert))
     this.synthetic.on('result', (res: SyntheticCheckResult) => {
       this.alerts.evaluateSyntheticResult(res)
       this.emit('synthetic-result', res)
     })
+    this.jobs.on('job-run', ({ job, record }: { job: OpsScheduledJob; record: OpsJobRunRecord }) => {
+      if (job.alertOnFailure !== false) {
+        const failed = record.results.filter((r) => !r.ok).map((r) => r.nodeId)
+        this.alerts.evaluateJobRun(job.id, job.name, record.ok, failed)
+      }
+      this.saveState()
+      this.emit('job-run', record)
+    })
 
     if (this.statePath) {
       this.loadState()
+    }
+    if (this.metricsSnapshotPath) {
+      this.metrics.loadSnapshot(this.metricsSnapshotPath)
     }
   }
 
@@ -205,11 +309,19 @@ export class OpsGateway extends EventEmitter {
       const dir = path.dirname(this.statePath)
       fs.mkdirSync(dir, { recursive: true })
       const alertState = this.alerts.exportState()
+      const knownList: OpsNodeSnapshot[] = []
+      for (const [nodeId, snap] of this.knownNodes.entries()) {
+        const active = this.nodes.get(nodeId)
+        knownList.push(active ? { ...active.snapshot } : { ...snap, status: 'offline' })
+      }
       const payload: PersistedOpsState = {
         version: 1,
         rules: alertState.rules,
         channels: alertState.channels,
+        silences: alertState.silences,
         syntheticTargets: this.synthetic.exportState(),
+        jobs: this.jobs.exportState(),
+        knownNodes: knownList,
       }
       fs.writeFileSync(this.statePath, JSON.stringify(payload, null, 2), 'utf8')
     } catch {
@@ -226,9 +338,26 @@ export class OpsGateway extends EventEmitter {
       this.alerts.importState({
         ...(parsed.rules ? { rules: parsed.rules } : {}),
         ...(parsed.channels ? { channels: parsed.channels } : {}),
+        ...(parsed.silences ? { silences: parsed.silences } : {}),
       })
       if (Array.isArray(parsed.syntheticTargets)) {
         this.synthetic.importState(parsed.syntheticTargets)
+      }
+      if (Array.isArray(parsed.jobs)) {
+        this.jobs.importState(parsed.jobs)
+      }
+      if (Array.isArray(parsed.knownNodes)) {
+        this.knownNodes.clear()
+        for (const n of parsed.knownNodes) {
+          if (n && n.nodeId) {
+            this.knownNodes.set(n.nodeId, {
+              ...n,
+              labels: n.labels ?? {},
+              capabilities: n.capabilities ?? [],
+              status: 'offline',
+            })
+          }
+        }
       }
     } catch {
       // ignore corrupted state file
@@ -287,16 +416,35 @@ export class OpsGateway extends EventEmitter {
     this.sweepTimer = setInterval(() => this.sweepStaleNodes(), sweepInterval)
     this.sweepTimer.unref()
     this.synthetic.start()
+    this.jobs.start()
+
+    if (this.metricsSnapshotPath) {
+      const snapPath = this.metricsSnapshotPath
+      this.snapshotTimer = setInterval(() => {
+        this.metrics.saveSnapshot(snapPath)
+      }, 60_000)
+      this.snapshotTimer.unref()
+    }
 
     return this.boundAddress
   }
 
   async stop(): Promise<void> {
     this.synthetic.stop()
+    this.jobs.stop()
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer)
       this.sweepTimer = null
     }
+    if (this.snapshotTimer) {
+      clearInterval(this.snapshotTimer)
+      this.snapshotTimer = null
+    }
+    if (this.metricsSnapshotPath) {
+      this.metrics.saveSnapshot(this.metricsSnapshotPath)
+    }
+    this.saveState()
+
     for (const record of [...this.nodes.values()]) {
       record.session.close()
     }
@@ -313,12 +461,69 @@ export class OpsGateway extends EventEmitter {
   }
 
   listNodes(): OpsNodeSnapshot[] {
-    return [...this.nodes.values()].map((r) => ({ ...r.snapshot }))
+    const out: OpsNodeSnapshot[] = []
+    const seen = new Set<string>()
+    for (const [nodeId, rec] of this.nodes.entries()) {
+      seen.add(nodeId)
+      out.push({ ...rec.snapshot, labels: { ...rec.snapshot.labels } })
+    }
+    for (const [nodeId, snap] of this.knownNodes.entries()) {
+      if (seen.has(nodeId)) continue
+      out.push({ ...snap, labels: { ...snap.labels }, status: 'offline' })
+    }
+    return out
   }
 
   getNode(nodeId: string): OpsNodeSnapshot | undefined {
     const rec = this.nodes.get(nodeId)
-    return rec ? { ...rec.snapshot } : undefined
+    if (rec) return { ...rec.snapshot, labels: { ...rec.snapshot.labels } }
+    const known = this.knownNodes.get(nodeId)
+    return known ? { ...known, labels: { ...known.labels }, status: 'offline' } : undefined
+  }
+
+  setNodeLabels(nodeId: string, labels: Record<string, string>): OpsNodeSnapshot | undefined {
+    const clean: Record<string, string> = {}
+    for (const [k, v] of Object.entries(labels)) {
+      const key = k.trim()
+      const val = String(v).trim()
+      if (key && val) clean[key] = val
+    }
+    const active = this.nodes.get(nodeId)
+    if (active) {
+      active.snapshot.labels = clean
+      this.knownNodes.set(nodeId, { ...active.snapshot, labels: { ...clean } })
+      this.saveState()
+      return { ...active.snapshot, labels: { ...clean } }
+    }
+    const known = this.knownNodes.get(nodeId)
+    if (known) {
+      known.labels = clean
+      this.saveState()
+      return { ...known, labels: { ...clean } }
+    }
+    return undefined
+  }
+
+  forgetNode(nodeId: string, actor = 'api'): boolean {
+    const active = this.nodes.get(nodeId)
+    if (active) {
+      active.session.close()
+      this.nodes.delete(nodeId)
+    }
+    const existed = Boolean(active) || this.knownNodes.delete(nodeId)
+    if (existed) {
+      this.knownNodes.delete(nodeId)
+      this.metrics.clearNode(nodeId)
+      this.audit.record({
+        actor,
+        nodeId,
+        action: 'node.disconnect',
+        target: `forget:${nodeId}`,
+        allowed: true,
+      })
+      this.saveState()
+    }
+    return existed
   }
 
   async pingNode(nodeId: string, timeoutMs = 5000): Promise<number> {
@@ -340,6 +545,13 @@ export class OpsGateway extends EventEmitter {
   disconnectNode(nodeId: string, actor = 'system'): boolean {
     const rec = this.nodes.get(nodeId)
     if (!rec) return false
+    const now = Date.now()
+    this.knownNodes.set(nodeId, {
+      ...rec.snapshot,
+      labels: { ...rec.snapshot.labels },
+      status: 'offline',
+      disconnectedAt: now,
+    })
     rec.session.close()
     this.nodes.delete(nodeId)
     this.audit.record({
@@ -349,6 +561,7 @@ export class OpsGateway extends EventEmitter {
       target: nodeId,
       allowed: true,
     })
+    this.saveState()
     return true
   }
 
@@ -424,6 +637,244 @@ export class OpsGateway extends EventEmitter {
         ...(options.filter !== undefined ? { filter: options.filter } : {}),
       })
     })
+  }
+
+  /**
+   * Browse or read files on a connected ops-agent over the guarded 'fs' channel.
+   */
+  async browseNodeFs(nodeId: string, options: BrowseFsOptions): Promise<BrowseFsResult> {
+    const actor = options.actor ?? 'api'
+    const stream = this.openNodeStream(nodeId, 'fs')
+    this.audit.record({
+      actor,
+      nodeId,
+      action: options.type === 'list' ? 'fs.list' : 'fs.read',
+      target: options.type === 'list' ? (options.dirPath ?? '~') : options.filePath,
+      allowed: true,
+    })
+
+    const timeoutMs = Math.max(1000, Math.min(options.timeoutMs ?? 15_000, 30_000))
+    const reqId = randomUUID()
+
+    return new Promise<BrowseFsResult>((resolve, reject) => {
+      let settled = false
+      const finish = (result: BrowseFsResult) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        stream.close()
+        resolve(result)
+      }
+
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        stream.close()
+        reject(new Error(`ops-core: fs.${options.type} timed out after ${timeoutMs}ms`))
+      }, timeoutMs)
+
+      stream.on('data', (chunk: Buffer) => {
+        try {
+          const msg = JSON.parse(chunk.toString('utf8')) as BrowseFsResult
+          finish(msg)
+        } catch {
+          finish(
+            options.type === 'list'
+              ? {
+                  ok: false,
+                  type: 'list',
+                  dirPath: options.dirPath ?? '',
+                  parentPath: null,
+                  entries: [],
+                  error: 'malformed fs response JSON',
+                }
+              : {
+                  ok: false,
+                  type: 'read',
+                  filePath: options.filePath,
+                  encoding: options.encoding ?? 'utf8',
+                  size: 0,
+                  truncated: false,
+                  content: '',
+                  error: 'malformed fs response JSON',
+                },
+          )
+        }
+      })
+
+      stream.once('close', () => {
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          resolve(
+            options.type === 'list'
+              ? {
+                  ok: false,
+                  type: 'list',
+                  dirPath: options.dirPath ?? '',
+                  parentPath: null,
+                  entries: [],
+                  error: 'fs stream closed before response',
+                }
+              : {
+                  ok: false,
+                  type: 'read',
+                  filePath: options.filePath,
+                  encoding: options.encoding ?? 'utf8',
+                  size: 0,
+                  truncated: false,
+                  content: '',
+                  error: 'fs stream closed before response',
+                },
+          )
+        }
+      })
+
+      if (options.type === 'list') {
+        stream.sendJson({
+          type: 'list',
+          id: reqId,
+          ...(options.dirPath !== undefined ? { dirPath: options.dirPath } : {}),
+        })
+      } else {
+        stream.sendJson({
+          type: 'read',
+          id: reqId,
+          filePath: options.filePath,
+          ...(options.encoding !== undefined ? { encoding: options.encoding } : {}),
+          ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
+        })
+      }
+    })
+  }
+
+  /**
+   * Trigger an audited atomic OTA update on a connected ops-agent over the 'ota' channel.
+   */
+  async triggerNodeOta(nodeId: string, options: TriggerOtaOptions): Promise<TriggerOtaResult> {
+    const actor = options.actor ?? 'api'
+    const stream = this.openNodeStream(nodeId, 'ota')
+    this.audit.record({
+      actor,
+      nodeId,
+      action: 'ota.update',
+      target: `${options.targetVersion} -> ${options.targetPath}`,
+      allowed: true,
+    })
+
+    const timeoutMs = Math.max(2000, Math.min(options.timeoutMs ?? 30_000, 120_000))
+    const reqId = randomUUID()
+
+    return new Promise<TriggerOtaResult>((resolve, reject) => {
+      let settled = false
+      const finish = (result: TriggerOtaResult) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        stream.close()
+        resolve(result)
+      }
+
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        stream.close()
+        reject(new Error(`ops-core: ota.update timed out after ${timeoutMs}ms`))
+      }, timeoutMs)
+
+      stream.on('data', (chunk: Buffer) => {
+        try {
+          const msg = JSON.parse(chunk.toString('utf8')) as TriggerOtaResult
+          finish(msg)
+        } catch {
+          finish({
+            ok: false,
+            targetVersion: options.targetVersion,
+            sha256: '',
+            rolledBack: false,
+            error: 'malformed OTA response JSON',
+          })
+        }
+      })
+
+      stream.once('close', () => {
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          resolve({
+            ok: false,
+            targetVersion: options.targetVersion,
+            sha256: '',
+            rolledBack: false,
+            error: 'ota stream closed before response',
+          })
+        }
+      })
+
+      stream.sendJson({
+        type: 'apply',
+        id: reqId,
+        targetPath: options.targetPath,
+        candidatePath: options.candidatePath,
+        expectedSha256: options.expectedSha256,
+        targetVersion: options.targetVersion,
+      })
+    })
+  }
+
+  /**
+   * Execute a guarded command across multiple nodes concurrently.
+   * Empty `targetNodes` targets all currently connected nodes.
+   */
+  async execBatchCommand(
+    command: string,
+    targetNodes: string[] = [],
+    options: ExecCommandOptions = {},
+  ): Promise<OpsBatchNodeResult[]> {
+    const actor = options.actor ?? 'api'
+    const targets =
+      targetNodes.length > 0 ? [...new Set(targetNodes)] : [...this.nodes.keys()]
+
+    this.audit.record({
+      actor,
+      nodeId: targets.length === 1 ? targets[0]! : `fleet(${targets.length})`,
+      action: 'job.run',
+      target: command,
+      allowed: true,
+    })
+
+    return Promise.all(
+      targets.map(async (nodeId): Promise<OpsBatchNodeResult> => {
+        const started = Date.now()
+        if (!this.nodes.has(nodeId)) {
+          return {
+            nodeId,
+            ok: false,
+            allowed: true,
+            exitCode: null,
+            stdout: '',
+            stderr: '',
+            durationMs: 0,
+            error: `node "${nodeId}" is offline`,
+          }
+        }
+        try {
+          const res = await this.execNodeCommand(nodeId, command, options)
+          return toBatchNodeResult(nodeId, res, Date.now() - started)
+        } catch (err) {
+          return {
+            nodeId,
+            ok: false,
+            allowed: true,
+            exitCode: null,
+            stdout: '',
+            stderr: '',
+            durationMs: Date.now() - started,
+            error: err instanceof Error ? err.message : String(err),
+          }
+        }
+      }),
+    )
   }
 
   /**
@@ -586,6 +1037,29 @@ export class OpsGateway extends EventEmitter {
   }
 
   /**
+   * Generate a global fleet health inspection report across all nodes, alerts & synthetic checks.
+   */
+  buildFleetInspectionReport(): FleetInspectionReport {
+    return buildFleetInspectionReport({
+      nodes: this.listNodes(),
+      latestByNode: this.metrics.latestAll(),
+      firingAlerts: this.alerts.list({ status: 'firing', limit: 200 }),
+      syntheticResults: this.synthetic.listResults(),
+    })
+  }
+
+  /**
+   * Render Prometheus text exposition metrics for the entire fleet.
+   */
+  renderPrometheusMetrics(): string {
+    return renderPrometheusMetrics({
+      latestByNode: this.metrics.latestAll(),
+      firingAlertsCount: this.alerts.list({ status: 'firing', limit: 500 }).length,
+      syntheticResults: this.synthetic.listResults(),
+    })
+  }
+
+  /**
    * Attach an already-connected transport stream (e.g. Unix socket, custom tunnel,
    * or in-memory Duplex pair in unit tests) to the gateway handshake & mux pipeline.
    */
@@ -666,6 +1140,11 @@ export class OpsGateway extends EventEmitter {
 
       const sessionId = randomUUID()
       const now = Date.now()
+      const prevKnown = this.knownNodes.get(auth.nodeId)
+      const mergedLabels: Record<string, string> = {
+        ...(auth.labels ?? {}),
+        ...(prevKnown?.labels ?? {}),
+      }
       const snapshot: OpsNodeSnapshot = {
         nodeId: auth.nodeId,
         sessionId,
@@ -673,7 +1152,7 @@ export class OpsGateway extends EventEmitter {
         platform: auth.platform || 'unknown',
         arch: auth.arch || 'unknown',
         version: auth.version || '0.0.0',
-        labels: auth.labels ?? {},
+        labels: mergedLabels,
         capabilities: auth.capabilities ?? [],
         remoteAddress: socket.remoteAddress ?? 'unknown',
         connectedAt: now,
@@ -701,6 +1180,7 @@ export class OpsGateway extends EventEmitter {
       const session = new MuxSession(socket, { role: 'server' })
       const record: ActiveNodeRecord = { snapshot, session }
       this.nodes.set(auth.nodeId, record)
+      this.knownNodes.set(auth.nodeId, { ...snapshot, labels: { ...mergedLabels } })
 
       session.on('heartbeat', (rttMs: number | null) => {
         record.snapshot.lastHeartbeatAt = Date.now()
@@ -728,12 +1208,20 @@ export class OpsGateway extends EventEmitter {
       session.on('close', () => {
         const current = this.nodes.get(auth.nodeId)
         if (current && current.snapshot.sessionId === sessionId) {
+          this.knownNodes.set(auth.nodeId, {
+            ...current.snapshot,
+            labels: { ...current.snapshot.labels },
+            status: 'offline',
+            disconnectedAt: Date.now(),
+          })
           this.nodes.delete(auth.nodeId)
+          this.saveState()
           this.emit('node-disconnected', { nodeId: auth.nodeId, sessionId })
         }
       })
 
       this.alerts.clearHeartbeatTimeout(auth.nodeId)
+      this.saveState()
       this.emit('node-connected', { ...snapshot })
     }
 
@@ -752,9 +1240,16 @@ export class OpsGateway extends EventEmitter {
       const elapsed = now - rec.snapshot.lastHeartbeatAt
       if (elapsed > this.heartbeatTimeoutMs) {
         rec.snapshot.status = 'stale'
+        this.knownNodes.set(nodeId, {
+          ...rec.snapshot,
+          labels: { ...rec.snapshot.labels },
+          status: 'offline',
+          disconnectedAt: now,
+        })
         rec.session.close()
         this.nodes.delete(nodeId)
         this.alerts.recordHeartbeatTimeout(nodeId)
+        this.saveState()
         this.emit('node-timeout', { nodeId, sessionId: rec.snapshot.sessionId })
       } else if (elapsed > this.heartbeatIntervalMs * 1.5) {
         rec.snapshot.status = 'stale'

@@ -5,7 +5,9 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  createFsChannelHandler,
   createLogsChannelHandler,
+  createOtaChannelHandler,
   createPortForwardChannelHandler,
   createTerminalChannelHandler,
   OpsAgent,
@@ -93,7 +95,7 @@ const useTls = process.env['OPS_TLS'] === '1' || process.env['OPS_TLS'] === 'tru
 const agent = new OpsAgent({
   host,
   port,
-  capabilities: ['heartbeat', 'mux', 'metrics', 'terminal', 'portfwd', 'logs'],
+  capabilities: ['heartbeat', 'mux', 'metrics', 'terminal', 'portfwd', 'logs', 'fs', 'ota'],
   ...(nodeId ? { nodeId } : {}),
   ...(token ? { token } : {}),
   metrics: {
@@ -112,6 +114,8 @@ const agent = new OpsAgent({
 agent.registerChannelHandler('terminal', createTerminalChannelHandler())
 agent.registerChannelHandler('portfwd', createPortForwardChannelHandler())
 agent.registerChannelHandler('logs', createLogsChannelHandler())
+agent.registerChannelHandler('fs', createFsChannelHandler())
+agent.registerChannelHandler('ota', createOtaChannelHandler())
 
 agent.on('connected', ({ sessionId }: { sessionId: string }) => {
   console.log(`[ops-agent] connected as ${agent.id} (session=${sessionId}) -> ${useTls ? 'tls' : 'tcp'}://${host}:${port}`)

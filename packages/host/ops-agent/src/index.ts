@@ -49,7 +49,27 @@ export {
   type LogTailRequest,
   type LogTailResponse,
 } from './logs.js'
-export { applyOtaUpdate, computeSha256File, type OtaUpdateRequest, type OtaUpdateResult } from './ota.js'
+export {
+  createFsChannelHandler,
+  executeFsRequest,
+  validateFsPath,
+  type FsEntry,
+  type FsHandlerOptions,
+  type FsListRequest,
+  type FsListResponse,
+  type FsReadRequest,
+  type FsReadResponse,
+  type FsRequest,
+  type FsResponse,
+} from './fs.js'
+export {
+  applyOtaUpdate,
+  computeSha256File,
+  createOtaChannelHandler,
+  type OtaChannelMessage,
+  type OtaUpdateRequest,
+  type OtaUpdateResult,
+} from './ota.js'
 export {
   createTerminalChannelHandler,
   type TerminalHandlerOptions,

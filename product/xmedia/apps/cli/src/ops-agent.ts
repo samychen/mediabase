@@ -12,7 +12,9 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  createFsChannelHandler,
   createLogsChannelHandler,
+  createOtaChannelHandler,
   createPortForwardChannelHandler,
   createProcessProbe,
   createTerminalChannelHandler,
@@ -140,7 +142,7 @@ const agent = new OpsAgent({
   host,
   port,
   labels: { product: 'xmedia' },
-  capabilities: ['heartbeat', 'mux', 'metrics', 'terminal', 'portfwd', 'logs', 'xmedia-media', 'xmedia-procs'],
+  capabilities: ['heartbeat', 'mux', 'metrics', 'terminal', 'portfwd', 'logs', 'fs', 'ota', 'xmedia-media', 'xmedia-procs'],
   ...(nodeId ? { nodeId } : {}),
   ...(token ? { token } : {}),
   metrics: {
@@ -160,6 +162,8 @@ const agent = new OpsAgent({
 agent.registerChannelHandler('terminal', createTerminalChannelHandler())
 agent.registerChannelHandler('portfwd', createPortForwardChannelHandler())
 agent.registerChannelHandler('logs', createLogsChannelHandler())
+agent.registerChannelHandler('fs', createFsChannelHandler())
+agent.registerChannelHandler('ota', createOtaChannelHandler())
 
 agent.on('connected', ({ sessionId }: { sessionId: string }) => {
   console.log(

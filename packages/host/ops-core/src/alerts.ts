@@ -1,5 +1,5 @@
-// @mediabase/ops-core — threshold & custom rule alert engine, multi-channel
-// webhook notifier, and structured AI diagnostic context builder.
+// @mediabase/ops-core — threshold & custom rule alert engine, maintenance silences,
+// multi-channel webhook notifier, fleet inspection report, and AI diagnostic builder.
 
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -32,11 +32,8 @@ export interface OpsAlertRule {
   operator: AlertOperator
   threshold: number
   severity: AlertSeverity
-  /** Optional nodeId substring filter (empty = applies to all nodes). */
   nodePattern?: string
-  /** Sustained breach duration in ms before firing (default: 0). */
   durationMs?: number
-  /** Notification cooldown in ms (default: 0). */
   cooldownMs?: number
 }
 
@@ -61,6 +58,37 @@ export interface NotificationDispatchResult {
   error?: string
 }
 
+export interface OpsSilence {
+  id: string
+  name: string
+  nodePattern?: string
+  rulePattern?: string
+  startsAt: number
+  endsAt: number
+  createdBy?: string
+}
+
+export interface FleetInspectionFinding {
+  severity: AlertSeverity
+  category: 'node' | 'alert' | 'synthetic' | 'disk' | 'container' | 'service'
+  target: string
+  title: string
+  recommendation: string
+}
+
+export interface FleetInspectionReport {
+  generatedAt: number
+  score: number
+  grade: 'A' | 'B' | 'C' | 'D' | 'F'
+  onlineNodes: number
+  offlineNodes: number
+  firingAlerts: number
+  syntheticHealthy: number
+  syntheticTotal: number
+  findings: FleetInspectionFinding[]
+  markdown: string
+}
+
 export interface OpsAlert {
   id: string
   ruleId: string
@@ -73,6 +101,7 @@ export interface OpsAlert {
   updatedAt: number
   resolvedAt?: number
   value?: number | string
+  silenced?: boolean
 }
 
 export interface AlertThresholds {
@@ -88,6 +117,7 @@ export interface AlertEngineOptions {
   thresholds?: AlertThresholds
   rules?: OpsAlertRule[]
   channels?: AlertNotificationChannel[]
+  silences?: OpsSilence[]
   maxHistory?: number
   fetchFn?: typeof fetch
 }
@@ -115,9 +145,6 @@ const SEVERITY_RANK: Record<AlertSeverity, number> = {
   critical: 2,
 }
 
-/**
- * Format an alert notification payload for Feishu, DingTalk, WeCom, Slack, or generic JSON webhook.
- */
 export function formatNotificationPayload(
   type: NotificationChannelType,
   alert: OpsAlert,
@@ -137,10 +164,7 @@ export function formatNotificationPayload(
 
   switch (type) {
     case 'feishu':
-      return {
-        msg_type: 'text',
-        content: { text: textBody },
-      }
+      return { msg_type: 'text', content: { text: textBody } }
     case 'dingtalk':
       return {
         msgtype: 'markdown',
@@ -157,16 +181,10 @@ export function formatNotificationPayload(
         },
       }
     case 'slack':
-      return {
-        text: textBody,
-      }
+      return { text: textBody }
     case 'webhook':
     default:
-      return {
-        event,
-        timestamp: Date.now(),
-        alert,
-      }
+      return { event, timestamp: Date.now(), alert }
   }
 }
 
@@ -231,6 +249,7 @@ export class AlertEngine extends EventEmitter {
   private readonly history: OpsAlert[] = []
   private readonly rules = new Map<string, OpsAlertRule>()
   private readonly channels = new Map<string, AlertNotificationChannel>()
+  private readonly silences = new Map<string, OpsSilence>()
   private readonly pendingSince = new Map<string, number>()
   private readonly lastNotifiedAt = new Map<string, number>()
 
@@ -246,16 +265,12 @@ export class AlertEngine extends EventEmitter {
     }
     this.maxHistory = Math.max(20, options.maxHistory ?? 500)
     this.fetchImpl = options.fetchFn ?? fetch
-    if (options.rules) {
-      for (const r of options.rules) this.rules.set(r.id, { ...r })
-    }
-    if (options.channels) {
-      for (const c of options.channels) this.channels.set(c.id, { ...c })
-    }
+    if (options.rules) for (const r of options.rules) this.rules.set(r.id, { ...r })
+    if (options.channels) for (const c of options.channels) this.channels.set(c.id, { ...c })
+    if (options.silences) for (const s of options.silences) this.silences.set(s.id, { ...s })
   }
 
   // --- Custom Rules CRUD ---
-
   listRules(): OpsAlertRule[] {
     return [...this.rules.values()].map((r) => ({ ...r }))
   }
@@ -282,8 +297,7 @@ export class AlertEngine extends EventEmitter {
     return this.rules.delete(ruleId)
   }
 
-  // --- Notification Channels CRUD & Dispatch ---
-
+  // --- Notification Channels CRUD ---
   listChannels(): AlertNotificationChannel[] {
     return [...this.channels.values()].map((c) => ({ ...c }))
   }
@@ -327,14 +341,57 @@ export class AlertEngine extends EventEmitter {
     return this.sendToChannel(ch, sampleAlert, 'test')
   }
 
-  exportState(): { rules: OpsAlertRule[]; channels: AlertNotificationChannel[] } {
+  // --- Maintenance Silences CRUD ---
+  listSilences(onlyActive = false): OpsSilence[] {
+    const now = Date.now()
+    const items = [...this.silences.values()]
+    const filtered = onlyActive ? items.filter((s) => s.startsAt <= now && s.endsAt >= now) : items
+    return filtered.map((s) => ({ ...s }))
+  }
+
+  upsertSilence(input: Omit<OpsSilence, 'id'> & { id?: string }): OpsSilence {
+    const id = input.id?.trim() || randomUUID()
+    const now = Date.now()
+    const silence: OpsSilence = {
+      id,
+      name: input.name.trim() || '维护静默窗口',
+      startsAt: Number.isFinite(input.startsAt) ? input.startsAt : now,
+      endsAt: Number.isFinite(input.endsAt) ? input.endsAt : now + 3600_000,
+      ...(input.nodePattern?.trim() ? { nodePattern: input.nodePattern.trim() } : {}),
+      ...(input.rulePattern?.trim() ? { rulePattern: input.rulePattern.trim() } : {}),
+      ...(input.createdBy ? { createdBy: input.createdBy } : {}),
+    }
+    this.silences.set(id, silence)
+    return { ...silence }
+  }
+
+  deleteSilence(silenceId: string): boolean {
+    return this.silences.delete(silenceId)
+  }
+
+  isSilenced(alert: Pick<OpsAlert, 'nodeId' | 'ruleId'>, now = Date.now()): boolean {
+    for (const s of this.silences.values()) {
+      if (now < s.startsAt || now > s.endsAt) continue
+      const nodeOk = !s.nodePattern || alert.nodeId.includes(s.nodePattern)
+      const ruleOk = !s.rulePattern || alert.ruleId.includes(s.rulePattern)
+      if (nodeOk && ruleOk) return true
+    }
+    return false
+  }
+
+  exportState(): { rules: OpsAlertRule[]; channels: AlertNotificationChannel[]; silences: OpsSilence[] } {
     return {
       rules: this.listRules(),
       channels: this.listChannels(),
+      silences: this.listSilences(),
     }
   }
 
-  importState(state: { rules?: OpsAlertRule[]; channels?: AlertNotificationChannel[] }): void {
+  importState(state: {
+    rules?: OpsAlertRule[]
+    channels?: AlertNotificationChannel[]
+    silences?: OpsSilence[]
+  }): void {
     if (Array.isArray(state.rules)) {
       this.rules.clear()
       for (const r of state.rules) {
@@ -347,14 +404,17 @@ export class AlertEngine extends EventEmitter {
         if (c && c.id && c.url) this.channels.set(c.id, { ...c })
       }
     }
+    if (Array.isArray(state.silences)) {
+      this.silences.clear()
+      for (const s of state.silences) {
+        if (s && s.id && typeof s.endsAt === 'number') this.silences.set(s.id, { ...s })
+      }
+    }
   }
-
-  // --- Evaluation ---
 
   evaluateMetrics(sample: NodeMetricSample): OpsAlert[] {
     const triggered: OpsAlert[] = []
 
-    // Built-in CPU threshold
     this.evaluateThreshold(
       sample.nodeId,
       'cpu.high',
@@ -366,7 +426,6 @@ export class AlertEngine extends EventEmitter {
       triggered,
     )
 
-    // Built-in Memory threshold
     this.evaluateThreshold(
       sample.nodeId,
       'memory.high',
@@ -378,7 +437,6 @@ export class AlertEngine extends EventEmitter {
       triggered,
     )
 
-    // Built-in Disk threshold
     const maxDisk = sample.disks.reduce((acc, d) => (d.usagePercent > acc.usagePercent ? d : acc), {
       mount: '/',
       usagePercent: 0,
@@ -396,7 +454,6 @@ export class AlertEngine extends EventEmitter {
       )
     }
 
-    // Product probes health
     for (const probe of sample.probes) {
       const ruleId = `probe.failed:${probe.probe}`
       if (!probe.ok) {
@@ -414,7 +471,6 @@ export class AlertEngine extends EventEmitter {
       }
     }
 
-    // User-defined custom rules
     const now = sample.ts || Date.now()
     for (const rule of this.rules.values()) {
       if (!rule.enabled) continue
@@ -472,6 +528,27 @@ export class AlertEngine extends EventEmitter {
     return null
   }
 
+  evaluateJobRun(jobId: string, jobName: string, ok: boolean, failedNodes: string[]): OpsAlert | null {
+    const ruleId = `job.failed:${jobId}`
+    if (!ok) {
+      return this.fireOrUpdate(
+        failedNodes[0] || 'fleet',
+        ruleId,
+        'warning',
+        `Scheduled Job "${jobName}" Failed`,
+        `Job failed on: ${failedNodes.join(', ') || 'no online targets'}`,
+        failedNodes.length,
+      )
+    }
+    for (const key of [...this.activeByKey.keys()]) {
+      if (key.endsWith(`::${ruleId}`)) {
+        const nid = key.split('::')[0] ?? 'fleet'
+        this.resolveByKey(nid, ruleId)
+      }
+    }
+    return null
+  }
+
   recordHeartbeatTimeout(nodeId: string): OpsAlert {
     return this.fireOrUpdate(
       nodeId,
@@ -506,13 +583,18 @@ export class AlertEngine extends EventEmitter {
     if (options.nodeId) items = items.filter((a) => a.nodeId === options.nodeId)
     if (options.status) items = items.filter((a) => a.status === options.status)
     const limit = Math.max(1, options.limit ?? 100)
-    return items.slice(Math.max(0, items.length - limit)).map((a) => ({ ...a }))
+    const now = Date.now()
+    return items.slice(Math.max(0, items.length - limit)).map((a) => ({
+      ...a,
+      silenced: this.isSilenced(a, now),
+    }))
   }
 
   activeForNode(nodeId: string): OpsAlert[] {
     const out: OpsAlert[] = []
+    const now = Date.now()
     for (const alert of this.activeByKey.values()) {
-      if (alert.nodeId === nodeId) out.push({ ...alert })
+      if (alert.nodeId === nodeId) out.push({ ...alert, silenced: this.isSilenced(alert, now) })
     }
     return out
   }
@@ -547,14 +629,16 @@ export class AlertEngine extends EventEmitter {
   ): OpsAlert {
     const key = `${nodeId}::${ruleId}`
     const now = Date.now()
+    const silenced = this.isSilenced({ nodeId, ruleId }, now)
     const existing = this.activeByKey.get(key)
     if (existing) {
       const escalated = SEVERITY_RANK[severity] > SEVERITY_RANK[existing.severity]
       existing.severity = severity
       existing.message = message
       existing.updatedAt = now
+      existing.silenced = silenced
       if (value !== undefined) existing.value = value
-      if (escalated) {
+      if (escalated && !silenced) {
         void this.dispatchNotifications(existing, 'firing', cooldownMs, key)
       }
       return { ...existing }
@@ -570,6 +654,7 @@ export class AlertEngine extends EventEmitter {
       message,
       firedAt: now,
       updatedAt: now,
+      silenced,
       ...(value !== undefined ? { value } : {}),
     }
     this.activeByKey.set(key, alert)
@@ -578,7 +663,9 @@ export class AlertEngine extends EventEmitter {
       this.history.splice(0, this.history.length - this.maxHistory)
     }
     this.emit('alert', { ...alert })
-    void this.dispatchNotifications(alert, 'firing', cooldownMs, key)
+    if (!silenced) {
+      void this.dispatchNotifications(alert, 'firing', cooldownMs, key)
+    }
     return { ...alert }
   }
 
@@ -591,7 +678,9 @@ export class AlertEngine extends EventEmitter {
     existing.updatedAt = existing.resolvedAt
     this.activeByKey.delete(key)
     this.emit('alert-resolved', { ...existing })
-    void this.dispatchNotifications(existing, 'resolved')
+    if (!this.isSilenced(existing)) {
+      void this.dispatchNotifications(existing, 'resolved')
+    }
   }
 
   private async dispatchNotifications(
@@ -649,9 +738,6 @@ export class AlertEngine extends EventEmitter {
   }
 }
 
-/**
- * Assemble a structured, token-efficient diagnostic snapshot for AI Agent root-cause analysis.
- */
 export function buildDiagnosticContext(input: {
   nodeId: string
   node: OpsNodeSnapshot | null
@@ -694,5 +780,141 @@ export function buildDiagnosticContext(input: {
     recentAudit: input.recentAudit.slice(-20),
     recentLogs: (input.recentLogs ?? []).slice(-50),
     summary: parts.join(' | '),
+  }
+}
+
+/**
+ * Generate a global fleet health inspection report (0-100 score, grade, prioritized
+ * findings & remediation guidance, and Markdown summary).
+ */
+export function buildFleetInspectionReport(input: {
+  nodes: OpsNodeSnapshot[]
+  latestByNode: Record<string, NodeMetricSample>
+  firingAlerts: OpsAlert[]
+  syntheticResults: SyntheticCheckResult[]
+}): FleetInspectionReport {
+  const findings: FleetInspectionFinding[] = []
+  let penalty = 0
+
+  const onlineNodes = input.nodes.filter((n) => n.status === 'online').length
+  const offlineNodes = input.nodes.filter((n) => n.status === 'offline' || n.status === 'stale').length
+
+  for (const n of input.nodes) {
+    if (n.status === 'offline' || n.status === 'stale') {
+      penalty += 12
+      findings.push({
+        severity: 'critical',
+        category: 'node',
+        target: n.nodeId,
+        title: `节点 ${n.nodeId} 当前处于 ${n.status} 状态`,
+        recommendation: '检查目标机器网络连通性、ops-agent 服务进程状态及认证令牌配置。',
+      })
+    }
+    const m = input.latestByNode[n.nodeId]
+    if (!m) continue
+    for (const d of m.disks) {
+      if (d.usagePercent >= 90) {
+        penalty += 10
+        findings.push({
+          severity: 'critical',
+          category: 'disk',
+          target: `${n.nodeId}:${d.mount}`,
+          title: `磁盘分区 ${d.mount} 使用率达 ${d.usagePercent}%`,
+          recommendation: '清理过期录像/日志或扩容磁盘卷，防止服务因磁盘满而中断。',
+        })
+      } else if (d.usagePercent >= 80) {
+        penalty += 4
+        findings.push({
+          severity: 'warning',
+          category: 'disk',
+          target: `${n.nodeId}:${d.mount}`,
+          title: `磁盘分区 ${d.mount} 使用率偏高 (${d.usagePercent}%)`,
+          recommendation: '排查大文件增长趋势并配置日志轮转策略。',
+        })
+      }
+    }
+    for (const c of m.containers ?? []) {
+      if (c.state !== 'running') {
+        penalty += 6
+        findings.push({
+          severity: 'warning',
+          category: 'container',
+          target: `${n.nodeId}/${c.name}`,
+          title: `容器 ${c.name} 非运行状态 (${c.state})`,
+          recommendation: '检查容器退出日志并确认是否需要重启或清理废弃容器。',
+        })
+      }
+    }
+    for (const s of m.services ?? []) {
+      if (s.status === 'failed') {
+        penalty += 8
+        findings.push({
+          severity: 'critical',
+          category: 'service',
+          target: `${n.nodeId}/${s.name}`,
+          title: `系统服务 ${s.name} 处于 failed 状态`,
+          recommendation: `在终端或日志页查看 ${s.name} 的近期错误日志并修复启动异常。`,
+        })
+      }
+    }
+  }
+
+  for (const a of input.firingAlerts) {
+    penalty += a.severity === 'critical' ? 10 : a.severity === 'warning' ? 5 : 2
+    findings.push({
+      severity: a.severity,
+      category: 'alert',
+      target: `${a.nodeId}/${a.ruleId}`,
+      title: `${a.title}: ${a.message}`,
+      recommendation: '结合该节点趋势图、Top 进程与实时日志定位根因，或一键交给 AI Copilot 分析。',
+    })
+  }
+
+  const syntheticHealthy = input.syntheticResults.filter((r) => r.ok).length
+  for (const r of input.syntheticResults) {
+    if (!r.ok) {
+      penalty += 8
+      findings.push({
+        severity: 'critical',
+        category: 'synthetic',
+        target: r.name,
+        title: `拨测 "${r.name}" (${r.target}) 异常: ${r.error ?? 'failed'}`,
+        recommendation: '检查目标服务可用性、反向代理配置或及时续签即将过期的 SSL 证书。',
+      })
+    }
+  }
+
+  const score = Math.max(0, Math.min(100, 100 - penalty))
+  const grade: FleetInspectionReport['grade'] =
+    score >= 90 ? 'A' : score >= 80 ? 'B' : score >= 70 ? 'C' : score >= 60 ? 'D' : 'F'
+
+  findings.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity])
+
+  const mdLines = [
+    `## 全局运维健康巡检报告（评分 ${score}/100 · 等级 ${grade}）`,
+    `- 在线节点：${onlineNodes}，离线/失联：${offlineNodes}`,
+    `- 触发中告警：${input.firingAlerts.length}`,
+    `- 拨测健康：${syntheticHealthy}/${input.syntheticResults.length}`,
+    '',
+    findings.length === 0
+      ? '全部巡检项正常，未发现异常风险。'
+      : '### 风险与处置建议\n' +
+        findings
+          .slice(0, 20)
+          .map((f) => `- **[${f.severity.toUpperCase()}]** \`${f.target}\` — ${f.title}（建议：${f.recommendation}）`)
+          .join('\n'),
+  ]
+
+  return {
+    generatedAt: Date.now(),
+    score,
+    grade,
+    onlineNodes,
+    offlineNodes,
+    firingAlerts: input.firingAlerts.length,
+    syntheticHealthy,
+    syntheticTotal: input.syntheticResults.length,
+    findings,
+    markdown: mdLines.join('\n'),
   }
 }

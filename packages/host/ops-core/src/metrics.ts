@@ -1,4 +1,8 @@
-// @mediabase/ops-core — bounded per-node time-series metrics ring buffer.
+// @mediabase/ops-core — bounded per-node time-series metrics ring buffer,
+// time-window downsampling, snapshot persistence, and Prometheus exposition export.
+
+import fs from 'node:fs'
+import path from 'node:path'
 
 export interface CpuMetrics {
   usagePercent: number
@@ -119,7 +123,7 @@ export interface NodeMetricSample {
 }
 
 export interface MetricsBufferOptions {
-  /** Maximum samples retained per node (default: 720, e.g. 1h at 5s cadence). */
+  /** Maximum samples retained per node (default: 2880, e.g. 4h at 5s cadence). */
   maxSamplesPerNode?: number
 }
 
@@ -128,7 +132,7 @@ export class MetricsRingBuffer {
   private readonly store = new Map<string, NodeMetricSample[]>()
 
   constructor(options: MetricsBufferOptions = {}) {
-    this.maxSamplesPerNode = Math.max(1, options.maxSamplesPerNode ?? 720)
+    this.maxSamplesPerNode = Math.max(1, options.maxSamplesPerNode ?? 2880)
   }
 
   push(sample: NodeMetricSample): void {
@@ -165,6 +169,57 @@ export class MetricsRingBuffer {
     return list.slice(list.length - count)
   }
 
+  /**
+   * Query samples within the trailing `windowMs` time window, evenly downsampled
+   * to at most `maxPoints` samples for smooth UI charting.
+   */
+  historyRange(nodeId: string, windowMs: number, maxPoints = 120): NodeMetricSample[] {
+    const list = this.store.get(nodeId)
+    if (!list || list.length === 0) return []
+    const cutoff = Date.now() - Math.max(10_000, windowMs)
+    const filtered = list.filter((s) => s.ts >= cutoff)
+    if (filtered.length <= maxPoints) return filtered
+    const out: NodeMetricSample[] = []
+    const step = (filtered.length - 1) / (maxPoints - 1)
+    for (let i = 0; i < maxPoints; i++) {
+      out.push(filtered[Math.round(i * step)]!)
+    }
+    return out
+  }
+
+  saveSnapshot(filePath: string, maxPerNode = 180): void {
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true })
+      const data: Record<string, NodeMetricSample[]> = {}
+      for (const [nodeId, list] of this.store.entries()) {
+        data[nodeId] = list.slice(-maxPerNode)
+      }
+      fs.writeFileSync(filePath, JSON.stringify({ version: 1, savedAt: Date.now(), data }), 'utf8')
+    } catch {
+      // ignore snapshot write failures
+    }
+  }
+
+  loadSnapshot(filePath: string): void {
+    try {
+      if (!fs.existsSync(filePath)) return
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+        data?: Record<string, NodeMetricSample[]>
+      }
+      if (!parsed.data || typeof parsed.data !== 'object') return
+      for (const [nodeId, samples] of Object.entries(parsed.data)) {
+        if (!Array.isArray(samples)) continue
+        for (const s of samples) {
+          if (s && s.nodeId === nodeId && typeof s.ts === 'number') {
+            this.push(s)
+          }
+        }
+      }
+    } catch {
+      // ignore corrupted snapshot
+    }
+  }
+
   clearNode(nodeId: string): void {
     this.store.delete(nodeId)
   }
@@ -172,4 +227,80 @@ export class MetricsRingBuffer {
   nodeCount(): number {
     return this.store.size
   }
+}
+
+function escapePromLabel(v: string): string {
+  return v.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n')
+}
+
+/**
+ * Render current fleet metrics, synthetic checks, and firing alert counts in
+ * standard Prometheus text exposition format (0.0.4).
+ */
+export function renderPrometheusMetrics(input: {
+  latestByNode: Record<string, NodeMetricSample>
+  firingAlertsCount: number
+  syntheticResults?: Array<{ id: string; name: string; type: string; ok: boolean; latencyMs: number; sslDaysRemaining?: number }>
+}): string {
+  const lines: string[] = []
+  lines.push('# HELP mediabase_ops_alerts_firing Number of currently firing ops alerts')
+  lines.push('# TYPE mediabase_ops_alerts_firing gauge')
+  lines.push(`mediabase_ops_alerts_firing ${input.firingAlertsCount}`)
+
+  lines.push('# HELP mediabase_node_cpu_usage_percent Node CPU utilization percentage')
+  lines.push('# TYPE mediabase_node_cpu_usage_percent gauge')
+  lines.push('# HELP mediabase_node_memory_usage_percent Node memory utilization percentage')
+  lines.push('# TYPE mediabase_node_memory_usage_percent gauge')
+  lines.push('# HELP mediabase_node_disk_usage_percent Node filesystem utilization percentage')
+  lines.push('# TYPE mediabase_node_disk_usage_percent gauge')
+  lines.push('# HELP mediabase_node_network_rx_bytes_per_sec Node aggregate network receive rate in bytes/s')
+  lines.push('# TYPE mediabase_node_network_rx_bytes_per_sec gauge')
+  lines.push('# HELP mediabase_node_network_tx_bytes_per_sec Node aggregate network transmit rate in bytes/s')
+  lines.push('# TYPE mediabase_node_network_tx_bytes_per_sec gauge')
+
+  for (const [nodeId, m] of Object.entries(input.latestByNode)) {
+    const n = escapePromLabel(nodeId)
+    lines.push(`mediabase_node_cpu_usage_percent{node="${n}"} ${m.cpu.usagePercent}`)
+    lines.push(`mediabase_node_memory_usage_percent{node="${n}"} ${m.memory.usagePercent}`)
+    for (const d of m.disks) {
+      lines.push(`mediabase_node_disk_usage_percent{node="${n}",mount="${escapePromLabel(d.mount)}"} ${d.usagePercent}`)
+    }
+    if (m.network && m.network.length > 0) {
+      const rx = m.network.reduce((s, i) => s + i.rxBytesPerSec, 0)
+      const tx = m.network.reduce((s, i) => s + i.txBytesPerSec, 0)
+      lines.push(`mediabase_node_network_rx_bytes_per_sec{node="${n}"} ${rx}`)
+      lines.push(`mediabase_node_network_tx_bytes_per_sec{node="${n}"} ${tx}`)
+    }
+    if (m.gpus) {
+      for (const g of m.gpus) {
+        if (g.utilizationPercent !== undefined) {
+          lines.push(
+            `mediabase_node_gpu_utilization_percent{node="${n}",gpu="${g.index}",name="${escapePromLabel(g.name)}"} ${g.utilizationPercent}`,
+          )
+        }
+        if (g.temperatureC !== undefined) {
+          lines.push(
+            `mediabase_node_gpu_temperature_celsius{node="${n}",gpu="${g.index}",name="${escapePromLabel(g.name)}"} ${g.temperatureC}`,
+          )
+        }
+      }
+    }
+  }
+
+  if (input.syntheticResults && input.syntheticResults.length > 0) {
+    lines.push('# HELP mediabase_synthetic_up Synthetic probe health (1=ok, 0=fail)')
+    lines.push('# TYPE mediabase_synthetic_up gauge')
+    lines.push('# HELP mediabase_synthetic_latency_ms Synthetic probe latency in milliseconds')
+    lines.push('# TYPE mediabase_synthetic_latency_ms gauge')
+    for (const r of input.syntheticResults) {
+      const lbl = `id="${escapePromLabel(r.id)}",name="${escapePromLabel(r.name)}",type="${escapePromLabel(r.type)}"`
+      lines.push(`mediabase_synthetic_up{${lbl}} ${r.ok ? 1 : 0}`)
+      lines.push(`mediabase_synthetic_latency_ms{${lbl}} ${r.latencyMs}`)
+      if (r.sslDaysRemaining !== undefined) {
+        lines.push(`mediabase_synthetic_ssl_days_remaining{${lbl}} ${r.sslDaysRemaining}`)
+      }
+    }
+  }
+
+  return `${lines.join('\n')}\n`
 }

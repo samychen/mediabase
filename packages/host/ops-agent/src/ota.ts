@@ -1,8 +1,10 @@
-// @mediabase/ops-agent — lightweight atomic OTA updater with SHA-256 verification and automatic rollback.
+// @mediabase/ops-agent — lightweight atomic OTA updater with SHA-256 verification,
+// automatic rollback, and multiplexed 'ota' channel handler.
 
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { MuxStream } from '../../ops-core/src/protocol.js'
 
 export interface OtaUpdateRequest {
   /** Target executable or bundle path on disk to replace atomically. */
@@ -28,20 +30,21 @@ export interface OtaUpdateResult {
   error?: string
 }
 
+export interface OtaChannelMessage {
+  type: 'apply'
+  id?: string
+  targetPath: string
+  candidatePath: string
+  expectedSha256: string
+  targetVersion: string
+}
+
 export function computeSha256File(filePath: string): string {
   const hash = createHash('sha256')
   hash.update(fs.readFileSync(filePath))
   return hash.digest('hex')
 }
 
-/**
- * Perform a verified atomic OTA binary/bundle replacement:
- *  1. Verify candidate exists and matches expectedSha256.
- *  2. Stage candidate beside targetPath so rename is same-filesystem atomic.
- *  3. Back up current targetPath (if present) to `<targetPath>.bak.<ts>`.
- *  4. Atomically rename staged file into targetPath.
- *  5. Run optional healthCheck(); on failure, restore backup automatically.
- */
 export async function applyOtaUpdate(req: OtaUpdateRequest): Promise<OtaUpdateResult> {
   if (!fs.existsSync(req.candidatePath)) {
     return {
@@ -81,7 +84,6 @@ export async function applyOtaUpdate(req: OtaUpdateRequest): Promise<OtaUpdateRe
       fs.copyFileSync(req.targetPath, backupPath)
     }
 
-    // Atomic swap on POSIX filesystems (same directory)
     fs.renameSync(stagingPath, req.targetPath)
 
     if (req.healthCheck) {
@@ -93,7 +95,6 @@ export async function applyOtaUpdate(req: OtaUpdateRequest): Promise<OtaUpdateRe
         checkErr = err instanceof Error ? err.message : String(err)
       }
       if (!healthy) {
-        // Automatic rollback
         if (hadOriginal && fs.existsSync(backupPath)) {
           fs.renameSync(backupPath, req.targetPath)
         } else {
@@ -134,5 +135,56 @@ export async function applyOtaUpdate(req: OtaUpdateRequest): Promise<OtaUpdateRe
       rolledBack,
       error: err instanceof Error ? err.message : String(err),
     }
+  }
+}
+
+/**
+ * Create a MuxStream channel handler for the `'ota'` channel.
+ */
+export function createOtaChannelHandler(): (stream: MuxStream) => void {
+  return (stream) => {
+    stream.on('data', (chunk: Buffer) => {
+      let msg: OtaChannelMessage
+      try {
+        msg = JSON.parse(chunk.toString('utf8')) as OtaChannelMessage
+      } catch {
+        if (!stream.isClosed) {
+          stream.sendJson({
+            ok: false,
+            targetVersion: '',
+            sha256: '',
+            rolledBack: false,
+            error: 'malformed OTA request JSON',
+          } satisfies OtaUpdateResult)
+        }
+        return
+      }
+      if (msg.type !== 'apply' || !msg.targetPath || !msg.candidatePath || !msg.expectedSha256) {
+        if (!stream.isClosed) {
+          stream.sendJson({
+            ok: false,
+            targetVersion: msg.targetVersion ?? '',
+            sha256: '',
+            rolledBack: false,
+            error: 'invalid OTA apply payload',
+          } satisfies OtaUpdateResult)
+        }
+        return
+      }
+      void applyOtaUpdate({
+        targetPath: msg.targetPath,
+        candidatePath: msg.candidatePath,
+        expectedSha256: msg.expectedSha256,
+        targetVersion: msg.targetVersion || 'unknown',
+      }).then((res) => {
+        if (!stream.isClosed) {
+          try {
+            stream.sendJson(res)
+          } catch {
+            // ignore closed stream
+          }
+        }
+      })
+    })
   }
 }
