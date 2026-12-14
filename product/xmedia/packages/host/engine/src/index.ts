@@ -36,6 +36,7 @@ import {
   readdirSync,
   readFileSync,
   readSync,
+  readdirSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -2862,11 +2863,50 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     },
   }))
 
+  // 服务器媒体目录列表：容器部署下系统文件对话框不可用，提供目录列举
+  // 作为「选文件」的替代（默认 /data/xmedia/media，可用 XMEDIA_MEDIA_DIR 覆盖）。
+  const listMediaDir = () => {
+    const root = process.env.XMEDIA_MEDIA_DIR || '/data/xmedia/media';
+    try {
+      const dirents = readdirSync(root, { withFileTypes: true });
+      const entries: { name: string; size: number; mtimeMs: number }[] = [];
+      for (const d of dirents) {
+        if (d.name.startsWith('.')) continue;
+        let size = 0;
+        let mtimeMs = 0;
+        try {
+          const st = statSync(join(root, d.name));
+          if (!st.isFile()) continue;
+          size = st.size;
+          mtimeMs = st.mtimeMs;
+        } catch {
+          continue;
+        }
+        entries.push({ name: d.name, size, mtimeMs });
+      }
+      entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      return { root, entries };
+    } catch (e) {
+      return {
+        root,
+        entries: [] as { name: string; size: number; mtimeMs: number }[],
+        note: e instanceof Error ? e.message : String(e),
+      };
+    }
+  };
+
   disposers.push(ctx.api.register({
     name: 'xmedia.files.pick',
     description: '打开系统文件选择对话框，返回选中的文件完整路径（用于本地文件推流）',
     mutates: false,
     handler: async () => ({ path: await pickFile() }),
+  }))
+
+  disposers.push(ctx.api.register({
+    name: 'xmedia.files.list',
+    description: '列出服务器媒体目录（XMEDIA_MEDIA_DIR，默认 /data/xmedia/media）下的可选文件',
+    mutates: false,
+    handler: () => listMediaDir(),
   }))
 
   // ---- control plane: offline bake (HTML → MP4) -------------------------------
@@ -3098,6 +3138,11 @@ export function apply(ctx: Context, rawConfig: XmediaEngineConfig): void {
     name: 'xmedia.files.pick', description: '打开系统文件选择对话框，返回选中文件的完整路径',
     params: z.object({}),
     execute: async () => ({ path: await pickFile() }),
+  })
+  tool({
+    name: 'xmedia.files.list', description: '列出服务器媒体目录（XMEDIA_MEDIA_DIR，默认 /data/xmedia/media）下的可选文件',
+    params: z.object({}),
+    execute: () => listMediaDir(),
   })
   tool({
     name: 'xmedia.bake.start',

@@ -87,9 +87,11 @@ const plugin: UiPanelDef = {
       <div class="xm-studio">
         <div class="xm-st-topbar">
           <div class="xm-st-toprow">
-            <div class="xm-st-input-group">
+            <div class="xm-st-input-group" style="position:relative">
               <input id="input" list="live-presets" placeholder="本地文件、https://… 或 FFmpeg 设备 URI (v4l2/x11grab/avfoundation/gdigrab)" value="${escHtml(c.input)}">
               <button id="pick-file" class="btn" title="选择本地文件" style="white-space:nowrap">📁 选文件</button>
+              <button id="srv-files-btn" class="btn" title="列出服务器媒体目录（XMEDIA_MEDIA_DIR）下的文件" style="white-space:nowrap">🗂 服务器文件</button>
+              <div id="srv-files-panel" style="display:none;position:absolute;top:calc(100% + 4px);left:0;z-index:60;min-width:380px;max-height:300px;overflow:auto;background:var(--st-panel,#17191f);border:1px solid var(--st-border,#333a45);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.45);font-size:12.5px"></div>
               <datalist id="live-presets">
                 <option value="/path/to/video.mp4">
                 <option value="https://example.com/live.m3u8">
@@ -1283,6 +1285,52 @@ const plugin: UiPanelDef = {
       } else if (!result || Object.keys(result).length === 0) {
         show({ error: '文件选择没有返回结果，宿主可能未运行或版本过旧，请刷新页面重试' })
       }
+    })
+
+    // 服务器文件浏览：容器部署下系统对话框不可用，列出服务器媒体目录供点选。
+    const srvPanel = $('srv-files-panel')
+    const humanSize = (n: number): string => {
+      if (!Number.isFinite(n) || n <= 0) return ''
+      if (n >= 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(1) + ' GB'
+      if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(0) + ' MB'
+      if (n >= 1024) return (n / 1024).toFixed(0) + ' KB'
+      return n + ' B'
+    }
+    const closeSrvPanel = (): void => { srvPanel.style.display = 'none' }
+    $('srv-files-btn').addEventListener('click', async (e) => {
+      e.stopPropagation()
+      if (srvPanel.style.display !== 'none') { closeSrvPanel(); return }
+      srvPanel.style.display = 'block'
+      srvPanel.innerHTML = '<div style="padding:10px;color:var(--st-muted,#8b93a3)">读取服务器目录中…</div>'
+      const res = await call<{ root?: string; entries?: { name: string; size: number; mtimeMs: number }[]; note?: string; error?: { message?: string } }>('xmedia.files.list')
+      if (res?.error) { show(res); closeSrvPanel(); return }
+      const entries = res?.entries ?? []
+      const root = res?.root ?? ''
+      let html = `<div style="padding:8px 12px;border-bottom:1px solid var(--st-border,#2a2f38);color:var(--st-muted,#8b93a3)">服务器目录：<span style="font-family:var(--xm-mono,monospace)">${escHtml(root)}</span>${res?.note ? ' · ' + escHtml(res.note) : ''}</div>`
+      if (!entries.length) {
+        html += `<div style="padding:12px;color:var(--st-muted,#8b93a3)">${res?.note ? '目录不可读：' + escHtml(res.note) : '目录为空。把文件放到宿主机 media/ 目录即可出现在这里。'}</div>`
+      } else {
+        for (const it of entries) {
+          const ext = it.name.slice(it.name.lastIndexOf('.')).toLowerCase()
+          const icon = ['.mp4', '.mkv', '.mov', '.avi', '.ts', '.flv', '.webm'].includes(ext) ? '🎬'
+            : ['.mp3', '.aac', '.wav', '.m4a', '.flac'].includes(ext) ? '🎵'
+              : ['.m3u8', '.mpd'].includes(ext) ? '📡' : '📄'
+          html += `<div class="srv-file-item" data-name="${escHtml(it.name)}" style="padding:8px 12px;cursor:pointer;display:flex;justify-content:space-between;gap:12px;align-items:center" onmouseover="this.style.background='var(--st-hover,#22262e)'" onmouseout="this.style.background=''"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${icon} ${escHtml(it.name)}</span><span style="color:var(--st-muted,#8b93a3);white-space:nowrap">${humanSize(it.size)}</span></div>`
+        }
+      }
+      srvPanel.innerHTML = html
+      srvPanel.querySelectorAll<HTMLElement>('.srv-file-item').forEach((item) => {
+        item.addEventListener('click', () => {
+          const name = item.dataset.name ?? ''
+          $<HTMLInputElement>('input').value = root.replace(/\/$/, '') + '/' + name
+          $('input').dispatchEvent(new Event('input'))
+          closeSrvPanel()
+        })
+      })
+    })
+    document.addEventListener('click', (e) => {
+      const t = e.target as HTMLElement | null
+      if (srvPanel.style.display !== 'none' && t && !srvPanel.contains(t) && t.id !== 'srv-files-btn' && !t.closest('#srv-files-btn')) closeSrvPanel()
     })
     $('input').addEventListener('input', (e) => { cfg.input = (e.target as HTMLInputElement).value; saveConfig(cfg) })
     $('path').addEventListener('input', (e) => { cfg.path = (e.target as HTMLInputElement).value; saveConfig(cfg) })
