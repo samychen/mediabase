@@ -1345,6 +1345,82 @@ function ensureLiveStudioStyles() {
       padding: 16px 18px;
       background: var(--xm-bg);
     }
+    /* 服务器文件面板：挂 body + fixed，逃出 topbar 的 overflow 裁切 */
+    .xm-srv-files {
+      position: fixed;
+      z-index: 999;
+      width: min(540px, calc(100vw - 32px));
+      max-height: min(400px, calc(100vh - 96px));
+      overflow-y: auto;
+      background: var(--st-glass-card, var(--xm-panel));
+      border: 1px solid var(--st-border-strong, var(--xm-border));
+      border-radius: 12px;
+      box-shadow: 0 16px 48px rgba(0, 0, 0, .5);
+      font-size: 13px;
+      backdrop-filter: blur(16px);
+    }
+    .xm-srv-files-head {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--st-glass-soft, transparent);
+      border-bottom: 1px solid var(--st-border, var(--xm-border));
+      color: var(--st-muted);
+      font-size: 12px;
+    }
+    .xm-srv-files-head .xm-srv-root {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--xm-mono, monospace);
+      color: var(--st-text);
+    }
+    .xm-srv-files-close {
+      border: 0;
+      background: transparent;
+      color: var(--st-muted);
+      cursor: pointer;
+      font-size: 15px;
+      line-height: 1;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+    .xm-srv-files-close:hover {
+      color: var(--st-text);
+      background: var(--st-accent-soft, rgba(255, 255, 255, .08));
+    }
+    .xm-srv-file-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 14px;
+      cursor: pointer;
+      color: var(--st-text);
+    }
+    .xm-srv-file-item:hover {
+      background: var(--st-accent-soft, rgba(255, 255, 255, .07));
+    }
+    .xm-srv-file-item .xm-srv-icon { flex: none; }
+    .xm-srv-file-item .xm-srv-name {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--xm-mono, monospace);
+      font-size: 12.5px;
+    }
+    .xm-srv-file-item .xm-srv-size {
+      flex: none;
+      color: var(--st-muted);
+      font-size: 11.5px;
+      white-space: nowrap;
+    }
+    .xm-srv-files-empty { padding: 14px; color: var(--st-muted); }
   `;
   if (existing) {
     existing.textContent = css;
@@ -1932,11 +2008,10 @@ const plugin = {
       <div class="xm-studio">
         <div class="xm-st-topbar">
           <div class="xm-st-toprow">
-            <div class="xm-st-input-group" style="position:relative">
+            <div class="xm-st-input-group">
               <input id="input" list="live-presets" placeholder="本地文件、https://… 或 FFmpeg 设备 URI (v4l2/x11grab/avfoundation/gdigrab)" value="${escHtml(c.input)}">
               <button id="pick-file" class="btn" title="选择本地文件" style="white-space:nowrap">📁 选文件</button>
               <button id="srv-files-btn" class="btn" title="列出服务器媒体目录（XMEDIA_MEDIA_DIR）下的文件" style="white-space:nowrap">🗂 服务器文件</button>
-              <div id="srv-files-panel" style="display:none;position:absolute;top:calc(100% + 4px);left:0;z-index:60;min-width:380px;max-height:300px;overflow:auto;background:var(--st-panel,#17191f);border:1px solid var(--st-border,#333a45);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.45);font-size:12.5px"></div>
               <datalist id="live-presets">
                 <option value="/path/to/video.mp4">
                 <option value="https://example.com/live.m3u8">
@@ -3201,7 +3276,32 @@ const plugin = {
         show({ error: "文件选择没有返回结果，宿主可能未运行或版本过旧，请刷新页面重试" });
       }
     });
-    const srvPanel = $("srv-files-panel");
+    const srvBtn = $("srv-files-btn");
+    let srvPanel = null;
+    let srvOpen = false;
+    const srvReposition = () => {
+      if (!srvOpen || !srvPanel) return;
+      const r = srvBtn.getBoundingClientRect();
+      srvPanel.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 556)) + "px";
+      srvPanel.style.top = Math.min(r.bottom + 6, window.innerHeight - 120) + "px";
+    };
+    const srvClose = () => {
+      if (!srvOpen || !srvPanel) return;
+      srvPanel.remove();
+      srvPanel = null;
+      srvOpen = false;
+      window.removeEventListener("scroll", srvReposition, true);
+      window.removeEventListener("resize", srvReposition);
+      document.removeEventListener("click", srvDocClick, true);
+      document.removeEventListener("keydown", srvKeyClose);
+    };
+    const srvDocClick = (e) => {
+      const t = e.target;
+      if (srvOpen && t && !t.closest(".xm-srv-files") && !t.closest("#srv-files-btn")) srvClose();
+    };
+    const srvKeyClose = (e) => {
+      if (e.key === "Escape") srvClose();
+    };
     const humanSize = (n) => {
       if (!Number.isFinite(n) || n <= 0) return "";
       if (n >= 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(1) + " GB";
@@ -3209,52 +3309,58 @@ const plugin = {
       if (n >= 1024) return (n / 1024).toFixed(0) + " KB";
       return n + " B";
     };
-    const closeSrvPanel = () => {
-      srvPanel.style.display = "none";
-    };
-    $("srv-files-btn").addEventListener("click", async (e) => {
+    srvBtn.addEventListener("click", async (e) => {
+      var _a2;
       e.stopPropagation();
-      if (srvPanel.style.display !== "none") {
-        closeSrvPanel();
+      if (srvOpen) {
+        srvClose();
         return;
       }
-      srvPanel.style.display = "block";
-      srvPanel.innerHTML = '<div style="padding:10px;color:var(--st-muted,#8b93a3)">读取服务器目录中…</div>';
+      srvOpen = true;
+      const rect = srvBtn.getBoundingClientRect();
+      const panel = document.createElement("div");
+      panel.className = "xm-srv-files";
+      panel.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 556)) + "px";
+      panel.style.top = Math.min(rect.bottom + 6, window.innerHeight - 120) + "px";
+      panel.innerHTML = '<div class="xm-srv-files-head"><span>读取服务器目录中…</span><button class="xm-srv-files-close" type="button" title="关闭">✕</button></div>';
+      srvPanel = panel;
+      document.body.appendChild(panel);
+      (_a2 = panel.querySelector(".xm-srv-files-close")) == null ? void 0 : _a2.addEventListener("click", srvClose);
+      window.addEventListener("scroll", srvReposition, true);
+      window.addEventListener("resize", srvReposition);
+      document.addEventListener("click", srvDocClick, true);
+      document.addEventListener("keydown", srvKeyClose);
       const res = await call("xmedia.files.list");
+      if (!srvOpen || !srvPanel) return;
       if (res == null ? void 0 : res.error) {
         show(res);
-        closeSrvPanel();
+        srvClose();
         return;
       }
       const entries = (res == null ? void 0 : res.entries) ?? [];
-      const root = (res == null ? void 0 : res.root) ?? "";
-      let html = `<div style="padding:8px 12px;border-bottom:1px solid var(--st-border,#2a2f38);color:var(--st-muted,#8b93a3)">服务器目录：<span style="font-family:var(--xm-mono,monospace)">${escHtml(root)}</span>${(res == null ? void 0 : res.note) ? " · " + escHtml(res.note) : ""}</div>`;
+      const root = ((res == null ? void 0 : res.root) ?? "").replace(/\/$/, "");
+      const head = panel.querySelector(".xm-srv-files-head span");
+      if (head) head.innerHTML = `服务器目录：<span class="xm-srv-root">${escHtml(root)}</span>${(res == null ? void 0 : res.note) ? " · " + escHtml(res.note) : ""}`;
       if (!entries.length) {
-        html += `<div style="padding:12px;color:var(--st-muted,#8b93a3)">${(res == null ? void 0 : res.note) ? "目录不可读：" + escHtml(res.note) : "目录为空。把文件放到宿主机 media/ 目录即可出现在这里。"}</div>`;
-      } else {
-        for (const it of entries) {
-          const ext = it.name.slice(it.name.lastIndexOf(".")).toLowerCase();
-          const icon = [".mp4", ".mkv", ".mov", ".avi", ".ts", ".flv", ".webm"].includes(ext) ? "🎬" : [".mp3", ".aac", ".wav", ".m4a", ".flac"].includes(ext) ? "🎵" : [".m3u8", ".mpd"].includes(ext) ? "📡" : "📄";
-          html += `<div class="srv-file-item" data-name="${escHtml(it.name)}" style="padding:8px 12px;cursor:pointer;display:flex;justify-content:space-between;gap:12px;align-items:center" onmouseover="this.style.background='var(--st-hover,#22262e)'" onmouseout="this.style.background=''"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${icon} ${escHtml(it.name)}</span><span style="color:var(--st-muted,#8b93a3);white-space:nowrap">${humanSize(it.size)}</span></div>`;
-        }
+        const empty = document.createElement("div");
+        empty.className = "xm-srv-files-empty";
+        empty.textContent = (res == null ? void 0 : res.note) ? `目录不可读：${res.note}` : "目录为空。把文件放到宿主机 media/ 目录即可出现在这里。";
+        panel.appendChild(empty);
+        return;
       }
-      srvPanel.innerHTML = html;
-      srvPanel.querySelectorAll(".srv-file-item").forEach((item) => {
+      for (const it of entries) {
+        const item = document.createElement("div");
+        item.className = "xm-srv-file-item";
+        const ext = it.name.slice(it.name.lastIndexOf(".")).toLowerCase();
+        const icon = [".mp4", ".mkv", ".mov", ".avi", ".ts", ".flv", ".webm"].includes(ext) ? "🎬" : [".mp3", ".aac", ".wav", ".m4a", ".flac"].includes(ext) ? "🎵" : [".m3u8", ".mpd"].includes(ext) ? "📡" : "📄";
+        item.innerHTML = `<span class="xm-srv-icon">${icon}</span><span class="xm-srv-name" title="${escHtml(it.name)}">${escHtml(it.name)}</span><span class="xm-srv-size">${humanSize(it.size)}</span>`;
         item.addEventListener("click", () => {
-          const name = item.dataset.name ?? "";
-          $("input").value = root.replace(/\/$/, "") + "/" + name;
+          $("input").value = root + "/" + it.name;
           $("input").dispatchEvent(new Event("input"));
-          closeSrvPanel();
+          srvClose();
         });
-      });
-    });
-    document.addEventListener("click", (e) => {
-      const t = e.target;
-      if (srvPanel.style.display !== "none" && t && !srvPanel.contains(t) && t.id !== "srv-files-btn" && !t.closest("#srv-files-btn")) closeSrvPanel();
-    });
-    $("input").addEventListener("input", (e) => {
-      cfg.input = e.target.value;
-      saveConfig(cfg);
+        panel.appendChild(item);
+      }
     });
     $("path").addEventListener("input", (e) => {
       cfg.path = e.target.value;

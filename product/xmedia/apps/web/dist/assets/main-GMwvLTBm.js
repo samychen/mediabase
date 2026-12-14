@@ -2506,11 +2506,12 @@ const WORKBENCHES = [
 const wsProtocol = location.protocol === "https:" ? "wss" : "ws";
 const token = new URLSearchParams(location.search).get("token");
 const query = token ? `?token=${encodeURIComponent(token)}` : "";
-const ws = new WebSocket(`${wsProtocol}://${location.host}/rpc${query}`);
+let ws;
+let wsReconnectDelay = 1e3;
 let nextId = 1;
 const pending = /* @__PURE__ */ new Map();
 const queued = [];
-ws.addEventListener("message", (event) => {
+const onWsMessage = (event) => {
   const res = JSON.parse(event.data);
   if (typeof res.method === "string" && res.id === void 0) {
     shellCtx.emit(res.method, res.params);
@@ -2521,14 +2522,24 @@ ws.addEventListener("message", (event) => {
   if (!slot) return;
   pending.delete(res.id);
   slot(res.error ? { error: res.error } : res.result ?? {});
-});
-ws.addEventListener("open", () => {
-  while (queued.length > 0) {
-    const item = queued.shift();
-    if (!item) continue;
-    ws.send(JSON.stringify({ jsonrpc: "2.0", id: item.id, method: item.method, params: item.params }));
-  }
-});
+};
+const connectWs = () => {
+  ws = new WebSocket(`${wsProtocol}://${location.host}/rpc${query}`);
+  ws.addEventListener("message", onWsMessage);
+  ws.addEventListener("open", () => {
+    wsReconnectDelay = 1e3;
+    while (queued.length > 0) {
+      const item = queued.shift();
+      if (!item) continue;
+      ws.send(JSON.stringify({ jsonrpc: "2.0", id: item.id, method: item.method, params: item.params }));
+    }
+  });
+  ws.addEventListener("close", () => {
+    setTimeout(connectWs, wsReconnectDelay);
+    wsReconnectDelay = Math.min(wsReconnectDelay * 2, 1e4);
+  });
+};
+connectWs();
 const call = (method, params = {}) => new Promise((resolve) => {
   const id = nextId++;
   const send = () => ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));

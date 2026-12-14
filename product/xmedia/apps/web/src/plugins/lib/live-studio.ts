@@ -553,6 +553,82 @@ export function ensureLiveStudioStyles(): void {
       padding: 16px 18px;
       background: var(--xm-bg);
     }
+    /* 服务器文件面板：挂 body + fixed，逃出 topbar 的 overflow 裁切 */
+    .xm-srv-files {
+      position: fixed;
+      z-index: 999;
+      width: min(540px, calc(100vw - 32px));
+      max-height: min(400px, calc(100vh - 96px));
+      overflow-y: auto;
+      background: var(--st-glass-card, var(--xm-panel));
+      border: 1px solid var(--st-border-strong, var(--xm-border));
+      border-radius: 12px;
+      box-shadow: 0 16px 48px rgba(0, 0, 0, .5);
+      font-size: 13px;
+      backdrop-filter: blur(16px);
+    }
+    .xm-srv-files-head {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--st-glass-soft, transparent);
+      border-bottom: 1px solid var(--st-border, var(--xm-border));
+      color: var(--st-muted);
+      font-size: 12px;
+    }
+    .xm-srv-files-head .xm-srv-root {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--xm-mono, monospace);
+      color: var(--st-text);
+    }
+    .xm-srv-files-close {
+      border: 0;
+      background: transparent;
+      color: var(--st-muted);
+      cursor: pointer;
+      font-size: 15px;
+      line-height: 1;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+    .xm-srv-files-close:hover {
+      color: var(--st-text);
+      background: var(--st-accent-soft, rgba(255, 255, 255, .08));
+    }
+    .xm-srv-file-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 14px;
+      cursor: pointer;
+      color: var(--st-text);
+    }
+    .xm-srv-file-item:hover {
+      background: var(--st-accent-soft, rgba(255, 255, 255, .07));
+    }
+    .xm-srv-file-item .xm-srv-icon { flex: none; }
+    .xm-srv-file-item .xm-srv-name {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--xm-mono, monospace);
+      font-size: 12.5px;
+    }
+    .xm-srv-file-item .xm-srv-size {
+      flex: none;
+      color: var(--st-muted);
+      font-size: 11.5px;
+      white-space: nowrap;
+    }
+    .xm-srv-files-empty { padding: 14px; color: var(--st-muted); }
   `
   if (existing) {
     existing.textContent = css

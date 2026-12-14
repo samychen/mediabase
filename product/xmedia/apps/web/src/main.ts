@@ -56,12 +56,13 @@ const WORKBENCHES: WorkbenchDef[] = [
 const wsProtocol = location.protocol === 'https:' ? 'wss' : 'ws'
 const token = new URLSearchParams(location.search).get('token')
 const query = token ? `?token=${encodeURIComponent(token)}` : ''
-const ws = new WebSocket(`${wsProtocol}://${location.host}/rpc${query}`)
+let ws: WebSocket
+let wsReconnectDelay = 1000
 let nextId = 1
 const pending = new Map<number, (val: RpcResult<Record<string, unknown>>) => void>()
 const queued: Array<{ id: number; method: string; params: Record<string, unknown> }> = []
 
-ws.addEventListener('message', (event: MessageEvent<string>) => {
+const onWsMessage = (event: MessageEvent<string>) => {
   const res = JSON.parse(event.data) as {
     id?: number
     method?: string
@@ -78,15 +79,30 @@ ws.addEventListener('message', (event: MessageEvent<string>) => {
   if (!slot) return
   pending.delete(res.id)
   slot(res.error ? { error: res.error } : (res.result ?? {}))
-})
+}
 
-ws.addEventListener('open', () => {
-  while (queued.length > 0) {
-    const item = queued.shift()
-    if (!item) continue
-    ws.send(JSON.stringify({ jsonrpc: '2.0', id: item.id, method: item.method, params: item.params }))
-  }
-})
+const connectWs = (): void => {
+  ws = new WebSocket(`${wsProtocol}://${location.host}/rpc${query}`)
+  ws.addEventListener('message', onWsMessage)
+  ws.addEventListener('open', () => {
+    // 重连成功：恢复退避间隔，冲掉排队中的调用（pending 的 Promise 在
+    // 响应到达时照常 resolve，跨重启挂起的 UI 操作自动续上）。
+    wsReconnectDelay = 1000
+    while (queued.length > 0) {
+      const item = queued.shift()
+      if (!item) continue
+      ws.send(JSON.stringify({ jsonrpc: '2.0', id: item.id, method: item.method, params: item.params }))
+    }
+  })
+  // 宿主重启/网络抖动会静默断开长连 WS；不重连的话，页面里所有 RPC
+  // （包括「服务器文件」「开播」）会永远挂在 pending 上——必须自动重连。
+  ws.addEventListener('close', () => {
+    setTimeout(connectWs, wsReconnectDelay)
+    wsReconnectDelay = Math.min(wsReconnectDelay * 2, 10000)
+  })
+}
+
+connectWs()
 
 const call = <T = Record<string, unknown>>(
   method: string,
