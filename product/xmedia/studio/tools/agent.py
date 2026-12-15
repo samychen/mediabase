@@ -212,92 +212,52 @@ def _list_media_files(spec_dir):
 
 
 def _find_opencode_bin():
-    """Find local `opencode` CLI binary using the same search paths as @mediabase/agent."""
+    """定位本机或仓库内 `.opencode-cli/node_modules/.bin/opencode` 可执行文件。"""
     import shutil
     env_bin = os.environ.get("XMEDIA_OPENCODE_BIN", "").strip()
     if env_bin and os.path.isfile(env_bin) and os.access(env_bin, os.X_OK):
         return env_bin
-    candidates = [
-        os.path.join(os.getcwd(), ".opencode-cli", "node_modules", ".bin"),
-    ]
-    # Walk up from agent.py (product/xmedia/studio/tools/agent.py -> repo root)
-    # so repo-local .opencode-cli/node_modules/.bin/opencode is always found
-    # regardless of the Studio child process's working directory.
-    cur_dir = os.path.dirname(os.path.abspath(__file__))
+    dirs = [os.path.join(os.getcwd(), ".opencode-cli", "node_modules", ".bin")]
+    cur = os.path.dirname(os.path.abspath(__file__))
     for _ in range(7):
-        candidates.append(os.path.join(cur_dir, ".opencode-cli", "node_modules", ".bin"))
-        parent = os.path.dirname(cur_dir)
-        if parent == cur_dir:
+        dirs.append(os.path.join(cur, ".opencode-cli", "node_modules", ".bin"))
+        parent = os.path.dirname(cur)
+        if parent == cur:
             break
-        cur_dir = parent
+        cur = parent
     home = os.path.expanduser("~")
-    candidates.extend([
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        os.path.join(home, ".opencode", "bin"),
-        os.path.join(home, ".local", "bin"),
-        os.path.join(home, ".npm-global", "bin"),
-        os.path.join(home, ".volta", "bin"),
-        os.path.join(home, ".pnpm"),
-        os.path.join(home, "Library", "pnpm"),
-    ])
-    nvm_root = os.path.join(home, ".nvm", "versions", "node")
-    if os.path.isdir(nvm_root):
-        try:
-            for ver in sorted(os.listdir(nvm_root), reverse=True):
-                candidates.append(os.path.join(nvm_root, ver, "bin"))
-        except OSError:
-            pass
-    for d in candidates:
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin",
+                 os.path.join(home, ".opencode", "bin"),
+                 os.path.join(home, ".local", "bin")])
+    for d in dirs:
         p = os.path.join(d, "opencode")
         if os.path.isfile(p) and os.access(p, os.X_OK):
             return p
-    found = shutil.which("opencode")
-    if found:
-        return found
-    return None
+    return shutil.which("opencode")
 
 
 def _call_opencode_cli_text(messages, model, timeout=90, on_delta=None,
                             should_cancel=None):
-    """Run an OpenCode free model via local authenticated `opencode` CLI
-    (OpenCode's public HTTP endpoint returns 403 without a CLI/Zen session)."""
+    """通过本机已登录 opencode CLI 调用 OpenCode 免费模型（避免公开 HTTP 端点 401/403）。"""
     import subprocess
     oc_bin = _find_opencode_bin()
     if not oc_bin:
-        raise LlmUnavailable(
-            "OpenCode 免费模型需本机已登录 opencode CLI（公开 HTTP 端点会返回 403）")
-    parts = []
-    for m in messages:
-        role = str(m.get("role") or "user")
-        content = str(m.get("content") or "")
-        if role == "system":
-            parts.append(content)
-        elif role == "assistant":
-            parts.append(f"[助手]\n{content}")
-        else:
-            parts.append(f"[用户]\n{content}")
-    full_prompt = "\n\n".join(p for p in parts if p)
+        raise LlmUnavailable("OpenCode 免费模型需本机已安装并登录 opencode CLI")
+    prompt = "\n\n".join(
+        str(m.get("content") or "") if m.get("role") == "system"
+        else f"[{'助手' if m.get('role') == 'assistant' else '用户'}]\n{m.get('content') or ''}"
+        for m in messages if m.get("content")
+    )
     oc_model = model if "/" in model else f"opencode/{model}"
-    argv = [
-        oc_bin, "--standalone", "run",
-        "--format", "json",
-        "--archived",
-        "--auto",
-        "--model", oc_model,
-        full_prompt,
-    ]
-    env = dict(os.environ)
-    env["PATH"] = os.path.dirname(oc_bin) + os.pathsep + env.get("PATH", "")
+    env = dict(os.environ, PATH=os.path.dirname(oc_bin) + os.pathsep + os.environ.get("PATH", ""))
     proc = subprocess.Popen(
-        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        [oc_bin, "--standalone", "run", "--format", "json", "--archived", "--auto",
+         "--model", oc_model, prompt],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", env=env)
-    texts = []
-    plain = []
-    err_msg = ""
+    texts, plain, err_msg = [], [], ""
     try:
-        assert proc.stdout is not None
-        for raw in proc.stdout:
+        for raw in (proc.stdout or ()):
             if should_cancel is not None and should_cancel():
                 proc.terminate()
                 raise AgentCancelled("已取消本轮智能体执行")
@@ -324,34 +284,24 @@ def _call_opencode_cli_text(messages, model, timeout=90, on_delta=None,
                         except Exception:
                             pass
             elif et == "error":
-                eobj = ev.get("error") if isinstance(ev.get("error"), dict) else {}
-                edata = eobj.get("data") if isinstance(eobj.get("data"), dict) else {}
-                err_msg = str(edata.get("message") or eobj.get("message") or
-                              ev.get("message") or "OpenCode CLI error")
+                eo = ev.get("error") if isinstance(ev.get("error"), dict) else {}
+                ed = eo.get("data") if isinstance(eo.get("data"), dict) else {}
+                err_msg = str(ed.get("message") or eo.get("message") or ev.get("message") or "OpenCode CLI error")
             elif et == "result" and isinstance(ev.get("result"), str):
                 texts.append(ev["result"])
         rc = proc.wait(timeout=timeout)
     except AgentCancelled:
-        try:
-            proc.kill()
-        except Exception:
-            pass
+        proc.kill()
         raise
     except subprocess.TimeoutExpired:
         proc.kill()
         raise LlmUnavailable(f"OpenCode CLI 调用超时（{timeout}s）")
-    stderr_txt = ""
-    try:
-        stderr_txt = (proc.stderr.read() if proc.stderr else "").strip()
-    except Exception:
-        pass
     if err_msg:
         raise LlmUnavailable(f"OpenCode CLI 调用失败：{err_msg}")
     answer = ("".join(texts) or "\n".join(plain)).strip()
-    if rc != 0 and not answer:
-        raise LlmUnavailable(f"OpenCode CLI 退出码 {rc}：{stderr_txt[:240]}")
     if not answer:
-        raise LlmUnavailable("OpenCode CLI 未返回内容")
+        err_tail = (proc.stderr.read() if proc.stderr else "").strip()[:200]
+        raise LlmUnavailable(f"OpenCode CLI 无输出（rc={rc}）{('：' + err_tail) if err_tail else ''}")
     return answer
 
 

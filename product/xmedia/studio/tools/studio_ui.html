@@ -59,21 +59,10 @@
         </div>
         <div class="ask-cfg-row">
           <select id="ask-cfg-model" autocomplete="off">
-            <optgroup label="OpenCode 免费模型（免密钥）">
-              <option value="hy4-flash-free" data-ep="https://opencode.ai/inference/v1/chat/completions">hy4-flash-free（混元限免 · 推荐）</option>
-              <option value="deepseek-v4.1-flash-free" data-ep="https://opencode.ai/inference/v1/chat/completions">deepseek-v4.1-flash-free（免费）</option>
-              <option value="big-pickle" data-ep="https://opencode.ai/inference/v1/chat/completions">big-pickle（免费）</option>
-              <option value="minimax-m2.5-free" data-ep="https://opencode.ai/inference/v1/chat/completions">minimax-m2.5-free（免费）</option>
-              <option value="mimo-v2.6-flash-free" data-ep="https://opencode.ai/inference/v1/chat/completions">mimo-v2.6-flash-free（免费）</option>
-              <option value="nemotron-3-super-free" data-ep="https://opencode.ai/inference/v1/chat/completions">nemotron-3-super-free（免费）</option>
-              <option value="gpt-5-nano" data-ep="https://opencode.ai/inference/v1/chat/completions">gpt-5-nano（免费）</option>
-            </optgroup>
-            <optgroup label="DeepSeek（需 API Key）">
-              <option value="deepseek-v4-flash" data-ep="https://api.deepseek.com/chat/completions">deepseek-v4-flash（V4 · 快速经济）</option>
-              <option value="deepseek-v4-pro" data-ep="https://api.deepseek.com/chat/completions">deepseek-v4-pro（V4 · 旗舰推理）</option>
-              <option value="deepseek-chat" data-ep="https://api.deepseek.com/chat/completions">deepseek-chat（V3 通用）</option>
-              <option value="deepseek-reasoner" data-ep="https://api.deepseek.com/chat/completions">deepseek-reasoner（V3 推理）</option>
-            </optgroup>
+            <option value="deepseek-v4-flash">deepseek-v4-flash（V4 · 快速经济 · 推荐）</option>
+            <option value="deepseek-v4-pro">deepseek-v4-pro（V4 · 旗舰 · 最强推理）</option>
+            <option value="deepseek-chat">deepseek-chat（V3 旧接口 · A/B 对比用）</option>
+            <option value="deepseek-reasoner">deepseek-reasoner（V3 旧接口 · 深度推理）</option>
           </select>
           <input id="ask-cfg-key" type="password" autocomplete="off"
                  placeholder="API Key（留空保持不变）">

@@ -93,15 +93,6 @@ _TRANSPARENT_PNG = base64.b64decode(
 
 _OPENCODE_HTTP_BASE = "https" + "://opencode.ai/inference/v1"
 _DEEPSEEK_HTTP_BASE = "https" + "://api.deepseek.com/chat/completions"
-_OPENCODE_FALLBACK = [
-    {"id": "hy4-flash-free", "name": "Hy4 flash", "vendor": "hunyuan", "baseUrl": _OPENCODE_HTTP_BASE},
-    {"id": "deepseek-v4.1-flash-free", "name": "DeepSeek-V4.1-Flash", "vendor": "opencode", "baseUrl": _OPENCODE_HTTP_BASE},
-    {"id": "big-pickle", "name": "Big Pickle", "vendor": "opencode", "baseUrl": _OPENCODE_HTTP_BASE},
-    {"id": "minimax-m2.5-free", "name": "MiniMax-M2.5", "vendor": "opencode", "baseUrl": _OPENCODE_HTTP_BASE},
-    {"id": "mimo-v2.6-flash-free", "name": "MiMo-V2.6-Flash", "vendor": "opencode", "baseUrl": _OPENCODE_HTTP_BASE},
-    {"id": "nemotron-3-super-free", "name": "Nemotron-3-Super", "vendor": "opencode", "baseUrl": _OPENCODE_HTTP_BASE},
-    {"id": "gpt-5-nano", "name": "GPT-5-Nano", "vendor": "opencode", "baseUrl": _OPENCODE_HTTP_BASE},
-]
 _DEEPSEEK_PRESETS = [
     {"id": "deepseek-v4-flash", "name": "deepseek-v4-flash (V4 · 快速经济 · 推荐)", "baseUrl": _DEEPSEEK_HTTP_BASE},
     {"id": "deepseek-v4-pro", "name": "deepseek-v4-pro (V4 · 旗舰 · 最强推理)", "baseUrl": _DEEPSEEK_HTTP_BASE},
@@ -112,95 +103,40 @@ _DEEPSEEK_PRESETS = [
 
 def _normalize_studio_ep(raw_url):
     u = str(raw_url or "").strip().rstrip("/")
-    if not u:
-        return ""
     low = u.lower()
     if low == "cli://opencode":
         return _OPENCODE_HTTP_BASE
-    if low.startswith("cli://"):
-        return ""
-    return u
-
-
-def _scan_local_workbuddy_models():
-    out, seen = [], set()
-    for rel in (".workbuddy-ai/models.json", ".workbuddy/models.json", ".codebuddy/models.json"):
-        fp = os.path.expanduser(os.path.join("~", rel))
-        if not os.path.isfile(fp):
-            continue
-        try:
-            parsed = json.load(open(fp, encoding="utf-8"))
-        except Exception:
-            continue
-        items = []
-        if isinstance(parsed, list):
-            items = parsed
-        elif isinstance(parsed, dict):
-            for k in ("models", "availableModels", "customModels"):
-                if isinstance(parsed.get(k), list):
-                    items.extend(parsed[k])
-        for rec in items:
-            if not isinstance(rec, dict):
-                continue
-            mid = str(rec.get("id") or rec.get("model") or rec.get("modelId") or rec.get("name") or "").strip()
-            if not mid or mid.lower() in seen:
-                continue
-            ep = _normalize_studio_ep(rec.get("url") or rec.get("baseUrl") or rec.get("baseURL") or "")
-            if not ep:
-                continue
-            seen.add(mid.lower())
-            out.append({
-                "id": mid,
-                "name": str(rec.get("name") or rec.get("displayName") or rec.get("title") or mid).strip() or mid,
-                "vendor": str(rec.get("vendor") or rec.get("provider") or "").strip(),
-                "baseUrl": ep,
-            })
-    return out
+    return "" if low.startswith("cli://") else u
 
 
 def _load_model_catalog():
-    """Load the same scanned model catalog as Xmedia Host Copilot (~/.xmedia/model-catalog.json),
-    falling back to local WorkBuddy models.json + OpenCode free presets."""
+    """读取宿主写入的 ~/.xmedia/model-catalog.json，保持与 Xmedia Copilot 模型列表一致。"""
     oc_list, wb_list = [], []
-    oc_seen, wb_seen = set(), set()
     cat_path = os.path.expanduser("~/.xmedia/model-catalog.json")
     if os.path.isfile(cat_path):
         try:
             cat = json.load(open(cat_path, encoding="utf-8"))
-            for m in (cat.get("opencode") or []):
-                if not isinstance(m, dict):
-                    continue
-                mid = str(m.get("id") or "").strip()
-                if not mid or mid.lower() in oc_seen:
-                    continue
-                oc_seen.add(mid.lower())
-                ep = _normalize_studio_ep(m.get("baseUrl")) or _OPENCODE_HTTP_BASE
-                oc_list.append({
-                    "id": mid,
-                    "name": str(m.get("name") or mid).strip() or mid,
-                    "vendor": str(m.get("vendor") or "").strip(),
-                    "baseUrl": ep,
-                })
-            for m in (cat.get("workbuddy") or []):
-                if not isinstance(m, dict):
-                    continue
-                mid = str(m.get("id") or "").strip()
-                ep = _normalize_studio_ep(m.get("baseUrl"))
-                if not mid or not ep or mid.lower() in wb_seen:
-                    continue
-                wb_seen.add(mid.lower())
-                wb_list.append({
-                    "id": mid,
-                    "name": str(m.get("name") or mid).strip() or mid,
-                    "vendor": str(m.get("vendor") or "").strip(),
-                    "baseUrl": ep,
-                })
+            for src, dst, default_ep in (
+                (cat.get("opencode") or [], oc_list, _OPENCODE_HTTP_BASE),
+                (cat.get("workbuddy") or [], wb_list, ""),
+            ):
+                seen = set()
+                for m in src:
+                    if not isinstance(m, dict):
+                        continue
+                    mid = str(m.get("id") or "").strip()
+                    ep = _normalize_studio_ep(m.get("baseUrl")) or default_ep
+                    if not mid or not ep or mid.lower() in seen:
+                        continue
+                    seen.add(mid.lower())
+                    dst.append({
+                        "id": mid,
+                        "name": str(m.get("name") or mid).strip() or mid,
+                        "vendor": str(m.get("vendor") or "").strip(),
+                        "baseUrl": ep,
+                    })
         except Exception:
             pass
-    if not wb_list:
-        wb_list = _scan_local_workbuddy_models()
-    if not oc_list:
-        oc_list = list(_OPENCODE_FALLBACK)
     return {"opencode": oc_list, "workbuddy": wb_list, "deepseek": list(_DEEPSEEK_PRESETS)}
 
 
