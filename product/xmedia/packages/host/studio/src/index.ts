@@ -344,6 +344,7 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
     launchedModel = { ...sharedModel }
     const bake = resolveBakeBinary()
     if (bake !== '') env.XMEDIA_BAKE_BIN = bake
+    env.XMEDIA_STUDIO_PARENT_PID = String(process.pid)
     const spawned = spawn(config.pythonBin, args, {
       env,
       stdio: ['ignore', 'ignore', 'pipe'],
@@ -385,22 +386,47 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
     })
   }
 
-  function stopStudio(manual = false): void {
+  function killWithFallback(target: ChildProcess, timeoutMs = 2000): Promise<void> {
+    if (!isAlive(target)) return Promise.resolve()
+    return new Promise((resolve) => {
+      let settled = false
+      const finish = (): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(killTimer)
+        timers.delete(killTimer)
+        resolve()
+      }
+      target.once('exit', finish)
+      const killTimer = setTimeout(() => {
+        if (isAlive(target)) {
+          try { target.kill('SIGKILL') } catch { /* ignore */ }
+        }
+        finish()
+      }, timeoutMs)
+      killTimer.unref?.()
+      timers.add(killTimer)
+      try { target.kill('SIGTERM') } catch { finish() }
+    })
+  }
+
+  function stopStudio(manual = false): Promise<void> {
     if (manual) {
       manualStopped = true
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
     }
     const target = child
-    if (target !== null && isAlive(target)) target.kill('SIGTERM')
     if (child === target) {
       child = null
       startedAt = null
     }
+    const done = target !== null ? killWithFallback(target) : Promise.resolve()
     if (manual) {
       pushLog('[host] studio stopped by operator')
       ctx.events.emit('xmedia.studio', { phase: 'stop', url: service.url(), pid: null })
     }
+    return done
   }
 
   function buildState(llmSynced = true): XmediaStudioState {
@@ -445,7 +471,7 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
       return buildState(true)
     },
     stop(): XmediaStudioState {
-      stopStudio(true)
+      void stopStudio(true)
       return buildState(true)
     },
     async restart(): Promise<XmediaStudioState> {
@@ -453,7 +479,7 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
         throw new RpcError(RpcCode.ENGINE, 'xmedia-studio: capability already disposed')
       }
       restarts = 0
-      stopStudio(false)
+      await stopStudio(false)
       await startStudio()
       return buildState(true)
     },

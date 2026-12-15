@@ -27,6 +27,7 @@ import mimetypes
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1165,6 +1166,7 @@ def serve(contract_path, spec_path, port, no_sfx, home=False):
 
     class PassThrough(ThreadingHTTPServer):
         daemon_threads = True
+        allow_reuse_address = True
 
     # Docker 部署需绑定 0.0.0.0，开发环境默认 127.0.0.1
     bind_host = os.environ.get("XMEDIA_STUDIO_BIND_HOST", "127.0.0.1")
@@ -1178,10 +1180,33 @@ def serve(contract_path, spec_path, port, no_sfx, home=False):
     else:
         print(f"xmedia Studio (Home): http://{display_host}:{port}  "
               "Ctrl+C 退出")
+
+    def _request_shutdown(*_args):
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    if hasattr(signal, "SIGTERM"):
+        try:
+            signal.signal(signal.SIGTERM, _request_shutdown)
+        except ValueError:
+            pass
+
+    parent_raw = os.environ.get("XMEDIA_STUDIO_PARENT_PID", "").strip()
+    if parent_raw.isdigit():
+        parent_pid = int(parent_raw)
+        def _watch_parent():
+            while True:
+                time.sleep(2.0)
+                if os.getppid() != parent_pid:
+                    httpd.shutdown()
+                    return
+        threading.Thread(target=_watch_parent, daemon=True).start()
+
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nxmedia Studio: 已退出")
+    finally:
+        httpd.server_close()
     return 0
 
 
