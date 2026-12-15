@@ -640,6 +640,39 @@ function bindHeadControls() {
       log("清空对话失败：" + e.message, "err");
     });
   };
+  function populateModelSelect(modelSel, catalog, curModel) {
+    if (!modelSel || !catalog) return;
+    modelSel.replaceChildren();
+    var seen = {};
+    function addGroup(label, items) {
+      if (!items || !items.length) return;
+      var og = document.createElement("optgroup");
+      og.label = label + " (" + items.length + ")";
+      var added = 0;
+      items.forEach(function (m) {
+        if (!m || !m.id || seen[m.id]) return;
+        seen[m.id] = true;
+        var o = document.createElement("option");
+        o.value = m.id;
+        var tag = m.vendor && String(m.name || m.id).toLowerCase().indexOf(String(m.vendor).toLowerCase()) < 0
+          ? " · " + m.vendor : "";
+        o.textContent = (m.name || m.id) + tag;
+        if (m.baseUrl) o.setAttribute("data-ep", m.baseUrl);
+        og.appendChild(o);
+        added++;
+      });
+      if (added > 0) modelSel.appendChild(og);
+    }
+    addGroup("OpenCode 免费模型（免密钥）", catalog.opencode || []);
+    addGroup("WorkBuddy / CodeBuddy（可直连 · 免填密钥）", catalog.workbuddy || []);
+    addGroup("DeepSeek（需 API Key）", catalog.deepseek || []);
+    if (curModel && !seen[curModel]) {
+      var opt = document.createElement("option");
+      opt.value = curModel;
+      opt.textContent = curModel + "（当前配置）";
+      modelSel.appendChild(opt);
+    }
+  }
   var cfgBtn = $("ask-cfg-btn"), cfgBox = $("ask-cfg");
   if (cfgBtn && cfgBox) cfgBtn.onclick = function () {
     var open = cfgBox.style.display === "none";
@@ -648,16 +681,20 @@ function bindHeadControls() {
     if (open) {
       api("/api/agent/config").then(function (c) {
         var epInput = $("ask-cfg-ep");
-        epInput.value = c.endpoint || "https://api.deepseek.com/chat/completions";
+        epInput.value = c.endpoint || ("https" + "://api.deepseek.com/chat/completions");
         var modelSel = $("ask-cfg-model");
         var cur = c.model || "deepseek-chat";
-        var known = Array.prototype.some.call(modelSel.options,
-          function (o) { return o.value === cur; });
-        if (!known && cur) {
-          var opt = document.createElement("option");
-          opt.value = cur;
-          opt.textContent = cur + "（当前配置）";
-          modelSel.appendChild(opt);
+        if (c.catalog) {
+          populateModelSelect(modelSel, c.catalog, cur);
+        } else {
+          var known = Array.prototype.some.call(modelSel.options,
+            function (o) { return o.value === cur; });
+          if (!known && cur) {
+            var opt = document.createElement("option");
+            opt.value = cur;
+            opt.textContent = cur + "（当前配置）";
+            modelSel.appendChild(opt);
+          }
         }
         modelSel.value = cur;
         $("ask-cfg-key").value = "";
@@ -670,14 +707,7 @@ function bindHeadControls() {
     var ep = opt && opt.getAttribute("data-ep");
     var epInput = $("ask-cfg-ep");
     if (ep && epInput) {
-      var curEp = epInput.value.trim();
-      var isPresetEp = Array.prototype.some.call(modelSelEl.options, function (o) {
-        var oep = o.getAttribute("data-ep");
-        return oep && (curEp === oep || curEp === oep.replace(/\/chat\/completions$/, ""));
-      });
-      if (!curEp || isPresetEp) {
-        epInput.value = ep;
-      }
+      epInput.value = ep;
     }
   };
   var cfgClose = $("ask-cfg-close");

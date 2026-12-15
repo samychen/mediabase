@@ -1576,7 +1576,7 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     msgEl.style.color = "";
     try {
       const res = await call2("agent.test", {
-        ...baseUrl ? { baseUrl } : {},
+        baseUrl,
         ...model ? { model } : {},
         ...apiKey ? { apiKey } : {}
       });

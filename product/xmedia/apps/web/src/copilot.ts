@@ -1744,7 +1744,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
     msgEl.style.color = ''
     try {
       const res = await call<{ ok?: boolean; latencyMs?: number; model?: string }>('agent.test', {
-        ...(baseUrl ? { baseUrl } : {}),
+        baseUrl,
         ...(model ? { model } : {}),
         ...(apiKey ? { apiKey } : {}),
       })

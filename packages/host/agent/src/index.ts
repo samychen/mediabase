@@ -14,7 +14,8 @@
 // the returned `thread` — the client owns the thread, like every other piece
 // of UI state.
 
-import { join } from 'node:path'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import type {
@@ -429,8 +430,15 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
       settings.get('llm.key'), settings.get('llm.base'), settings.get('llm.model'), settings.get('llm.vision'),
     ])
     const s = (v: unknown): string => (typeof v === 'string' ? v : '')
-    const model = (overrideModel?.trim() || s(storedModel) || config.model).trim()
-    let baseUrl = (overrideBase?.trim() || s(storedBase)).trim()
+    const storedM = s(storedModel).trim()
+    const model = (overrideModel?.trim() || storedM || config.model).trim()
+    // Do NOT leak storedBase from a previously saved model when testing a
+    // different overrideModel or when the caller explicitly passes baseUrl=''.
+    const hasOverrideBase = overrideBase !== undefined
+    const modelChanged = Boolean(overrideModel?.trim()) && overrideModel!.trim() !== storedM
+    let baseUrl = hasOverrideBase
+      ? overrideBase.trim()
+      : (modelChanged ? '' : s(storedBase).trim())
     if (!baseUrl && model && model !== config.model) {
       baseUrl = await lookupScannedBaseUrl(model)
     }
@@ -452,6 +460,11 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
     if (!scheme && !isOpenCodeHttp && !implicitWorkBuddy) return { cli: null, explicit: false }
     const clis = await detectLocalClis()
     if (isOpenCodeHttp) {
+      // Only route OpenCode free models through opencode CLI; non-OpenCode
+      // models (e.g. WorkBuddy's `hy4-flash`) fail with `Model unavailable`.
+      if (!isOpenCodeFreeModel(model) && !/^opencode\//i.test(model)) {
+        return { cli: null, explicit: false }
+      }
       const oc = clis.find((c) => c.id === 'opencode') ?? null
       return { cli: oc, explicit: false }
     }
@@ -892,11 +905,19 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         const cur = await resolveLLM()
         const endpoint = p.endpoint?.trim() || (cur.baseUrl !== config.baseUrl ? cur.baseUrl : '')
         const apiKey = p.apiKey?.trim() || cur.apiKey
-        return scanAllModels({
+        const result = await scanAllModels({
           ...(workbuddyGatewayFromEnv() ? { workbuddyGateway: workbuddyGatewayFromEnv() } : {}),
           ...(endpoint ? { endpoint } : {}),
           ...(apiKey ? { apiKey } : {}),
         })
+        // Persist metadata-only catalog snapshot so Xmedia Studio shares the
+        // exact same model dropdown list as Xmedia Host Copilot.
+        try {
+          const catDir = dirname(store.memoryFile)
+          await mkdir(catDir, { recursive: true })
+          await writeFile(join(catDir, 'model-catalog.json'), JSON.stringify(result, null, 2), 'utf8')
+        } catch { /* non-fatal */ }
+        return result
       },
     }),
     ctx.api.register({

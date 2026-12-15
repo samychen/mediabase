@@ -342,6 +342,9 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
     try {
       const sharedModel = await resolveSharedModel()
       if (disposed) return
+      // Keep ~/.xmedia/model-catalog.json fresh so Studio's model selector
+      // matches Xmedia Copilot's scanned catalog.
+      void ctx.api.call('agent.models.scan', {}).catch(() => {})
       manualStopped = false
       launch(sharedModel)
     } finally {
