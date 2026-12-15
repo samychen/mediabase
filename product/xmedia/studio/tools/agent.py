@@ -211,6 +211,134 @@ def _list_media_files(spec_dir):
     return out
 
 
+def _find_opencode_bin():
+    """Find local `opencode` CLI binary using the same search paths as @mediabase/agent."""
+    import shutil
+    found = shutil.which("opencode")
+    if found:
+        return found
+    home = os.path.expanduser("~")
+    candidates = [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        os.path.join(home, ".opencode", "bin"),
+        os.path.join(home, ".local", "bin"),
+        os.path.join(home, ".npm-global", "bin"),
+        os.path.join(home, ".volta", "bin"),
+        os.path.join(home, ".pnpm"),
+        os.path.join(home, "Library", "pnpm"),
+    ]
+    nvm_root = os.path.join(home, ".nvm", "versions", "node")
+    if os.path.isdir(nvm_root):
+        try:
+            for ver in sorted(os.listdir(nvm_root), reverse=True):
+                candidates.append(os.path.join(nvm_root, ver, "bin"))
+        except OSError:
+            pass
+    for d in candidates:
+        p = os.path.join(d, "opencode")
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def _call_opencode_cli_text(messages, model, timeout=90, on_delta=None,
+                            should_cancel=None):
+    """Run an OpenCode free model via local authenticated `opencode` CLI
+    (OpenCode's public HTTP endpoint returns 403 without a CLI/Zen session)."""
+    import subprocess
+    oc_bin = _find_opencode_bin()
+    if not oc_bin:
+        raise LlmUnavailable(
+            "OpenCode 免费模型需本机已登录 opencode CLI（公开 HTTP 端点会返回 403）")
+    parts = []
+    for m in messages:
+        role = str(m.get("role") or "user")
+        content = str(m.get("content") or "")
+        if role == "system":
+            parts.append(content)
+        elif role == "assistant":
+            parts.append(f"[助手]\n{content}")
+        else:
+            parts.append(f"[用户]\n{content}")
+    full_prompt = "\n\n".join(p for p in parts if p)
+    oc_model = model if "/" in model else f"opencode/{model}"
+    argv = [
+        oc_bin, "--standalone", "run",
+        "--format", "json",
+        "--archived",
+        "--auto",
+        "--model", oc_model,
+        full_prompt,
+    ]
+    env = dict(os.environ)
+    env["PATH"] = os.path.dirname(oc_bin) + os.pathsep + env.get("PATH", "")
+    proc = subprocess.Popen(
+        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", env=env)
+    texts = []
+    plain = []
+    err_msg = ""
+    try:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            if should_cancel is not None and should_cancel():
+                proc.terminate()
+                raise AgentCancelled("已取消本轮智能体执行")
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                plain.append(line)
+                continue
+            if not isinstance(ev, dict):
+                continue
+            et = ev.get("type")
+            if et == "text":
+                part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+                txt = part.get("text") if isinstance(part.get("text"), str) else (
+                    ev.get("text") if isinstance(ev.get("text"), str) else "")
+                if txt:
+                    texts.append(txt)
+                    if on_delta is not None:
+                        try:
+                            on_delta(txt)
+                        except Exception:
+                            pass
+            elif et == "error":
+                eobj = ev.get("error") if isinstance(ev.get("error"), dict) else {}
+                edata = eobj.get("data") if isinstance(eobj.get("data"), dict) else {}
+                err_msg = str(edata.get("message") or eobj.get("message") or
+                              ev.get("message") or "OpenCode CLI error")
+            elif et == "result" and isinstance(ev.get("result"), str):
+                texts.append(ev["result"])
+        rc = proc.wait(timeout=timeout)
+    except AgentCancelled:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        raise
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        raise LlmUnavailable(f"OpenCode CLI 调用超时（{timeout}s）")
+    stderr_txt = ""
+    try:
+        stderr_txt = (proc.stderr.read() if proc.stderr else "").strip()
+    except Exception:
+        pass
+    if err_msg:
+        raise LlmUnavailable(f"OpenCode CLI 调用失败：{err_msg}")
+    answer = ("".join(texts) or "\n".join(plain)).strip()
+    if rc != 0 and not answer:
+        raise LlmUnavailable(f"OpenCode CLI 退出码 {rc}：{stderr_txt[:240]}")
+    if not answer:
+        raise LlmUnavailable("OpenCode CLI 未返回内容")
+    return answer
+
+
 def _call_llm_json(messages, llm_config=None, timeout=90, temperature=0.35,
                    max_tokens=4096, on_delta=None, should_cancel=None):
     """通用 OpenAI 兼容 /chat/completions JSON 请求。
@@ -232,12 +360,6 @@ def _call_llm_json(messages, llm_config=None, timeout=90, temperature=0.35,
         "XMEDIA_LLM_BASE", "")).strip()
     if not endpoint:
         raise LlmUnavailable("未配置大模型接口地址")
-    # 端点语义归一：kit 约定 XMEDIA_LLM_ENDPOINT 是完整 /chat/completions
-    # 地址，而宿主 LLM_BASE 是 base URL（如 https://api.example.com/v1）。
-    # 模型设置公用 xmedia 模型时同一份配置要同时喂给宿主 agent（自动拼
-    # 路径）与 Studio（此处直接 POST）——不含路径时自动补全，两种形式都兼容。
-    if "chat/completions" not in endpoint:
-        endpoint = endpoint.rstrip("/") + "/chat/completions"
     key = str(cfg.get("api_key") or os.environ.get(
         "XMEDIA_LLM_API_KEY", "") or os.environ.get(
         "XMEDIA_LLM_KEY", "")).strip()
@@ -248,18 +370,49 @@ def _call_llm_json(messages, llm_config=None, timeout=90, temperature=0.35,
             "未配置模型名：请在 Studio「API 设置」选择模型，或设置 XMEDIA_LLM_MODEL"
             "（也可由宿主设置 llm.model 统一下发）")
 
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["Authorization"] = "Bearer " + key
-
-    def _parse(content):
+    def _parse(content, allow_plain_reply=False):
         # DeepSeek V4 思考模式会把 <think> 推理过程混在 content 里，先剥掉
         content = re.sub(r"<think>.*?</think>", "", content, flags=re.S)
         content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip())
         try:
             return json.loads(content)
         except json.JSONDecodeError as e:
+            # 容错提取最外层 JSON 对象（部分模型会在 JSON 前后附带说明）
+            s_idx = content.find("{")
+            e_idx = content.rfind("}")
+            if s_idx >= 0 and e_idx > s_idx:
+                try:
+                    return json.loads(content[s_idx:e_idx + 1])
+                except json.JSONDecodeError:
+                    pass
+            if allow_plain_reply and content.strip():
+                return {"reply": content.strip()}
             raise LlmUnavailable(f"LLM 未返回合法 JSON：{e}")
+
+    # OpenCode 免费模型无 API Key 时走本机已登录 opencode CLI（与宿主 @mediabase/agent 一致），
+    # 避免公开推理 HTTP 端点返回 403 Forbidden。
+    low_ep = endpoint.lower()
+    if not key and ("opencode.ai/inference" in low_ep or
+                    "opencode.ai/zen" in low_ep or
+                    low_ep.startswith("cli://opencode")):
+        cli_text = _call_opencode_cli_text(
+            messages, model=model, timeout=timeout,
+            on_delta=on_delta, should_cancel=should_cancel)
+        return _parse(cli_text, allow_plain_reply=True)
+
+    # 端点语义归一：kit 约定 XMEDIA_LLM_ENDPOINT 是完整 /chat/completions
+    # 地址，而宿主 LLM_BASE 是 base URL（如 api.example.com/v1）。
+    # 模型设置公用 xmedia 模型时同一份配置要同时喂给宿主 agent（自动拼
+    # 路径）与 Studio（此处直接 POST）——不含路径时自动补全，两种形式都兼容。
+    if "chat/completions" not in endpoint:
+        endpoint = endpoint.rstrip("/") + "/chat/completions"
+
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "xmedia-studio/1.0",
+    }
+    if key:
+        headers["Authorization"] = "Bearer " + key
 
     if on_delta is not None:
         # SSE 流式: stream=True 逐 delta 实时回调
