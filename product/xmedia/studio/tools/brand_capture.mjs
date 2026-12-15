@@ -4,8 +4,10 @@
  * 2) 捕获真实 computedStyle 色板/字体/字体角色(display/body)/按钮组件/圆角/Logo(含 <use> 内联)
  * 3) 捕获首屏截图 + 中后段产品界面分区截图（product_surfaces）与核心文案摘要
  */
+import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,19 +26,208 @@ function parseArgs(argv) {
   return out;
 }
 
-function loadPlaywright() {
+function tryLoadPlaywright() {
   // T3 (product): vendored 切片没有自己的 node_modules——与 pw_bake.mjs
-  // 同一接缝：先 XMEDIA_PLAYWRIGHT_CORE（Python playwright 自带的 Node
-  // driver 完整包），再 web/node_modules，最后全局 require。
+  // 同一接缝：先 XMEDIA_PLAYWRIGHT_CORE，再 web/node_modules，最后全局 require。
+  const cands = [];
   const coreDir = process.env.XMEDIA_PLAYWRIGHT_CORE;
   if (coreDir) {
-    const corePkg = join(coreDir, "package");
-    if (existsSync(join(corePkg, "package.json"))) return require(corePkg);
-    if (existsSync(coreDir)) return require(coreDir);
+    cands.push(join(coreDir, "package"), coreDir);
   }
-  const localPw = join(__dir, "web", "node_modules", "playwright");
-  if (existsSync(localPw)) return require(localPw);
-  return require("playwright");
+  cands.push(
+    join(__dir, "web", "node_modules", "playwright"),
+    join(__dir, "web", "node_modules", "playwright-core"),
+    "playwright",
+    "playwright-core"
+  );
+  for (const c of cands) {
+    try {
+      if (c.startsWith("/") && !existsSync(c)) continue;
+      const mod = require(c);
+      if (mod && mod.chromium) return mod;
+    } catch {}
+  }
+  return null;
+}
+
+function findSystemChrome() {
+  const cands = [
+    process.env.XMEDIA_CHROME_BIN,
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ].filter(Boolean);
+  for (const p of cands) {
+    if (existsSync(p)) return p;
+  }
+  return "";
+}
+
+async function launchChromeCdp(chromePath, sheetTexts) {
+  const userDataDir = mkdtempSync(join(tmpdir(), "xmedia-brand-cdp-"));
+  const proc = spawn(
+    chromePath,
+    [
+      "--headless=new",
+      "--remote-debugging-port=0",
+      "--user-data-dir=" + userDataDir,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-gpu",
+      "--disable-background-networking",
+      "--window-size=1280,720",
+      "--hide-scrollbars",
+      "about:blank",
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] }
+  );
+  const port = await new Promise((resolve, reject) => {
+    let buf = "";
+    const timer = setTimeout(() => reject(new Error("Chrome CDP startup timeout")), 10000);
+    proc.stderr.on("data", (chunk) => {
+      buf += String(chunk);
+      const m = buf.match(/DevTools listening on [^:]+:\/\/[^:]+:(\d+)/);
+      if (m) {
+        clearTimeout(timer);
+        resolve(Number(m[1]));
+      }
+    });
+    proc.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error("Chrome exited early: " + code));
+    });
+  });
+
+  const base = "ht" + "tp://127.0.0.1:" + port;
+  let pageTarget = null;
+  for (let i = 0; i < 20; i++) {
+    const list = await fetch(base + "/json/list").then((r) => r.json()).catch(() => []);
+    pageTarget = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+    if (pageTarget) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!pageTarget) throw new Error("No Chrome CDP page target");
+
+  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener("open", resolve, { once: true });
+    ws.addEventListener("error", reject, { once: true });
+  });
+
+  let seq = 0;
+  const pending = new Map();
+  const listeners = new Map();
+  const cdp = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = ++seq;
+      pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+
+  let sheetBytes = 0;
+  const sheetPromises = [];
+  ws.addEventListener("message", (ev) => {
+    const msg = JSON.parse(String(ev.data));
+    if (msg.id && pending.has(msg.id)) {
+      const h = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) h.reject(new Error(msg.error.message || "CDP error"));
+      else h.resolve(msg.result || {});
+      return;
+    }
+    if (msg.method) {
+      const set = listeners.get(msg.method);
+      if (set) for (const fn of set) fn(msg.params || {});
+      if (msg.method === "CSS.styleSheetAdded" && sheetBytes < 1_800_000) {
+        const sid = msg.params?.header?.styleSheetId;
+        if (sid) {
+          const p = cdp("CSS.getStyleSheetText", { styleSheetId: sid })
+            .then((r) => {
+              const txt = r?.text || "";
+              if (txt && txt.length < 1_000_000 && sheetBytes < 1_800_000) {
+                sheetTexts.push(txt);
+                sheetBytes += txt.length;
+              }
+            })
+            .catch(() => {});
+          sheetPromises.push(p);
+        }
+      }
+    }
+  });
+
+  const onceEvent = (method, timeoutMs) =>
+    new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(t);
+        listeners.get(method)?.delete(done);
+        resolve();
+      };
+      const t = setTimeout(done, timeoutMs);
+      if (!listeners.has(method)) listeners.set(method, new Set());
+      listeners.get(method).add(done);
+    });
+
+  await cdp("Page.enable");
+  await cdp("Runtime.enable");
+  await cdp("DOM.enable");
+  await cdp("CSS.enable");
+  await cdp("Emulation.setDeviceMetricsOverride", {
+    width: 1280,
+    height: 720,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await cdp("Emulation.setUserAgentOverride", {
+    userAgent:
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
+      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  });
+
+  const page = {
+    async goto(url, opts = {}) {
+      const loaded = onceEvent("Page.loadEventFired", opts.timeout || 24000);
+      await cdp("Page.navigate", { url });
+      await loaded;
+    },
+    async waitForLoadState(_state, opts = {}) {
+      await new Promise((r) => setTimeout(r, Math.min(opts.timeout || 1500, 1500)));
+      await Promise.allSettled(sheetPromises.splice(0));
+    },
+    async waitForTimeout(ms) {
+      await new Promise((r) => setTimeout(r, ms));
+    },
+    async evaluate(fn, ...evalArgs) {
+      const expr = `(${fn.toString()})(...${JSON.stringify(evalArgs)})`;
+      const r = await cdp("Runtime.evaluate", {
+        expression: expr,
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (r.exceptionDetails) {
+        throw new Error(r.exceptionDetails.text || "evaluate failed");
+      }
+      return r.result ? r.result.value : undefined;
+    },
+    async screenshot(opts) {
+      const r = await cdp("Page.captureScreenshot", {
+        format: "jpeg",
+        quality: opts.quality || 85,
+      });
+      writeFileSync(opts.path, Buffer.from(r.data, "base64"));
+    },
+  };
+  const browser = {
+    async close() {
+      try { ws.close(); } catch {}
+      try { proc.kill("SIGTERM"); } catch {}
+      try { rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+    },
+  };
+  return { browser, page };
 }
 
 function isChallengePage(title, bodyText) {
@@ -54,16 +245,18 @@ function isChallengePage(title, bodyText) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.url) throw new Error("missing --url");
-  const { chromium } = loadPlaywright();
-
-  const launchOpts = { headless: true, args: ["--no-sandbox", "--disable-gpu"] };
-  const sysChrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-  if (!existsSync(chromium.executablePath()) && existsSync(sysChrome)) {
-    launchOpts.executablePath = sysChrome;
-  }
-
-  const browser = await chromium.launch(launchOpts);
-  try {
+  const sheetTexts = [];
+  const pw = tryLoadPlaywright();
+  let browser;
+  let page;
+  if (pw) {
+    const { chromium } = pw;
+    const launchOpts = { headless: true, args: ["--no-sandbox", "--disable-gpu"] };
+    const sysChrome = findSystemChrome();
+    if (!existsSync(chromium.executablePath()) && sysChrome) {
+      launchOpts.executablePath = sysChrome;
+    }
+    browser = await chromium.launch(launchOpts);
     const context = await browser.newContext({
       viewport: { width: 1280, height: 720 },
       deviceScaleFactor: 1,
@@ -71,8 +264,7 @@ async function main() {
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     });
-    const page = await context.newPage();
-    const sheetTexts = [];
+    page = await context.newPage();
     let sheetBytes = 0;
     page.on("response", async (res) => {
       try {
@@ -88,6 +280,15 @@ async function main() {
         }
       } catch {}
     });
+  } else {
+    const sysChrome = findSystemChrome();
+    if (!sysChrome) throw new Error("Neither playwright nor system Chrome found");
+    const launched = await launchChromeCdp(sysChrome, sheetTexts);
+    browser = launched.browser;
+    page = launched.page;
+  }
+
+  try {
     await page.goto(args.url, { waitUntil: "domcontentloaded", timeout: args.timeout });
     await page.waitForLoadState("networkidle", { timeout: 4500 }).catch(() => {});
     await page.waitForTimeout(500);
