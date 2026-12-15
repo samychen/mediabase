@@ -136,6 +136,8 @@ interface OpsAlertRuleView {
   nodePattern?: string
   durationMs?: number
   cooldownMs?: number
+  repeatIntervalMs?: number
+  remediationJobId?: string
 }
 
 interface OpsChannelView {
@@ -143,9 +145,58 @@ interface OpsChannelView {
   name: string
   type: string
   url: string
+  secret?: string
   enabled: boolean
   minSeverity?: string
   notifyOnResolve?: boolean
+}
+
+interface OpsAggregatedAlertView {
+  ruleId: string
+  title: string
+  severity: string
+  count: number
+  nodes: string[]
+  latestAt: number
+}
+
+interface OpsSecurityPolicyView {
+  defaultRole: 'viewer' | 'operator' | 'admin'
+  requireProdConfirmation: boolean
+}
+
+interface OpsStreamTelemetryView {
+  name: string
+  ready: boolean
+  sourceType?: string
+  tracks?: number
+  codecs?: string[]
+  readers?: number
+  bytesReceived?: number
+  bytesSent?: number
+  rxBitrateKbps?: number
+  txBitrateKbps?: number
+  disconnectCount?: number
+}
+
+interface TerminalOutputEvent {
+  sessionId: string
+  nodeId: string
+  type: 'stdout' | 'stderr' | 'exit' | 'denied' | 'error'
+  data?: string
+  code?: number | null
+  signal?: string | null
+  reason?: string
+  matchedRule?: string
+  message?: string
+}
+
+interface LogLineEvent {
+  followId: string
+  nodeId: string
+  type: 'line' | 'follow-started' | 'follow-ended' | 'error'
+  line?: string
+  error?: string
 }
 
 interface OpsSilenceView {
@@ -191,11 +242,9 @@ interface OpsAuditView {
   detail?: string
 }
 
-interface OpsExecResultView {
+interface OpsTerminalStartView {
+  sessionId?: string
   allowed?: boolean
-  stdout?: string
-  stderr?: string
-  exitCode?: number | null
   deniedReason?: string
   matchedRule?: string
 }
@@ -260,6 +309,15 @@ interface FsReadView {
   error?: string
 }
 
+interface FsWriteView {
+  ok?: boolean
+  filePath?: string
+  bytesWritten?: number
+  sha256?: string
+  backupPath?: string
+  error?: string
+}
+
 interface OpsLogTailView {
   ok?: boolean
   source?: string
@@ -304,6 +362,7 @@ const TIME_WINDOWS: Array<{ label: string; ms: number }> = [
   { label: '1h', ms: 60 * 60_000 },
   { label: '6h', ms: 6 * 3600_000 },
   { label: '24h', ms: 24 * 3600_000 },
+  { label: '7d', ms: 7 * 24 * 3600_000 },
 ]
 
 const esc = (value: unknown): string =>
@@ -349,6 +408,17 @@ const fmtUptime = (sec?: number): string => {
   const h = Math.floor((sec % 86400) / 3600)
   const m = Math.floor((sec % 3600) / 60)
   return d > 0 ? `${d}d ${h}h ${m}m` : `${h}h ${m}m`
+}
+
+const fileToBase64 = async (file: File): Promise<string> => {
+  const buf = await file.arrayBuffer()
+  const bytes = new Uint8Array(buf)
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
 }
 
 function renderSparklineSvg(
@@ -413,7 +483,7 @@ const plugin: UiPanelDef = {
   icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
 
   mount(el, ctx) {
-    const { call, show } = ctx
+    const { call, show, on } = ctx
 
     let selectedNodeId = ''
     let nodeFilter = 'all'
@@ -426,6 +496,7 @@ const plugin: UiPanelDef = {
     let lastMetrics: Record<string, OpsMetricView> = {}
     let lastHistory: OpsMetricView[] = []
     let lastAlerts: OpsAlertView[] = []
+    let lastAggregatedAlerts: OpsAggregatedAlertView[] = []
     let lastRules: OpsAlertRuleView[] = []
     let lastChannels: OpsChannelView[] = []
     let lastSilences: OpsSilenceView[] = []
@@ -433,19 +504,25 @@ const plugin: UiPanelDef = {
     let lastJobRuns: OpsJobRunView[] = []
     let lastSynthetic: { targets: SyntheticTargetView[]; results: SyntheticResultView[] } = { targets: [], results: [] }
     let lastAudit: OpsAuditView[] = []
+    let lastPolicy: OpsSecurityPolicyView = { defaultRole: 'admin', requireProdConfirmation: true }
     let lastLogLines: string[] = []
     let fsCurrentDir = ''
     let fsParentDir: string | null = null
+    let fsEditingPath = ''
     let termCwdByNode: Record<string, string> = {}
     let cmdHistory: string[] = []
     let cmdHistIdx = -1
     let termTranscript: string[] = []
+    let activeTermSessionId = ''
+    let activeTermIsCdOnly = false
+    let activeTermCdStdout = ''
+    let activeLogFollowId = ''
     let timer: ReturnType<typeof setInterval> | null = null
 
     el.innerHTML = `
       <header class="view-head">
         <h1>运维监控中心（ops-core）</h1>
-        <p>全栈多节点可观测性与远程运维平台：主机/GPU/网络/磁盘时序趋势与 Prometheus 导出、进程与端口、容器与服务、远程文件浏览、多节点批量与定时作业、拨测与日志、状态化终端与全局 AI 健康巡检。</p>
+        <p>全栈多节点可观测性与远程运维平台：主机/GPU/音视频流/7天时序与原生 Prometheus 端点、进程与端口、容器与服务、远程文件编辑上传与一键 OTA、多节点批量与定时自愈作业、拨测与实时日志追踪、流式终端与 RBAC 审计。</p>
       </header>
 
       <div class="panel" id="ops-status-panel">
@@ -483,23 +560,26 @@ const plugin: UiPanelDef = {
             <button class="btn primary ops-tab-btn" data-tab="overview" type="button">概览与趋势</button>
             <button class="btn ops-tab-btn" data-tab="procs" type="button">进程与端口</button>
             <button class="btn ops-tab-btn" data-tab="services" type="button">容器与服务</button>
-            <button class="btn ops-tab-btn" data-tab="files" type="button">文件浏览</button>
+            <button class="btn ops-tab-btn" data-tab="files" type="button">文件管理</button>
             <button class="btn ops-tab-btn" data-tab="jobs" type="button">批量与任务</button>
             <button class="btn ops-tab-btn" data-tab="probes" type="button">拨测与日志</button>
-            <button class="btn ops-tab-btn" data-tab="terminal" type="button">终端与 AI 巡检</button>
-            <button class="btn ops-tab-btn" data-tab="alerts" type="button">告警与静默</button>
+            <button class="btn ops-tab-btn" data-tab="terminal" type="button">终端与审计</button>
+            <button class="btn ops-tab-btn" data-tab="alerts" type="button">告警与自愈</button>
           </div>
 
           <div class="ops-tab-pane" data-pane="overview">
             <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:6px">
-              <div style="display:flex;gap:6px;align-items:center">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
                 <span class="label">时间窗口：</span>
                 ${TIME_WINDOWS.map(
                   (tw, idx) =>
                     `<button class="btn ${idx === 0 ? 'primary' : ''} ops-win-btn" data-ms="${tw.ms}" type="button">${tw.label}</button>`,
                 ).join('')}
               </div>
-              <button id="ops-prom-export-btn" class="btn" type="button">导出 Prometheus 指标</button>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <span class="label" style="font-family:monospace;font-size:11px;padding:3px 6px;border-radius:4px;background:rgba(88,166,255,0.1)">Prometheus: GET /ops/metrics</span>
+                <button id="ops-prom-export-btn" class="btn" type="button">导出 Prometheus 指标</button>
+              </div>
             </div>
             <pre id="ops-prom-preview" style="display:none;margin:0 0 10px;padding:10px;max-height:200px;overflow:auto;font-size:11px;background:rgba(0,0,0,0.28);border-radius:6px"></pre>
             <div id="ops-charts-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;margin-bottom:12px"></div>
@@ -527,14 +607,24 @@ const plugin: UiPanelDef = {
           </div>
 
           <div class="ops-tab-pane" data-pane="files" style="display:none">
-            <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
+            <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center">
               <button id="ops-fs-up-btn" class="btn" type="button">上级目录</button>
               <input id="ops-fs-path-input" type="text" placeholder="输入绝对目录路径（留空默认主目录）" style="flex:1;min-width:220px;font-family:monospace" />
               <button id="ops-fs-go-btn" class="btn primary" type="button">浏览目录</button>
+              <input id="ops-fs-upload-input" type="file" style="display:none" />
+              <button id="ops-fs-upload-btn" class="btn" type="button">上传文件到当前目录</button>
             </div>
             <div id="ops-fs-list" style="overflow:auto;max-height:260px;margin-bottom:10px"></div>
-            <div id="ops-fs-preview-head" class="label" style="margin-bottom:4px;font-family:monospace"></div>
-            <pre id="ops-fs-preview" style="display:none;margin:0;padding:10px;max-height:260px;overflow:auto;font-size:11px;background:rgba(0,0,0,0.28);border-radius:6px"></pre>
+            <div id="ops-fs-editor-box" style="display:none;margin-top:8px">
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap">
+                <span id="ops-fs-preview-head" class="label" style="font-family:monospace"></span>
+                <div style="display:flex;gap:6px;align-items:center">
+                  <button id="ops-fs-save-btn" class="btn primary" type="button">保存文件（自动 .bak 备份）</button>
+                  <button id="ops-fs-close-btn" class="btn" type="button">关闭</button>
+                </div>
+              </div>
+              <textarea id="ops-fs-editor" rows="12" style="width:100%;box-sizing:border-box;padding:10px;font-family:monospace;font-size:12px;background:rgba(0,0,0,0.28);color:inherit;border:1px solid var(--xm-border,rgba(255,255,255,0.14));border-radius:6px;resize:vertical"></textarea>
+            </div>
           </div>
 
           <div class="ops-tab-pane" data-pane="jobs" style="display:none">
@@ -583,7 +673,7 @@ const plugin: UiPanelDef = {
             </div>
 
             <div style="border-top:1px solid var(--xm-border,rgba(255,255,255,0.1));padding-top:12px">
-              <strong style="font-size:13px;display:block;margin-bottom:8px">节点实时日志查看（安全受控）</strong>
+              <strong style="font-size:13px;display:block;margin-bottom:8px">节点实时日志查看与流式追踪（安全受控）</strong>
               <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
                 <select id="ops-log-source" style="width:120px">
                   <option value="system">系统日志</option>
@@ -594,8 +684,9 @@ const plugin: UiPanelDef = {
                 <input id="ops-log-filter" type="text" placeholder="关键字过滤" style="width:130px" />
                 <input id="ops-log-lines" type="number" value="100" min="10" max="500" style="width:72px" />
                 <button id="ops-log-fetch-btn" class="btn primary" type="button">拉取日志</button>
+                <button id="ops-log-follow-btn" class="btn" type="button">实时追踪 (Follow)</button>
               </div>
-              <pre id="ops-log-output" style="margin:0;padding:10px;max-height:280px;overflow:auto;font-size:11px;background:rgba(0,0,0,0.28);border-radius:6px">点击“拉取日志”查看选中节点的实时日志尾部。</pre>
+              <pre id="ops-log-output" style="margin:0;padding:10px;max-height:280px;overflow:auto;font-size:11px;background:rgba(0,0,0,0.28);border-radius:6px">点击“拉取日志”查看尾部，或选择文件 / journald 开启“实时追踪 (Follow)”。</pre>
             </div>
           </div>
 
@@ -608,22 +699,52 @@ const plugin: UiPanelDef = {
               <button class="btn ops-quick-cmd" data-cmd="df -h" type="button">df -h</button>
               <button class="btn ops-quick-cmd" data-cmd="pwd && ls -la" type="button">pwd &amp;&amp; ls</button>
               <button id="ops-term-clear-btn" class="btn" type="button">清空终端</button>
+              <label class="label" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;margin-left:auto">
+                <input id="ops-prod-confirm-cb" type="checkbox" /> 确认生产节点写/执行操作
+              </label>
             </div>
             <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
-              <input id="ops-cmd-input" type="text" value="uname -a" placeholder="输入诊断命令（支持 cd 路径跟踪、↑/↓ 历史记录、Enter 执行）…" style="flex:1;min-width:220px;font-family:monospace" />
+              <input id="ops-cmd-input" type="text" value="uname -a" placeholder="输入诊断命令（实时流式输出，支持 cd、Ctrl+C 中断、↑/↓ 历史）…" style="flex:1;min-width:220px;font-family:monospace" />
               <button id="ops-exec-btn" class="btn primary" type="button">执行命令</button>
+              <button id="ops-term-cancel-btn" class="btn" type="button" disabled>中断 (Ctrl+C)</button>
               <button id="ops-diag-btn" class="btn" type="button">单节点诊断包</button>
               <button id="ops-copilot-btn" class="btn" type="button">AI Copilot 分析</button>
               <button id="ops-inspect-btn" class="btn primary" type="button">全局健康巡检报告</button>
             </div>
-            <pre id="ops-exec-output" style="margin:0 0 10px;padding:10px;max-height:240px;overflow:auto;font-size:12px;background:rgba(0,0,0,0.32);border-radius:6px">就绪。选择在线节点后输入受控命令（支持 cd 切换会话目录）。</pre>
+            <pre id="ops-exec-output" style="margin:0 0 10px;padding:10px;max-height:240px;overflow:auto;font-size:12px;background:rgba(0,0,0,0.32);border-radius:6px">就绪。选择在线节点后输入受控命令（支持实时流式输出与中断）。</pre>
             <div id="ops-inspect-box" style="display:none;margin-bottom:12px;padding:10px;border-radius:6px;border:1px solid var(--xm-border,rgba(255,255,255,0.14));background:rgba(0,0,0,0.22)"></div>
             <pre id="ops-diag-output" style="margin:0 0 12px;padding:10px;max-height:200px;overflow:auto;display:none;font-size:11px;background:rgba(0,0,0,0.22);border-radius:6px"></pre>
-            <strong style="font-size:13px;display:block;margin-bottom:6px">最近操作审计日志 <span id="ops-audit-count" class="label"></span></strong>
+
+            <div style="border-top:1px solid var(--xm-border,rgba(255,255,255,0.1));padding-top:10px;margin-bottom:10px">
+              <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+                <strong style="font-size:13px">RBAC 权限与生产护栏：</strong>
+                <label class="label">默认角色
+                  <select id="ops-policy-role" style="margin-left:4px">
+                    <option value="admin">admin（完全控制）</option>
+                    <option value="operator">operator（运维执行）</option>
+                    <option value="viewer">viewer（仅只读观测）</option>
+                  </select>
+                </label>
+                <label class="label" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">
+                  <input id="ops-policy-prod-guard" type="checkbox" checked /> 生产节点（env=prod）二次确认保护
+                </label>
+                <button id="ops-policy-save-btn" class="btn" type="button">保存安全策略</button>
+              </div>
+            </div>
+
+            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
+              <strong style="font-size:13px">最近操作审计日志 <span id="ops-audit-count" class="label"></span></strong>
+              <div style="display:flex;gap:6px">
+                <button id="ops-audit-export-csv" class="btn" type="button">导出 CSV</button>
+                <button id="ops-audit-export-json" class="btn" type="button">导出 JSON</button>
+              </div>
+            </div>
             <div id="ops-audit-list" style="max-height:180px;overflow:auto;font-family:monospace;font-size:11px"></div>
           </div>
 
           <div class="ops-tab-pane" data-pane="alerts" style="display:none">
+            <div id="ops-alerts-agg-box" style="display:none;margin-bottom:10px;padding:8px 10px;border-radius:6px;border:1px solid rgba(248,81,73,0.4);background:rgba(248,81,73,0.08)"></div>
+
             <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
               <strong style="font-size:13px">告警事件 <span id="ops-alerts-count" class="label"></span></strong>
               <div style="display:flex;gap:6px">
@@ -647,10 +768,10 @@ const plugin: UiPanelDef = {
             </div>
 
             <div style="border-top:1px solid var(--xm-border,rgba(255,255,255,0.1));padding-top:12px;margin-bottom:14px">
-              <strong style="font-size:13px;display:block;margin-bottom:8px">自定义告警规则</strong>
+              <strong style="font-size:13px;display:block;margin-bottom:8px">自定义告警规则（支持自动自愈作业与重复提醒）</strong>
               <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
-                <input id="ops-rule-name" type="text" placeholder="规则名称" style="width:140px" />
-                <select id="ops-rule-metric" style="width:140px">
+                <input id="ops-rule-name" type="text" placeholder="规则名称" style="width:130px" />
+                <select id="ops-rule-metric" style="width:130px">
                   <option value="cpu">CPU %</option>
                   <option value="memory">内存 %</option>
                   <option value="disk">磁盘 %</option>
@@ -661,38 +782,41 @@ const plugin: UiPanelDef = {
                   <option value="tcp_established">TCP 连接数</option>
                   <option value="container_down">异常容器数</option>
                 </select>
-                <select id="ops-rule-op" style="width:65px">
+                <select id="ops-rule-op" style="width:62px">
                   <option value=">=">&gt;=</option>
                   <option value=">">&gt;</option>
                   <option value="<=">&lt;=</option>
                   <option value="<">&lt;</option>
                 </select>
-                <input id="ops-rule-threshold" type="number" value="85" style="width:76px" />
-                <select id="ops-rule-sev" style="width:96px">
+                <input id="ops-rule-threshold" type="number" value="85" style="width:68px" />
+                <select id="ops-rule-sev" style="width:92px">
                   <option value="warning">warning</option>
                   <option value="critical">critical</option>
                   <option value="info">info</option>
                 </select>
-                <input id="ops-rule-dur" type="number" value="0" title="持续秒数" placeholder="持续秒" style="width:76px" />
-                <input id="ops-rule-node" type="text" placeholder="节点匹配(可选)" style="width:120px" />
+                <input id="ops-rule-dur" type="number" value="0" title="持续秒数" placeholder="持续秒" style="width:68px" />
+                <input id="ops-rule-repeat" type="number" value="0" title="重复提醒间隔秒（0 表示不重复）" placeholder="重复秒" style="width:68px" />
+                <input id="ops-rule-remed" type="text" title="触发时自动执行的维护作业 ID" placeholder="自愈作业ID(可选)" style="width:120px;font-family:monospace" />
+                <input id="ops-rule-node" type="text" placeholder="节点匹配(可选)" style="width:110px" />
                 <button id="ops-rule-add-btn" class="btn primary" type="button">保存规则</button>
               </div>
               <div id="ops-rules-list"></div>
             </div>
 
             <div style="border-top:1px solid var(--xm-border,rgba(255,255,255,0.1));padding-top:12px">
-              <strong style="font-size:13px;display:block;margin-bottom:8px">告警通知渠道（飞书 / 钉钉 / 企业微信 / Slack / Webhook）</strong>
+              <strong style="font-size:13px;display:block;margin-bottom:8px">告警通知渠道（飞书 / 钉钉支持 HMAC 加签 / 企业微信 / Slack / Webhook）</strong>
               <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
-                <input id="ops-ch-name" type="text" placeholder="渠道名称" style="width:130px" />
-                <select id="ops-ch-type" style="width:110px">
+                <input id="ops-ch-name" type="text" placeholder="渠道名称" style="width:120px" />
+                <select id="ops-ch-type" style="width:105px">
                   <option value="feishu">飞书机器人</option>
                   <option value="dingtalk">钉钉机器人</option>
                   <option value="wecom">企业微信</option>
                   <option value="slack">Slack</option>
                   <option value="webhook">通用 Webhook</option>
                 </select>
-                <input id="ops-ch-url" type="text" placeholder="Webhook URL" style="flex:1;min-width:220px;font-family:monospace" />
-                <select id="ops-ch-sev" style="width:96px">
+                <input id="ops-ch-url" type="text" placeholder="Webhook URL" style="flex:1;min-width:200px;font-family:monospace" />
+                <input id="ops-ch-secret" type="password" placeholder="HMAC 加签密钥(可选)" style="width:150px;font-family:monospace" />
+                <select id="ops-ch-sev" style="width:94px">
                   <option value="warning">>= warning</option>
                   <option value="critical">仅 critical</option>
                   <option value="info">全部级别</option>
@@ -706,6 +830,8 @@ const plugin: UiPanelDef = {
       </div>`
 
     const $id = <T extends HTMLElement = HTMLElement>(id: string): T => el.querySelector('#' + id)!
+
+    const getConfirmProd = (): boolean => Boolean($id<HTMLInputElement>('ops-prod-confirm-cb')?.checked)
 
     const switchTab = (tab: DetailTab): void => {
       el.querySelectorAll<HTMLButtonElement>('.ops-tab-btn').forEach((btn) => {
@@ -750,7 +876,7 @@ const plugin: UiPanelDef = {
         kpiCard('触发中告警', String(firingCount), firingCount > 0 ? '#f85149' : '#3fb950'),
         kpiCard('拨测健康', synResults.length > 0 ? `${synOk} / ${synResults.length}` : '未配置', synOk === synResults.length ? '#3fb950' : '#d29922'),
         kpiCard('活跃流 / 观众', `${totalStreams} / ${totalReaders}`, '#58a6ff'),
-        kpiCard('作业 / 静默期', `${lastJobs.length} / ${lastSilences.length}`),
+        kpiCard('作业 / 角色', `${lastJobs.length} / ${lastPolicy.defaultRole}`),
       ].join('')
     }
 
@@ -788,21 +914,49 @@ const plugin: UiPanelDef = {
 
     const openOtaEditor = (node: OpsNodeView): void => {
       const box = $id('ops-node-editor-box')
+      const isProd = node.labels?.env === 'prod'
       box.style.display = ''
       box.innerHTML = `
-        <div style="display:grid;gap:6px">
-          <strong>在线 OTA 原子更新（${esc(node.nodeId)} · 当前版本 ${esc(node.version)}）</strong>
+        <div style="display:grid;gap:8px">
+          <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+            <strong>在线 OTA 原子更新（${esc(node.nodeId)} · 当前版本 ${esc(node.version)}${isProd ? ' · 生产节点' : ''}）</strong>
+            <div style="display:flex;gap:8px;align-items:center">
+              ${isProd ? `<label class="label" style="display:inline-flex;align-items:center;gap:4px;color:#f85149"><input id="ops-ota-prod-confirm" type="checkbox" /> 确认变更生产节点</label>` : ''}
+              <button id="ops-ota-cancel-btn" class="btn" type="button">取消</button>
+            </div>
+          </div>
           <div class="row" style="gap:6px;flex-wrap:wrap">
             <input id="ops-ota-ver" type="text" placeholder="目标版本号（如 0.2.0）" style="width:150px" />
-            <input id="ops-ota-target" type="text" placeholder="目标二进制/包路径" style="flex:1;min-width:180px;font-family:monospace" />
-            <input id="ops-ota-cand" type="text" placeholder="候选新版本文件路径" style="flex:1;min-width:180px;font-family:monospace" />
+            <input id="ops-ota-target" type="text" placeholder="远程目标二进制/包路径" style="flex:1;min-width:200px;font-family:monospace" />
+            <input id="ops-ota-file" type="file" style="max-width:220px" />
+            <button id="ops-ota-upload-btn" class="btn primary" type="button">本地上传并 OTA</button>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <input id="ops-ota-cand" type="text" placeholder="或填写远程已有候选文件路径" style="flex:1;min-width:180px;font-family:monospace" />
             <input id="ops-ota-sha" type="text" placeholder="期望 SHA-256 摘要" style="flex:1;min-width:220px;font-family:monospace" />
-            <button id="ops-ota-apply-btn" class="btn primary" type="button">下发更新</button>
-            <button id="ops-ota-cancel-btn" class="btn" type="button">取消</button>
+            <button id="ops-ota-apply-btn" class="btn" type="button">按远程路径 OTA</button>
           </div>
         </div>`
       $id('ops-ota-cancel-btn').addEventListener('click', () => {
         box.style.display = 'none'
+      })
+      $id('ops-ota-upload-btn').addEventListener('click', async () => {
+        const targetVersion = $id<HTMLInputElement>('ops-ota-ver').value.trim() || 'latest'
+        const targetPath = $id<HTMLInputElement>('ops-ota-target').value.trim()
+        const file = $id<HTMLInputElement>('ops-ota-file').files?.[0]
+        if (!targetPath || !file) return
+        const confirmProd = isProd ? Boolean($id<HTMLInputElement>('ops-ota-prod-confirm')?.checked) : false
+        const contentBase64 = await fileToBase64(file)
+        const res = await call('ops.nodes.otaUpload', {
+          nodeId: node.nodeId,
+          targetPath,
+          contentBase64,
+          targetVersion,
+          confirmProd,
+        })
+        show(res)
+        box.style.display = 'none'
+        await refresh()
       })
       $id('ops-ota-apply-btn').addEventListener('click', async () => {
         const targetVersion = $id<HTMLInputElement>('ops-ota-ver').value.trim()
@@ -810,12 +964,14 @@ const plugin: UiPanelDef = {
         const candidatePath = $id<HTMLInputElement>('ops-ota-cand').value.trim()
         const expectedSha256 = $id<HTMLInputElement>('ops-ota-sha').value.trim()
         if (!targetPath || !candidatePath || !expectedSha256) return
+        const confirmProd = isProd ? Boolean($id<HTMLInputElement>('ops-ota-prod-confirm')?.checked) : false
         const res = await call('ops.nodes.ota', {
           nodeId: node.nodeId,
           targetPath,
           candidatePath,
           expectedSha256,
           targetVersion: targetVersion || 'latest',
+          confirmProd,
         })
         show(res)
         box.style.display = 'none'
@@ -887,7 +1043,9 @@ const plugin: UiPanelDef = {
           const labelsHtml = Object.entries(n.labels ?? {})
             .map(
               ([k, v]) =>
-                `<span style="display:inline-block;padding:1px 5px;border-radius:3px;margin-right:4px;font-size:10px;background:rgba(88,166,255,0.14);color:#79c0ff">${esc(k)}=${esc(v)}</span>`,
+                `<span style="display:inline-block;padding:1px 5px;border-radius:3px;margin-right:4px;font-size:10px;background:${
+                  k === 'env' && v === 'prod' ? 'rgba(248,81,73,0.2)' : 'rgba(88,166,255,0.14)'
+                };color:${k === 'env' && v === 'prod' ? '#ff7b72' : '#79c0ff'}">${esc(k)}=${esc(v)}</span>`,
             )
             .join('')
           const statusColor = n.status === 'online' ? '#3fb950' : n.status === 'offline' ? '#8b949e' : '#d29922'
@@ -1035,6 +1193,52 @@ const plugin: UiPanelDef = {
             ),
       ].join('')
 
+      let mediaHtml = ''
+      const mediaProbe = m.probes.find((p) => p.probe === 'xmedia-media')
+      if (mediaProbe?.metrics) {
+        let streams: OpsStreamTelemetryView[] = []
+        const rawStreams = mediaProbe.metrics['streamsJson']
+        if (typeof rawStreams === 'string' && rawStreams.trim()) {
+          try {
+            const parsed = JSON.parse(rawStreams)
+            if (Array.isArray(parsed)) streams = parsed as OpsStreamTelemetryView[]
+          } catch {
+            // ignore malformed JSON
+          }
+        }
+        const totalRxKbps = Number(mediaProbe.metrics['totalRxBitrateKbps'] ?? 0)
+        const totalTxKbps = Number(mediaProbe.metrics['totalTxBitrateKbps'] ?? 0)
+        const totalDisc = Number(mediaProbe.metrics['totalDisconnects'] ?? 0)
+        mediaHtml = `<div style="border:1px solid var(--xm-border,rgba(255,255,255,0.1));border-radius:6px;padding:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+            <strong style="font-size:13px">XMedia 音视频流实时遥测 (${streams.length} 路)</strong>
+            <span class="label" style="font-family:monospace;font-size:11px">总入码率 ${totalRxKbps.toFixed(1)} kbps · 总出码率 ${totalTxKbps.toFixed(1)} kbps · 累计断流 ${totalDisc} 次</span>
+          </div>
+          ${
+            streams.length === 0
+              ? '<div class="label">当前无活跃音视频流。</div>'
+              : `<table style="width:100%;border-collapse:collapse;font-family:monospace;font-size:12px">
+                  <thead><tr style="text-align:left;opacity:0.7"><th>流名称</th><th>状态</th><th>编码</th><th>观众</th><th>入码率</th><th>出码率</th><th>断流</th></tr></thead>
+                  <tbody>
+                    ${streams
+                      .map(
+                        (s) => `<tr style="border-top:1px solid rgba(255,255,255,0.06)">
+                          <td><strong>${esc(s.name)}</strong></td>
+                          <td style="color:${s.ready ? '#3fb950' : '#d29922'}">${s.ready ? 'READY' : 'IDLE'}</td>
+                          <td class="label">${esc(s.codecs?.join(',') || `${s.tracks ?? 0} tracks`)}</td>
+                          <td>${s.readers ?? 0}</td>
+                          <td>${(s.rxBitrateKbps ?? 0).toFixed(1)} kbps</td>
+                          <td>${(s.txBitrateKbps ?? 0).toFixed(1)} kbps</td>
+                          <td style="color:${(s.disconnectCount ?? 0) > 0 ? '#f85149' : 'inherit'}">${s.disconnectCount ?? 0}</td>
+                        </tr>`,
+                      )
+                      .join('')}
+                  </tbody>
+                </table>`
+          }
+        </div>`
+      }
+
       const disksHtml =
         m.disks.length > 0
           ? `<div style="border:1px solid var(--xm-border,rgba(255,255,255,0.1));border-radius:6px;padding:10px">
@@ -1108,7 +1312,7 @@ const plugin: UiPanelDef = {
             </div>`
           : ''
 
-      detailEl.innerHTML = [disksHtml, netHtml, gpuHtml].filter(Boolean).join('')
+      detailEl.innerHTML = [mediaHtml, disksHtml, netHtml, gpuHtml].filter(Boolean).join('')
     }
 
     const renderProcsAndPortsTab = (): void => {
@@ -1245,7 +1449,7 @@ const plugin: UiPanelDef = {
                   ${
                     e.isDir
                       ? `<button class="btn ops-fs-open-dir" data-path="${esc(e.path)}" type="button">进入</button>`
-                      : `<button class="btn ops-fs-preview-file" data-path="${esc(e.path)}" type="button">预览</button>
+                      : `<button class="btn ops-fs-preview-file" data-path="${esc(e.path)}" type="button">编辑 / 预览</button>
                          <button class="btn ops-fs-dl-file" data-path="${esc(e.path)}" data-name="${esc(e.name)}" type="button">下载</button>`
                   }
                 </td>
@@ -1261,14 +1465,21 @@ const plugin: UiPanelDef = {
       listEl.querySelectorAll<HTMLButtonElement>('.ops-fs-preview-file').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const fp = btn.dataset.path ?? ''
-          const pre = $id('ops-fs-preview')
-          $id('ops-fs-preview-head').textContent = `预览：${fp}`
-          pre.style.display = ''
-          pre.textContent = '读取中…'
+          const box = $id('ops-fs-editor-box')
+          const editor = $id<HTMLTextAreaElement>('ops-fs-editor')
+          fsEditingPath = fp
+          $id('ops-fs-preview-head').textContent = `编辑：${fp}`
+          box.style.display = ''
+          editor.value = '读取中…'
           const r = await call<FsReadView>('ops.fs.read', { nodeId: selectedNodeId, filePath: fp, encoding: 'utf8' })
-          if (r?.error) pre.textContent = `[RPC ERROR] ${r.error.message ?? ''}`
-          else if (!r.ok) pre.textContent = `[读取失败] ${r.error ?? ''}`
-          else pre.textContent = `${r.content ?? ''}${r.truncated ? '\n\n... (文件内容已截断，可点击下载获取完整内容)' : ''}`
+          if (r?.error) editor.value = `[RPC ERROR] ${r.error.message ?? ''}`
+          else if (!r.ok) editor.value = `[读取失败] ${r.error ?? ''}`
+          else {
+            editor.value = r.content ?? ''
+            if (r.truncated) {
+              $id('ops-fs-preview-head').textContent = `编辑（已截断，建议下载修改后上传）：${fp}`
+            }
+          }
         })
       })
       listEl.querySelectorAll<HTMLButtonElement>('.ops-fs-dl-file').forEach((btn) => {
@@ -1317,7 +1528,7 @@ const plugin: UiPanelDef = {
           .map(
             (j) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-top:1px solid rgba(255,255,255,0.06);font-family:monospace;font-size:12px;gap:8px;flex-wrap:wrap">
               <div>
-                <strong>${esc(j.name)}</strong> · <code>${esc(j.command)}</code>
+                <strong>${esc(j.name)}</strong> <span class="label">(${esc(j.id)})</span> · <code>${esc(j.command)}</code>
                 <span class="label"> [${j.intervalSec > 0 ? `每 ${j.intervalSec}s` : '手动 Playbook'} · 目标: ${j.targetNodes.length > 0 ? esc(j.targetNodes.join(',')) : '全部在线'}]</span>
                 ${j.lastRunAt ? `<span style="margin-left:6px;color:${j.lastOk ? '#3fb950' : '#f85149'}">上次 ${fmtTime(j.lastRunAt)} ${j.lastOk ? 'OK' : 'FAIL'}</span>` : ''}
               </div>
@@ -1414,6 +1625,21 @@ const plugin: UiPanelDef = {
     }
 
     const renderAlertsRulesChannelsTab = (): void => {
+      const aggBox = $id('ops-alerts-agg-box')
+      if (lastAggregatedAlerts.length === 0) {
+        aggBox.style.display = 'none'
+      } else {
+        aggBox.style.display = ''
+        aggBox.innerHTML = `<strong style="font-size:12px;color:#ff7b72">告警风暴聚合摘要（${lastAggregatedAlerts.length} 组触发中）：</strong>` +
+          lastAggregatedAlerts
+            .map(
+              (g) => `<div style="font-family:monospace;font-size:11px;margin-top:4px">
+                [${esc(g.severity)}] <strong>${esc(g.title)}</strong> × ${g.count}（涉及节点：${esc(g.nodes.join(', '))} · 最近 ${fmtTime(g.latestAt)}）
+              </div>`,
+            )
+            .join('')
+      }
+
       const container = $id('ops-alerts-list')
       $id('ops-alerts-count').textContent = `(${lastAlerts.length})`
       if (lastAlerts.length === 0) {
@@ -1486,7 +1712,7 @@ const plugin: UiPanelDef = {
             (r) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-top:1px solid rgba(255,255,255,0.06);font-family:monospace;font-size:12px">
               <div>
                 <strong>${esc(r.name)}</strong> · ${esc(r.metric)} ${esc(r.operator)} ${r.threshold}
-                <span class="label">[${esc(r.severity)}]${r.durationMs ? ` 持续 ${Math.round(r.durationMs / 1000)}s` : ''}${r.nodePattern ? ` 节点~${esc(r.nodePattern)}` : ''}</span>
+                <span class="label">[${esc(r.severity)}]${r.durationMs ? ` 持续 ${Math.round(r.durationMs / 1000)}s` : ''}${r.repeatIntervalMs ? ` 重复 ${Math.round(r.repeatIntervalMs / 1000)}s` : ''}${r.remediationJobId ? ` 自愈作业:${esc(r.remediationJobId)}` : ''}${r.nodePattern ? ` 节点~${esc(r.nodePattern)}` : ''}</span>
               </div>
               <button class="btn ops-rule-del" data-id="${esc(r.id)}" type="button">删除</button>
             </div>`,
@@ -1509,7 +1735,7 @@ const plugin: UiPanelDef = {
           .map(
             (c) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-top:1px solid rgba(255,255,255,0.06);font-family:monospace;font-size:12px;gap:8px;flex-wrap:wrap">
               <div>
-                <strong>${esc(c.name)}</strong> <span class="label">[${esc(c.type)} · >=${esc(c.minSeverity ?? 'warning')}]</span>
+                <strong>${esc(c.name)}</strong> <span class="label">[${esc(c.type)} · >=${esc(c.minSeverity ?? 'warning')}${c.secret ? ' · HMAC加签' : ''}]</span>
                 <div class="label" style="font-size:11px;word-break:break-all">${esc(c.url)}</div>
               </div>
               <div style="display:flex;gap:6px">
@@ -1556,6 +1782,11 @@ const plugin: UiPanelDef = {
         .join('')
     }
 
+    const renderPolicyControls = (): void => {
+      $id<HTMLSelectElement>('ops-policy-role').value = lastPolicy.defaultRole
+      $id<HTMLInputElement>('ops-policy-prod-guard').checked = Boolean(lastPolicy.requireProdConfirmation)
+    }
+
     const refreshHistoryAndDetail = async (): Promise<void> => {
       if (selectedNodeId) {
         const histRes = await call<OpsMetricView[]>('ops.metrics.history', {
@@ -1593,26 +1824,41 @@ const plugin: UiPanelDef = {
       $id('ops-gw-badge').textContent = `${statusRes.listening ? '● 网关在线' : '○ 网关启动中'} · 在线 ${statusRes.onlineCount ?? 0} / 总计 ${statusRes.totalCount ?? 0}`
       $id('ops-gw-addr').textContent = `${statusRes.tls ? 'tls' : 'tcp'}://${statusRes.host ?? '127.0.0.1'}:${statusRes.port ?? 9443}`
 
-      const [nodesRes, metricsRes, alertsRes, rulesRes, channelsRes, silRes, synRes, jobsRes, runsRes, auditRes] =
-        await Promise.all([
-          call<OpsNodeView[]>('ops.nodes.list'),
-          call<Record<string, OpsMetricView>>('ops.metrics.latest'),
-          call<OpsAlertView[]>(
-            'ops.alerts.list',
-            alertFilter === 'firing' ? { status: 'firing', limit: 50 } : { limit: 100 },
-          ),
-          call<OpsAlertRuleView[]>('ops.alerts.rules.list'),
-          call<OpsChannelView[]>('ops.alerts.channels.list'),
-          call<OpsSilenceView[]>('ops.alerts.silences.list', {}),
-          call<{ targets: SyntheticTargetView[]; results: SyntheticResultView[] }>('ops.synthetic.list'),
-          call<OpsJobView[]>('ops.jobs.list'),
-          call<OpsJobRunView[]>('ops.jobs.runs', { limit: 20 }),
-          call<OpsAuditView[]>('ops.audit.list', { limit: 30 }),
-        ])
+      const [
+        nodesRes,
+        metricsRes,
+        alertsRes,
+        aggRes,
+        rulesRes,
+        channelsRes,
+        silRes,
+        synRes,
+        jobsRes,
+        runsRes,
+        auditRes,
+        policyRes,
+      ] = await Promise.all([
+        call<OpsNodeView[]>('ops.nodes.list'),
+        call<Record<string, OpsMetricView>>('ops.metrics.latest'),
+        call<OpsAlertView[]>(
+          'ops.alerts.list',
+          alertFilter === 'firing' ? { status: 'firing', limit: 50 } : { limit: 100 },
+        ),
+        call<OpsAggregatedAlertView[]>('ops.alerts.aggregated', {}),
+        call<OpsAlertRuleView[]>('ops.alerts.rules.list'),
+        call<OpsChannelView[]>('ops.alerts.channels.list'),
+        call<OpsSilenceView[]>('ops.alerts.silences.list', {}),
+        call<{ targets: SyntheticTargetView[]; results: SyntheticResultView[] }>('ops.synthetic.list'),
+        call<OpsJobView[]>('ops.jobs.list'),
+        call<OpsJobRunView[]>('ops.jobs.runs', { limit: 20 }),
+        call<OpsAuditView[]>('ops.audit.list', { limit: 30 }),
+        call<OpsSecurityPolicyView>('ops.security.policy', {}),
+      ])
 
       lastNodes = Array.isArray(nodesRes) ? nodesRes : []
       lastMetrics = metricsRes && !metricsRes.error ? (metricsRes as Record<string, OpsMetricView>) : {}
       lastAlerts = Array.isArray(alertsRes) ? alertsRes : []
+      lastAggregatedAlerts = Array.isArray(aggRes) ? aggRes : []
       lastRules = Array.isArray(rulesRes) ? rulesRes : []
       lastChannels = Array.isArray(channelsRes) ? channelsRes : []
       lastSilences = Array.isArray(silRes) ? silRes : []
@@ -1623,6 +1869,12 @@ const plugin: UiPanelDef = {
       lastJobs = Array.isArray(jobsRes) ? jobsRes : []
       lastJobRuns = Array.isArray(runsRes) ? runsRes : []
       lastAudit = Array.isArray(auditRes) ? auditRes : []
+      if (policyRes && !policyRes.error && policyRes.defaultRole) {
+        lastPolicy = {
+          defaultRole: policyRes.defaultRole,
+          requireProdConfirmation: Boolean(policyRes.requireProdConfirmation),
+        }
+      }
 
       renderNodes()
       renderKpis()
@@ -1630,8 +1882,73 @@ const plugin: UiPanelDef = {
       renderJobsTab()
       renderSyntheticTab()
       renderAlertsRulesChannelsTab()
+      renderPolicyControls()
       renderAudit()
     }
+
+    const offTerm = on<TerminalOutputEvent>('ops.terminal.output', (ev) => {
+      if (!ev || !activeTermSessionId || ev.sessionId !== activeTermSessionId) return
+      const outEl = $id('ops-exec-output')
+      if (ev.type === 'stdout' && ev.data) {
+        if (activeTermIsCdOnly) {
+          activeTermCdStdout += ev.data
+        } else {
+          termTranscript.push(ev.data.replace(/\r?\n$/, ''))
+        }
+      } else if (ev.type === 'stderr' && ev.data) {
+        termTranscript.push(`[stderr] ${ev.data.replace(/\r?\n$/, '')}`)
+      } else if (ev.type === 'denied') {
+        termTranscript.push(
+          `[命令已被安全策略拦截] ${ev.reason ?? 'blocked'}${ev.matchedRule ? ` (rule: ${ev.matchedRule})` : ''}`,
+        )
+        activeTermSessionId = ''
+        $id<HTMLButtonElement>('ops-term-cancel-btn').disabled = true
+      } else if (ev.type === 'error') {
+        termTranscript.push(`[错误] ${ev.message ?? 'unknown error'}`)
+        activeTermSessionId = ''
+        $id<HTMLButtonElement>('ops-term-cancel-btn').disabled = true
+      } else if (ev.type === 'exit') {
+        if (activeTermIsCdOnly && ev.code === 0 && activeTermCdStdout.trim()) {
+          const nextDir = activeTermCdStdout.trim().split('\n').pop()!.trim()
+          if (nextDir.startsWith('/')) {
+            termCwdByNode[ev.nodeId] = nextDir
+            updateCwdBadge()
+            termTranscript.push(`[cwd -> ${nextDir}]`)
+          }
+        } else {
+          termTranscript.push(`[exit ${String(ev.code ?? 0)}${ev.signal ? ` signal=${ev.signal}` : ''}]`)
+        }
+        activeTermSessionId = ''
+        activeTermIsCdOnly = false
+        activeTermCdStdout = ''
+        $id<HTMLButtonElement>('ops-term-cancel-btn').disabled = true
+      }
+      termTranscript = termTranscript.slice(-200)
+      outEl.textContent = termTranscript.join('\n')
+      outEl.scrollTop = outEl.scrollHeight
+    })
+
+    const offLog = on<LogLineEvent>('ops.logs.line', (ev) => {
+      if (!ev || !activeLogFollowId || ev.followId !== activeLogFollowId) return
+      const out = $id('ops-log-output')
+      if (ev.type === 'line' && ev.line !== undefined) {
+        lastLogLines.push(ev.line)
+        if (lastLogLines.length > 500) lastLogLines = lastLogLines.slice(-500)
+        out.textContent = lastLogLines.join('\n')
+        out.scrollTop = out.scrollHeight
+      } else if (ev.type === 'error') {
+        lastLogLines.push(`[追踪错误] ${ev.error ?? 'unknown'}`)
+        out.textContent = lastLogLines.join('\n')
+      } else if (ev.type === 'follow-ended') {
+        activeLogFollowId = ''
+        $id('ops-log-follow-btn').textContent = '实时追踪 (Follow)'
+        $id('ops-log-follow-btn').classList.remove('primary')
+      }
+    })
+
+    const offRemed = on<{ nodeId?: string; jobId?: string; ok?: boolean }>('ops.remediation', () => {
+      void refresh()
+    })
 
     $id('ops-refresh-btn').addEventListener('click', () => void refresh())
 
@@ -1692,6 +2009,48 @@ const plugin: UiPanelDef = {
     $id('ops-fs-up-btn').addEventListener('click', () => {
       if (fsParentDir) void loadFsDirectory(fsParentDir)
     })
+    $id('ops-fs-close-btn').addEventListener('click', () => {
+      fsEditingPath = ''
+      $id('ops-fs-editor-box').style.display = 'none'
+    })
+    $id('ops-fs-save-btn').addEventListener('click', async () => {
+      if (!selectedNodeId || !fsEditingPath) return
+      const content = $id<HTMLTextAreaElement>('ops-fs-editor').value
+      const res = await call<FsWriteView>('ops.fs.write', {
+        nodeId: selectedNodeId,
+        filePath: fsEditingPath,
+        content,
+        encoding: 'utf8',
+        createBackup: true,
+        confirmProd: getConfirmProd(),
+      })
+      show(res)
+      if (res && !res.error && res.ok) {
+        await loadFsDirectory(fsCurrentDir || undefined)
+      }
+    })
+    $id('ops-fs-upload-btn').addEventListener('click', () => {
+      $id<HTMLInputElement>('ops-fs-upload-input').click()
+    })
+    $id<HTMLInputElement>('ops-fs-upload-input').addEventListener('change', async (ev) => {
+      const input = ev.currentTarget as HTMLInputElement
+      const file = input.files?.[0]
+      if (!file || !selectedNodeId || !fsCurrentDir) return
+      const base64 = await fileToBase64(file)
+      const sep = fsCurrentDir.endsWith('/') ? '' : '/'
+      const targetPath = `${fsCurrentDir}${sep}${file.name}`
+      const res = await call<FsWriteView>('ops.fs.write', {
+        nodeId: selectedNodeId,
+        filePath: targetPath,
+        content: base64,
+        encoding: 'base64',
+        createBackup: true,
+        confirmProd: getConfirmProd(),
+      })
+      show(res)
+      input.value = ''
+      await loadFsDirectory(fsCurrentDir)
+    })
 
     $id('ops-batch-run-btn').addEventListener('click', async () => {
       const cmd = $id<HTMLInputElement>('ops-batch-cmd').value.trim()
@@ -1703,6 +2062,7 @@ const plugin: UiPanelDef = {
         command: cmd,
         targetNodes: checked,
         timeoutMs: 20_000,
+        confirmProd: getConfirmProd(),
       })
       show(res)
       if (!Array.isArray(res)) {
@@ -1799,6 +2159,46 @@ const plugin: UiPanelDef = {
       }
     })
 
+    $id('ops-log-follow-btn').addEventListener('click', async () => {
+      const btn = $id('ops-log-follow-btn')
+      const out = $id('ops-log-output')
+      if (activeLogFollowId) {
+        const fid = activeLogFollowId
+        activeLogFollowId = ''
+        btn.textContent = '实时追踪 (Follow)'
+        btn.classList.remove('primary')
+        await call('ops.logs.unfollow', { followId: fid })
+        return
+      }
+      if (!selectedNodeId) {
+        out.textContent = '请先选择一个在线节点。'
+        return
+      }
+      const rawSource = $id<HTMLSelectElement>('ops-log-source').value
+      const source = rawSource === 'journald' ? 'journald' : 'file'
+      const target = $id<HTMLInputElement>('ops-log-target').value.trim()
+      const filter = $id<HTMLInputElement>('ops-log-filter').value.trim()
+      if (!target) {
+        out.textContent = '开启实时追踪请填写日志文件路径或 systemd unit 名称。'
+        return
+      }
+      lastLogLines = [`[已开启实时追踪 ${selectedNodeId} (${source}: ${target})…]`]
+      out.textContent = lastLogLines.join('\n')
+      const res = await call<{ followId?: string }>('ops.logs.follow', {
+        nodeId: selectedNodeId,
+        source,
+        target,
+        ...(filter ? { filter } : {}),
+      })
+      if (res?.error || !res?.followId) {
+        out.textContent = `[开启追踪失败] ${res?.error?.message ?? 'unknown error'}`
+        return
+      }
+      activeLogFollowId = res.followId
+      btn.textContent = '停止追踪'
+      btn.classList.add('primary')
+    })
+
     const executeCommand = async (): Promise<void> => {
       const input = $id<HTMLInputElement>('ops-cmd-input')
       const cmd = input.value.trim()
@@ -1811,46 +2211,43 @@ const plugin: UiPanelDef = {
       cmdHistIdx = cmdHistory.length
       const curCwd = termCwdByNode[selectedNodeId]
       termTranscript.push(`[${fmtTime(Date.now())}] ${selectedNodeId}:${curCwd ?? '~'}$ ${cmd}`)
-      outEl.textContent = termTranscript.join('\n') + '\n…'
+      outEl.textContent = termTranscript.join('\n')
       outEl.scrollTop = outEl.scrollHeight
 
       const isCdOnly = /^cd(\s+.*)?$/.test(cmd)
       const actualCmd = isCdOnly ? `${cmd} && pwd` : cmd
+      activeTermIsCdOnly = isCdOnly
+      activeTermCdStdout = ''
 
-      const res = await call<OpsExecResultView>('ops.terminal.exec', {
+      const res = await call<OpsTerminalStartView>('ops.terminal.start', {
         nodeId: selectedNodeId,
         command: actualCmd,
         ...(curCwd ? { cwd: curCwd } : {}),
-        timeoutMs: 15_000,
+        timeoutMs: 60_000,
+        confirmProd: getConfirmProd(),
       })
       show(res)
       if (res?.error) {
         termTranscript.push(`[RPC ERROR] ${res.error.message ?? JSON.stringify(res.error)}`)
+        outEl.textContent = termTranscript.join('\n')
       } else if (res.allowed === false) {
         termTranscript.push(
           `[命令已被安全策略拦截] ${res.deniedReason ?? 'blocked'}${res.matchedRule ? ` (rule: ${res.matchedRule})` : ''}`,
         )
-      } else {
-        if (isCdOnly && res.exitCode === 0 && res.stdout?.trim()) {
-          const nextDir = res.stdout.trim().split('\n').pop()!.trim()
-          if (nextDir.startsWith('/')) {
-            termCwdByNode[selectedNodeId] = nextDir
-            updateCwdBadge()
-            termTranscript.push(`[cwd -> ${nextDir}]`)
-          }
-        } else {
-          if (res.stdout) termTranscript.push(res.stdout.trimEnd())
-          if (res.stderr) termTranscript.push(`[stderr]\n${res.stderr.trimEnd()}`)
-          termTranscript.push(`[exit ${String(res.exitCode ?? 0)}]`)
-        }
+        outEl.textContent = termTranscript.join('\n')
+      } else if (res.sessionId) {
+        activeTermSessionId = res.sessionId
+        $id<HTMLButtonElement>('ops-term-cancel-btn').disabled = false
       }
-      termTranscript = termTranscript.slice(-120)
-      outEl.textContent = termTranscript.join('\n')
       outEl.scrollTop = outEl.scrollHeight
-      await refresh()
     }
 
     $id('ops-exec-btn').addEventListener('click', () => void executeCommand())
+    $id('ops-term-cancel-btn').addEventListener('click', async () => {
+      if (!activeTermSessionId) return
+      const res = await call('ops.terminal.cancel', { sessionId: activeTermSessionId, signal: 'SIGINT' })
+      show(res)
+    })
     $id('ops-term-reset-cwd').addEventListener('click', () => {
       if (selectedNodeId) delete termCwdByNode[selectedNodeId]
       updateCwdBadge()
@@ -1881,6 +2278,37 @@ const plugin: UiPanelDef = {
         input.focus()
       })
     })
+
+    $id('ops-policy-save-btn').addEventListener('click', async () => {
+      const defaultRole = $id<HTMLSelectElement>('ops-policy-role').value as 'viewer' | 'operator' | 'admin'
+      const requireProdConfirmation = $id<HTMLInputElement>('ops-policy-prod-guard').checked
+      const res = await call<OpsSecurityPolicyView>('ops.security.policy', {
+        defaultRole,
+        requireProdConfirmation,
+      })
+      show(res)
+      await refresh()
+    })
+
+    const exportAudit = async (format: 'csv' | 'json'): Promise<void> => {
+      const res = await call<{ format?: string; content?: string }>('ops.audit.export', {
+        format,
+        limit: 500,
+      })
+      if (!res || res.error || !res.content) {
+        show(res)
+        return
+      }
+      const mime = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8'
+      const blob = new Blob([res.content], { type: mime })
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = `ops-audit-${Date.now()}.${format}`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+    }
+    $id('ops-audit-export-csv').addEventListener('click', () => void exportAudit('csv'))
+    $id('ops-audit-export-json').addEventListener('click', () => void exportAudit('json'))
 
     $id('ops-inspect-btn').addEventListener('click', async () => {
       const box = $id('ops-inspect-box')
@@ -1997,6 +2425,8 @@ const plugin: UiPanelDef = {
       const threshold = Number($id<HTMLInputElement>('ops-rule-threshold').value || 85)
       const severity = $id<HTMLSelectElement>('ops-rule-sev').value
       const durSec = Number($id<HTMLInputElement>('ops-rule-dur').value || 0)
+      const repeatSec = Number($id<HTMLInputElement>('ops-rule-repeat').value || 0)
+      const remediationJobId = $id<HTMLInputElement>('ops-rule-remed').value.trim()
       const nodePattern = $id<HTMLInputElement>('ops-rule-node').value.trim()
       const res = await call('ops.alerts.rules.upsert', {
         name: name || `${metric} ${operator} ${threshold}`,
@@ -2006,6 +2436,8 @@ const plugin: UiPanelDef = {
         threshold,
         severity,
         durationMs: Math.max(0, durSec * 1000),
+        ...(repeatSec > 0 ? { repeatIntervalMs: repeatSec * 1000 } : {}),
+        ...(remediationJobId ? { remediationJobId } : {}),
         ...(nodePattern ? { nodePattern } : {}),
       })
       show(res)
@@ -2016,12 +2448,14 @@ const plugin: UiPanelDef = {
       const name = $id<HTMLInputElement>('ops-ch-name').value.trim()
       const type = $id<HTMLSelectElement>('ops-ch-type').value
       const url = $id<HTMLInputElement>('ops-ch-url').value.trim()
+      const secret = $id<HTMLInputElement>('ops-ch-secret').value.trim()
       const minSeverity = $id<HTMLSelectElement>('ops-ch-sev').value
       if (!url) return
       const res = await call('ops.alerts.channels.upsert', {
         name: name || `${type} 通知`,
         type,
         url,
+        ...(secret ? { secret } : {}),
         enabled: true,
         minSeverity,
         notifyOnResolve: true,
@@ -2029,6 +2463,7 @@ const plugin: UiPanelDef = {
       show(res)
       $id<HTMLInputElement>('ops-ch-name').value = ''
       $id<HTMLInputElement>('ops-ch-url').value = ''
+      $id<HTMLInputElement>('ops-ch-secret').value = ''
       await refresh()
     })
 
@@ -2045,6 +2480,13 @@ const plugin: UiPanelDef = {
       if (timer !== null) {
         clearInterval(timer)
         timer = null
+      }
+      offTerm()
+      offLog()
+      offRemed()
+      if (activeLogFollowId) {
+        void call('ops.logs.unfollow', { followId: activeLogFollowId })
+        activeLogFollowId = ''
       }
     }
   },
