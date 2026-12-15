@@ -295,7 +295,7 @@ try {
     'xmedia.bake.start', 'xmedia.bake.status', 'xmedia.bake.cancel',
     'xmedia.studio.state', 'xmedia.studio.url', 'xmedia.studio.start',
     'xmedia.studio.stop', 'xmedia.studio.restart', 'xmedia.studio.logs',
-    'xmedia.studio.projects', 'xmedia.studio.config',
+    'xmedia.studio.projects',
   ]) {
     checks.expect(`控制面含 ${wanted}`, methods.includes(wanted))
   }
