@@ -155,6 +155,22 @@ const checks = checker()
       unitTest.includes('SplitBodyAcrossWrites') &&
       unitTest.includes('RejectsOversizedStash'))
   }
+
+  // Studio 前端产物新鲜度 + 前端单测 + 服务端 Python 冒烟门禁
+  const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
+  const runGate = (cmd, args) => spawnSync(cmd, args, { cwd: repoRoot, encoding: 'utf8' })
+  const webFresh = runGate(process.execPath, ['product/xmedia/scripts/build-studio-web.mjs', '--check'])
+  checks.expect('Studio Web 产物 studio_ui.html 与 web/src 源码逐字节一致',
+    webFresh.status === 0,
+    (webFresh.stderr || webFresh.stdout || '').trim().slice(0, 300))
+  const webUnit = runGate('pnpm', ['run', 'test:studio:web'])
+  checks.expect('Studio Web 前端单元测试通过 (test:studio:web)',
+    webUnit.status === 0,
+    (webUnit.stderr || webUnit.stdout || '').trim().slice(-300))
+  const pySmoke = runGate('pnpm', ['run', 'test:studio:py'])
+  checks.expect('Studio 服务端 Python 冒烟套件通过 (test:studio:py)',
+    pySmoke.status === 0,
+    (pySmoke.stderr || pySmoke.stdout || '').trim().slice(-300))
 }
 
 const freePort = () => new Promise((resolve) => {
@@ -277,7 +293,9 @@ try {
     'xmedia.publish.start', 'xmedia.publish.stop', 'xmedia.publish.status',
     'xmedia.publish.viewers',
     'xmedia.bake.start', 'xmedia.bake.status', 'xmedia.bake.cancel',
-    'xmedia.studio.state', 'xmedia.studio.url', 'xmedia.studio.restart',
+    'xmedia.studio.state', 'xmedia.studio.url', 'xmedia.studio.start',
+    'xmedia.studio.stop', 'xmedia.studio.restart', 'xmedia.studio.logs',
+    'xmedia.studio.projects', 'xmedia.studio.config',
   ]) {
     checks.expect(`控制面含 ${wanted}`, methods.includes(wanted))
   }
