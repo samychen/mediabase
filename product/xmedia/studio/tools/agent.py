@@ -214,11 +214,24 @@ def _list_media_files(spec_dir):
 def _find_opencode_bin():
     """Find local `opencode` CLI binary using the same search paths as @mediabase/agent."""
     import shutil
-    found = shutil.which("opencode")
-    if found:
-        return found
-    home = os.path.expanduser("~")
+    env_bin = os.environ.get("XMEDIA_OPENCODE_BIN", "").strip()
+    if env_bin and os.path.isfile(env_bin) and os.access(env_bin, os.X_OK):
+        return env_bin
     candidates = [
+        os.path.join(os.getcwd(), ".opencode-cli", "node_modules", ".bin"),
+    ]
+    # Walk up from agent.py (product/xmedia/studio/tools/agent.py -> repo root)
+    # so repo-local .opencode-cli/node_modules/.bin/opencode is always found
+    # regardless of the Studio child process's working directory.
+    cur_dir = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(7):
+        candidates.append(os.path.join(cur_dir, ".opencode-cli", "node_modules", ".bin"))
+        parent = os.path.dirname(cur_dir)
+        if parent == cur_dir:
+            break
+        cur_dir = parent
+    home = os.path.expanduser("~")
+    candidates.extend([
         "/opt/homebrew/bin",
         "/usr/local/bin",
         os.path.join(home, ".opencode", "bin"),
@@ -227,7 +240,7 @@ def _find_opencode_bin():
         os.path.join(home, ".volta", "bin"),
         os.path.join(home, ".pnpm"),
         os.path.join(home, "Library", "pnpm"),
-    ]
+    ])
     nvm_root = os.path.join(home, ".nvm", "versions", "node")
     if os.path.isdir(nvm_root):
         try:
@@ -239,6 +252,9 @@ def _find_opencode_bin():
         p = os.path.join(d, "opencode")
         if os.path.isfile(p) and os.access(p, os.X_OK):
             return p
+    found = shutil.which("opencode")
+    if found:
+        return found
     return None
 
 
