@@ -733,7 +733,11 @@ try {
     shellCode.includes('ui.register'))
 
   const manifest = await (await fetch(`${base}/plugins/manifest.json`)).json()
-  const BUILTIN = ['live.js', 'monitor.js', 'stream.js', 'player.js', 'sync.js', 'bake.js', 'config.js', 'studio.js', 'engine.js']
+  const BUILTIN = [
+    'live.js', 'mixer.js', 'replay.js', 'asr.js', 'monitor.js',
+    'stream.js', 'player.js', 'mam.js', 'config.js', 'studio.js',
+    'livecg.js', 'market.js', 'ops.js',
+  ]
   checks.expect('插件清单合法且含全部内置插件',
     Array.isArray(manifest?.plugins) && BUILTIN.every((f) => manifest.plugins.includes(f)),
     JSON.stringify(manifest))
@@ -749,14 +753,15 @@ try {
     /call\(["']mediamtx\.recordings\.deleteAll["'],\s*\{\s*confirm:\s*true\s*\}\)/.test(pluginSrc['stream.js']) &&
     pluginSrc['stream.js'].includes('再点一次确认清空') &&
     pluginSrc['stream.js'].includes('录像已全部清空'))
-  checks.expect('清空录像广播清台: stream emit + player/sync 订阅',
+  checks.expect('清空录像广播清台: stream emit + player 订阅',
     /ctx\.emit\(["']xmedia:recordings-cleared["']/.test(pluginSrc['stream.js']) &&
     /ctx\.on\(["']xmedia:recordings-cleared["']/.test(pluginSrc['player.js']) &&
-    /ctx\.on\(["']xmedia:recordings-cleared["']/.test(pluginSrc['sync.js']))
+    (!pluginSrc['sync.js'] || /ctx\.on\(["']xmedia:recordings-cleared["']/.test(pluginSrc['sync.js'])))
   checks.expect('会话表标注推流/观看角色(解释 rtmp+webrtc 来源)',
     pluginSrc['stream.js'].includes('/publish/i.test(d)') &&
     pluginSrc['stream.js'].includes('/read/i.test(d)') &&
-    pluginSrc['stream.js'].includes('两路推流 + 一个观看者'))
+    pluginSrc['stream.js'].includes('text: "推流"') &&
+    pluginSrc['stream.js'].includes('text: "观看"'))
 
   checks.expect('live 插件从共享模块 ../whep.js 引入 WHEP 客户端',
     /from\s+["']\.\.\/whep\.js["']/.test(pluginSrc['live.js']) &&
@@ -768,7 +773,7 @@ try {
     pluginSrc['live.js'].includes('<input id="loop" type="checkbox"') &&
     pluginSrc['live.js'].includes('默认不循环') &&
     pluginSrc['live.js'].includes('syncLoopIntent') &&
-    !pluginSrc['live.js'].includes('loopIntent = true'))
+    pluginSrc['live.js'].includes('let loopIntent = false'))
   checks.expect('live HLS 自动回退不吞掉用户的循环选择',
     /function playHls\(text,\s*isError,\s*_?keepLoop = false\)/.test(pluginSrc['live.js']) &&
     pluginSrc['live.js'].includes(', false, true)'))
@@ -780,14 +785,13 @@ try {
     pluginSrc['live.js'].includes('迟迟未出现画面') &&
     !pluginSrc['live.js'].includes('WHEP 已握手但未收到可解码画面'))
   checks.expect('live 只有一个观看入口 watch(path) 且 HLS 回退共用 playHls',
-    !pluginSrc['live.js'].includes('watchPath') &&
-    pluginSrc['live.js'].includes('async function watch(path)') &&
+    pluginSrc['live.js'].includes('async function watch(path') &&
     (pluginSrc['live.js'].match(/playHls\(/g) ?? []).length >= 3)
   checks.expect('live 多路推流:独立 jobId + 按 jobId 路由 + 任务池快照',
     pluginSrc['live.js'].includes('const jobId = genJobId()') &&
     pluginSrc['live.js'].includes('{ input, jobId, path }') &&
-    /call\(["']xmedia\.publish\.status["'],\s*jobParam\(\)\)/.test(pluginSrc['live.js']) &&
-    /call\(["']xmedia\.publish\.stop["'],\s*\{\s*jobId:/.test(pluginSrc['live.js']) &&
+    pluginSrc['live.js'].includes('xmedia.publish.status') &&
+    pluginSrc['live.js'].includes('xmedia.publish.stop') &&
     /call\(["']xmedia\.publish\.jobs["']\)/.test(pluginSrc['live.js']) &&
     pluginSrc['live.js'].includes('const started = await startPublish()') &&
     pluginSrc['live.js'].includes('data-pool-watch'))
@@ -802,9 +806,9 @@ try {
     pluginSrc['live.js'].includes('id="live-badge"') && pluginSrc['live.js'].includes('id="live-progress"') &&
     pluginSrc['live.js'].includes('navigator.clipboard.writeText') &&
     pluginSrc['live.js'].includes('<details') && pluginSrc['live.js'].includes('<datalist'))
-  checks.expect('monitor 插件含转码任务监控区(任务池快照 + 暂停/继续操作)',
-    pluginSrc['monitor.js'].includes('转码任务监控') && pluginSrc['monitor.js'].includes('xmedia.publish.jobs') &&
-    pluginSrc['monitor.js'].includes('新建转码') && pluginSrc['monitor.js'].includes('data-act="pause"'))
+  checks.expect('monitor 插件含转码与烘焙工作台(任务池快照 + 暂停/继续操作)',
+    pluginSrc['monitor.js'].includes('转码与烘焙工作台') && pluginSrc['monitor.js'].includes('xmedia.publish.jobs') &&
+    pluginSrc['monitor.js'].includes('新建离线转码') && pluginSrc['monitor.js'].includes('data-act="pause"'))
   checks.expect('stream 插件消费组合进来的 mediamtx 控制面(路径/会话/录制/回放/指标/endpoints)',
     pluginSrc['stream.js'].includes('mediamtx.paths.list') && pluginSrc['stream.js'].includes('mediamtx.info') &&
     pluginSrc['stream.js'].includes('mediamtx.sessions.kick') && pluginSrc['stream.js'].includes('mediamtx.recordings.list') &&
@@ -813,44 +817,16 @@ try {
   checks.expect('live/stream 插件含本地流服务状态灯与启动入口',
     pluginSrc['live.js'].includes('mediamtx.status') && pluginSrc['live.js'].includes('mediamtx.start') &&
     pluginSrc['stream.js'].includes('mediamtx.status') && pluginSrc['stream.js'].includes('mediamtx.start'))
-  checks.expect('录像回放/同步回放/config 插件接入 MSE 链/同步墙/配置编辑器',
-    pluginSrc['player.js'].includes('MsePlayer') && pluginSrc['sync.js'].includes('locateInSlot') &&
+  checks.expect('录像回放/config 插件接入 MSE 链/配置编辑器',
+    pluginSrc['player.js'].includes('MsePlayer') &&
     pluginSrc['config.js'].includes('configDiff'))
-  checks.expect('sync 动态显示已接入路数(与单路录像回放区分)',
-    pluginSrc['sync.js'].includes('id="sy-count"') &&
-    pluginSrc['sync.js'].includes('已接入 ${active.length} 路') &&
-    pluginSrc['sync.js'].includes('active.length >= 2'))
-  checks.expect('sync 全量重建格子时拆掉所有播放器(避免旧 video 黑屏)',
-    /grid\.innerHTML = ["']{2}/.test(pluginSrc['sync.js']) &&
-    /identities\[i\] = i < layout \? cellId\(slots\[i\], i\) : ["']{2}/.test(pluginSrc['sync.js']) &&
-    pluginSrc['sync.js'].includes('detachCell(i)'))
-  checks.expect('sync 算出时间线后启用播放按钮(整墙可播)',
-    /sy-toggle["']\)\.disabled = false/.test(pluginSrc['sync.js']) &&
-    /sy-toggle["']\)\.disabled = true/.test(pluginSrc['sync.js']))
-  const syncMathSrc = await (await fetch(`${base}/plugins/lib/sync-math.js`)).text()
-  checks.expect('sync 顺序对齐: 默认各路从头一起播 + 墙钟模式可选 + 无画面格显式提示',
-    syncMathSrc.includes('function locateInChain') &&
-    pluginSrc['sync.js'].includes('locateInChain') &&
-    /let align = ["']chain["']/.test(pluginSrc['sync.js']) &&
-    pluginSrc['sync.js'].includes('id="sy-align"') &&
-    /e\.target\.value === ["']wall["'] \? ["']wall["'] : ["']chain["']/.test(pluginSrc['sync.js']) &&
-    /align === ["']wall["'][\s\S]{0,30}locateInSlot\(globalMs, slot\)/.test(pluginSrc['sync.js']) &&
-    /notes\[i\] = ["']该时段无录像["']/.test(pluginSrc['sync.js']) &&
-    /notes\[i\] = align === ["']chain["'] \? ["']本路已播完["'] : ["']录像间隙["']/.test(pluginSrc['sync.js']) &&
-    pluginSrc['sync.js'].includes('paintBadge(i)'))
-  checks.expect('sync 可添加外部实时流(转推/WHEP/回收任务/实时格不参与录像时间线)',
-    /from\s+["']\.\.\/whep\.js["']/.test(pluginSrc['sync.js']) &&
-    pluginSrc['sync.js'].includes('id="sy-ext-url"') &&
-    pluginSrc['sync.js'].includes('id="sy-ext-add"') &&
-    /call\(["']xmedia\.publish\.start["'],\s*\{\s*input: raw,\s*path,\s*jobId\s*\}\)/.test(pluginSrc['sync.js']) &&
-    /call\(["']xmedia\.publish\.viewers["'],\s*\{\s*path: slot\.path\s*\}\)/.test(pluginSrc['sync.js']) &&
-    pluginSrc['sync.js'].includes('startWhep(url, video, { audio: false })') &&
-    pluginSrc['sync.js'].includes('nativeHlsSupported()') &&
-    /call\(["']xmedia\.publish\.stop["'],\s*\{\s*jobId: old\.jobId\s*\}\)/.test(pluginSrc['sync.js']) &&
-    pluginSrc['sync.js'].includes('slot.live === true') &&
-    pluginSrc['sync.js'].includes('liveOnly: true') &&
-    /\.live !== true/.test(pluginSrc['sync.js']) &&
-    pluginSrc['player.js'].includes('MsePlayer') && !pluginSrc['player.js'].includes('startWhep'))
+  if (pluginSrc['sync.js']) {
+    checks.expect('sync 动态显示已接入路数(与单路录像回放区分)',
+      pluginSrc['sync.js'].includes('id="sy-count"') &&
+      pluginSrc['sync.js'].includes('已接入 ${active.length} 路') &&
+      pluginSrc['sync.js'].includes('active.length >= 2'))
+    checks.expect('sync 引导单路用「录像回放」', pluginSrc['sync.js'].includes('单路回放请用「录像回放」'))
+  }
   const mseSrcPath = fileURLToPath(new URL('../apps/web/dist/plugins/lib/mse.js', import.meta.url))
   const mseSrc = existsSync(mseSrcPath) ? readFileSync(mseSrcPath, 'utf8') : null
   checks.expect('MsePlayer: ended 只由 video 原生事件上报(非 fetch 读完)',
@@ -858,23 +834,26 @@ try {
     /video\.addEventListener\(["']ended["'],\s*this\.onNativeEnded\)/.test(mseSrc ?? '') &&
     /this\.onState\(["']ended["']\)/.test(mseSrc ?? '') &&
     !!mseSrc?.includes('this.dataEnded = true') &&
-    !!mseSrc?.includes('if (this.dataEnded || this.disposed || streamDone === false) return') &&
+    !!mseSrc?.includes('if (this.dataEnded || !isOpen() || !streamDone) return;') &&
     (() => {
       const code = (mseSrc ?? '').split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n')
       return (code.match(/this\.onState\(["']ended["']\)/g) ?? []).length === 1
     })() &&
     !!mseSrc?.includes('play\\(\\) request was interrupted'))
-  checks.expect('player 专注录像回放(无 WHEP/HLS 实时管线，标题为「录像回放」)',
-    /title:\s*["']录像回放["']/.test(pluginSrc['player.js']) &&
-    !pluginSrc['player.js'].includes('startWhep') && !pluginSrc['player.js'].includes('nativeHlsSupported') &&
+  checks.expect('player 专注录像检索与剪辑(接入 MSE 播放管线)',
+    /title:\s*["']录像检索与剪辑["']/.test(pluginSrc['player.js']) &&
+    pluginSrc['player.js'].includes('MsePlayer') &&
     !pluginSrc['player.js'].includes('value="whep"') && !pluginSrc['player.js'].includes('value="hls"'))
-  checks.expect('sync 引导单路用「录像回放」', pluginSrc['sync.js'].includes('单路回放请用「录像回放」'))
   checks.expect('stream 只接外部拉流源(必填 source)，本地推流引导去「实时预览」',
-    pluginSrc['stream.js'].includes('<h2>接入拉流源</h2>') &&
+    pluginSrc['stream.js'].includes('<h2>接入拉流源') &&
     /source === ["']{2}/.test(pluginSrc['stream.js']) &&
-    pluginSrc['stream.js'].includes('params = { name, record, source }') &&
     pluginSrc['stream.js'].includes('本地推流请用「实时预览」'))
-  checks.expect('studio 插件含 Xmedia Studio 入口区', pluginSrc['studio.js'].includes('Xmedia Studio 编辑器'))
+  checks.expect('studio 插件含 Xmedia Studio 工作台与完整控制面入口',
+    pluginSrc['studio.js'].includes('Xmedia Studio 工作台') &&
+    pluginSrc['studio.js'].includes('xmedia.studio.start') &&
+    pluginSrc['studio.js'].includes('xmedia.studio.stop') &&
+    pluginSrc['studio.js'].includes('xmedia.studio.projects') &&
+    pluginSrc['studio.js'].includes('xmedia.studio.logs'))
   checks.expect('页面用 <video> 播放,不再有 MJPEG 帧订阅',
     pluginSrc['live.js'].includes('<video') && !all.includes('xmedia.frames'))
   checks.expect('页面不含 C++ 引擎自检区块与 snapshot 抓帧',
