@@ -389,12 +389,13 @@ def _call_llm_json(messages, llm_config=None, timeout=90, temperature=0.35,
                 return {"reply": content.strip()}
             raise LlmUnavailable(f"LLM 未返回合法 JSON：{e}")
 
-    # OpenCode 免费模型无 API Key 时走本机已登录 opencode CLI（与宿主 @mediabase/agent 一致），
-    # 避免公开推理 HTTP 端点返回 403 Forbidden。
+    # OpenCode 免费模型优先走本机已登录 opencode CLI（与宿主 @mediabase/agent 一致），
+    # 避免公开推理 HTTP 端点返回 401/403（即使环境变量或旧配置里残留了其他厂商的 API Key）。
     low_ep = endpoint.lower()
-    if not key and ("opencode.ai/inference" in low_ep or
-                    "opencode.ai/zen" in low_ep or
-                    low_ep.startswith("cli://opencode")):
+    is_opencode_ep = ("opencode.ai/inference" in low_ep or
+                      "opencode.ai/zen" in low_ep or
+                      low_ep.startswith("cli://opencode"))
+    if is_opencode_ep and (not key or _find_opencode_bin() is not None):
         cli_text = _call_opencode_cli_text(
             messages, model=model, timeout=timeout,
             on_delta=on_delta, should_cancel=should_cancel)

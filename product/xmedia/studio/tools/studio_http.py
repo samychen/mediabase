@@ -836,10 +836,18 @@ def make_handler(server_ref):
                     api_key = str(body.get("api_key") or "").strip()
                     with srv._lock:
                         old = dict(srv._llm_config or {})
-                        # Key 留空 = 保留现有 Key（前端承诺"留空保持不变"）
+                        old_ep = str(old.get("endpoint") or "").strip()
+                        old_host = urllib.parse.urlparse(old_ep).netloc.lower()
+                        new_host = urllib.parse.urlparse(ep).netloc.lower()
+                        is_keyless_oc = ("opencode.ai/inference" in ep.lower() or
+                                         "opencode.ai/zen" in ep.lower())
+                        keep_old_key = (not is_keyless_oc and
+                                        bool(old_host) and old_host == new_host)
+                        # Key 留空 = 仅在同一服务商内保留现有 Key；切换服务商或切到
+                        # OpenCode 免费端点时清空旧 Key，避免把旧密钥错发导致 401。
                         srv._llm_config = {
                             "endpoint": ep,
-                            "api_key": api_key or str(old.get("api_key") or ""),
+                            "api_key": api_key or (str(old.get("api_key") or "") if keep_old_key else ""),
                             "model": str(body.get("model") or "").strip(),
                         }
                     # 持久化到用户目录（600 权限，仓库外），重启自动恢复
