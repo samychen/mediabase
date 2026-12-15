@@ -42,6 +42,7 @@ const plugin = {
     const rawToken = new URLSearchParams(location.search).get("token");
     let baseUrl = "http://127.0.0.1:8120/";
     let embedOpen = false;
+    let lastRunning = false;
     let disposed = false;
     el.innerHTML = `
       <header class="view-head">
@@ -73,6 +74,8 @@ const plugin = {
           <span>宿主模型配置已更新，需重启 Studio 使新模型生效。</span>
           <button id="studio-apply-llm" class="btn" type="button">立即重启应用</button>
         </div>
+
+        <div id="studio-action-err" style="display:none;padding:8px 12px;border-radius:8px;border:1px solid rgba(239,68,68,.45);background:rgba(239,68,68,.12);color:#fecaca;font-size:13px"></div>
 
         <div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
           <a id="studio-open" class="btn primary" href="${buildStudioUrl(baseUrl, rawToken)}" target="_blank" rel="noopener" style="display:inline-block;text-decoration:none">打开 Studio（新标签）</a>
@@ -113,16 +116,40 @@ const plugin = {
         <pre id="studio-state" style="margin-top:10px;font-size:12px">状态读取中…</pre>
       </details>`;
     const $id = (id) => el.querySelector("#" + id);
-    const syncHref = (running) => {
+    const showActionError = (msg) => {
+      const box = $id("studio-action-err");
+      if (!msg) {
+        box.style.display = "none";
+        box.textContent = "";
+        return;
+      }
+      box.textContent = msg;
+      box.style.display = "block";
+    };
+    const closeEmbed = () => {
+      embedOpen = false;
+      $id("studio-embed-wrap").style.display = "none";
+      $id("studio-embed-toggle").textContent = "内嵌工作台";
+      $id("studio-embed-frame").src = "about:blank";
+    };
+    const syncHref = (running = lastRunning) => {
       const targetUrl = buildStudioUrl(baseUrl, rawToken);
-      $id("studio-open").href = targetUrl;
+      const openBtn = $id("studio-open");
+      openBtn.href = targetUrl;
+      openBtn.style.pointerEvents = running ? "" : "none";
+      openBtn.style.opacity = running ? "" : "0.45";
+      openBtn.tabIndex = running ? 0 : -1;
+      if (running) openBtn.removeAttribute("aria-disabled");
+      else openBtn.setAttribute("aria-disabled", "true");
       const link = $id("studio-link");
-      if (running || link.style.display !== "none") {
+      if (running) {
         link.href = targetUrl;
         link.textContent = baseUrl;
-        if (running) link.style.display = "inline";
+        link.style.display = "inline";
+      } else {
+        link.style.display = "none";
       }
-      if (embedOpen) {
+      if (embedOpen && running) {
         const frame = $id("studio-embed-frame");
         if (frame.src !== targetUrl) frame.src = targetUrl;
       }
@@ -185,13 +212,14 @@ const plugin = {
       $id("studio-kpi-llm").textContent = value.llmConfigured ? `${value.llmModel || "已配置"}${value.llmSynced === false ? " ⚠" : ""}` : "未配置模型";
       const drift = $id("studio-llm-drift");
       drift.style.display = running && value.llmSynced === false ? "flex" : "none";
+      lastRunning = running;
       $id("studio-start").disabled = running;
       $id("studio-stop").disabled = !running;
+      $id("studio-embed-toggle").disabled = !running;
+      if (!running && embedOpen) closeEmbed();
       $id("studio-state").textContent = JSON.stringify(value, null, 2);
-      if (value.url) {
-        baseUrl = value.url;
-        syncHref(running);
-      }
+      if (value.url) baseUrl = value.url;
+      syncHref(running);
     };
     const refreshAll = async () => {
       if (disposed) return;
@@ -208,8 +236,13 @@ const plugin = {
     const runAction = async (method) => {
       const btnIds = ["studio-start", "studio-stop", "studio-restart", "studio-apply-llm"];
       for (const id of btnIds) $id(id).disabled = true;
+      showActionError("");
       try {
         await call(method);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const hint = /METHOD_NOT_FOUND|not found|unknown method/i.test(msg) ? "当前运行的 Xmedia Host 是旧进程，请重启宿主（pnpm run host:xmedia）后再试。" : "";
+        showActionError(`操作 ${method} 失败：${msg}${hint ? ` — ${hint}` : ""}`);
       } finally {
         $id("studio-restart").disabled = false;
         $id("studio-apply-llm").disabled = false;
@@ -217,7 +250,7 @@ const plugin = {
       }
     };
     const onThemeChanged = () => {
-      syncHref();
+      syncHref(lastRunning);
     };
     window.addEventListener("xmedia:theme-changed", onThemeChanged);
     $id("studio-start").addEventListener("click", () => {
@@ -243,17 +276,15 @@ const plugin = {
       });
     });
     $id("studio-embed-toggle").addEventListener("click", () => {
-      embedOpen = !embedOpen;
-      const wrap = $id("studio-embed-wrap");
-      const frame = $id("studio-embed-frame");
-      const btn = $id("studio-embed-toggle");
-      wrap.style.display = embedOpen ? "block" : "none";
-      btn.textContent = embedOpen ? "收起内嵌" : "内嵌工作台";
+      if (!lastRunning && !embedOpen) return;
       if (embedOpen) {
-        frame.src = buildStudioUrl(baseUrl, rawToken);
-      } else {
-        frame.src = "about:blank";
+        closeEmbed();
+        return;
       }
+      embedOpen = true;
+      $id("studio-embed-wrap").style.display = "block";
+      $id("studio-embed-toggle").textContent = "收起内嵌";
+      $id("studio-embed-frame").src = buildStudioUrl(baseUrl, rawToken);
     });
     const pollTimer = setInterval(() => {
       void refreshAll();

@@ -92,6 +92,7 @@ const plugin: UiPanelDef = {
     const rawToken = new URLSearchParams(location.search).get('token')
     let baseUrl = 'http://127.0.0.1:8120/'
     let embedOpen = false
+    let lastRunning = false
     let disposed = false
 
     el.innerHTML = `
@@ -124,6 +125,8 @@ const plugin: UiPanelDef = {
           <span>宿主模型配置已更新，需重启 Studio 使新模型生效。</span>
           <button id="studio-apply-llm" class="btn" type="button">立即重启应用</button>
         </div>
+
+        <div id="studio-action-err" style="display:none;padding:8px 12px;border-radius:8px;border:1px solid rgba(239,68,68,.45);background:rgba(239,68,68,.12);color:#fecaca;font-size:13px"></div>
 
         <div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
           <a id="studio-open" class="btn primary" href="${buildStudioUrl(baseUrl, rawToken)}" target="_blank" rel="noopener" style="display:inline-block;text-decoration:none">打开 Studio（新标签）</a>
@@ -166,16 +169,43 @@ const plugin: UiPanelDef = {
 
     const $id = <T extends HTMLElement = HTMLElement>(id: string): T => el.querySelector('#' + id)!
 
-    const syncHref = (running?: boolean): void => {
+    const showActionError = (msg: string): void => {
+      const box = $id('studio-action-err')
+      if (!msg) {
+        box.style.display = 'none'
+        box.textContent = ''
+        return
+      }
+      box.textContent = msg
+      box.style.display = 'block'
+    }
+
+    const closeEmbed = (): void => {
+      embedOpen = false
+      $id('studio-embed-wrap').style.display = 'none'
+      $id<HTMLButtonElement>('studio-embed-toggle').textContent = '内嵌工作台'
+      $id<HTMLIFrameElement>('studio-embed-frame').src = 'about:blank'
+    }
+
+    const syncHref = (running = lastRunning): void => {
       const targetUrl = buildStudioUrl(baseUrl, rawToken)
-      $id<HTMLAnchorElement>('studio-open').href = targetUrl
+      const openBtn = $id<HTMLAnchorElement>('studio-open')
+      openBtn.href = targetUrl
+      openBtn.style.pointerEvents = running ? '' : 'none'
+      openBtn.style.opacity = running ? '' : '0.45'
+      openBtn.tabIndex = running ? 0 : -1
+      if (running) openBtn.removeAttribute('aria-disabled')
+      else openBtn.setAttribute('aria-disabled', 'true')
+
       const link = $id<HTMLAnchorElement>('studio-link')
-      if (running || link.style.display !== 'none') {
+      if (running) {
         link.href = targetUrl
         link.textContent = baseUrl
-        if (running) link.style.display = 'inline'
+        link.style.display = 'inline'
+      } else {
+        link.style.display = 'none'
       }
-      if (embedOpen) {
+      if (embedOpen && running) {
         const frame = $id<HTMLIFrameElement>('studio-embed-frame')
         if (frame.src !== targetUrl) frame.src = targetUrl
       }
@@ -251,13 +281,14 @@ const plugin: UiPanelDef = {
       const drift = $id('studio-llm-drift')
       drift.style.display = running && value.llmSynced === false ? 'flex' : 'none'
 
+      lastRunning = running
       $id<HTMLButtonElement>('studio-start').disabled = running
       $id<HTMLButtonElement>('studio-stop').disabled = !running
+      $id<HTMLButtonElement>('studio-embed-toggle').disabled = !running
+      if (!running && embedOpen) closeEmbed()
       $id('studio-state').textContent = JSON.stringify(value, null, 2)
-      if (value.url) {
-        baseUrl = value.url
-        syncHref(running)
-      }
+      if (value.url) baseUrl = value.url
+      syncHref(running)
     }
 
     const refreshAll = async (): Promise<void> => {
@@ -276,8 +307,15 @@ const plugin: UiPanelDef = {
     const runAction = async (method: 'xmedia.studio.start' | 'xmedia.studio.stop' | 'xmedia.studio.restart'): Promise<void> => {
       const btnIds = ['studio-start', 'studio-stop', 'studio-restart', 'studio-apply-llm']
       for (const id of btnIds) $id<HTMLButtonElement>(id).disabled = true
+      showActionError('')
       try {
         await call<StudioState>(method)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        const hint = /METHOD_NOT_FOUND|not found|unknown method/i.test(msg)
+          ? '当前运行的 Xmedia Host 是旧进程，请重启宿主（pnpm run host:xmedia）后再试。'
+          : ''
+        showActionError(`操作 ${method} 失败：${msg}${hint ? ` — ${hint}` : ''}`)
       } finally {
         $id<HTMLButtonElement>('studio-restart').disabled = false
         $id<HTMLButtonElement>('studio-apply-llm').disabled = false
@@ -285,7 +323,7 @@ const plugin: UiPanelDef = {
       }
     }
 
-    const onThemeChanged = (): void => { syncHref() }
+    const onThemeChanged = (): void => { syncHref(lastRunning) }
     window.addEventListener('xmedia:theme-changed', onThemeChanged)
 
     $id('studio-start').addEventListener('click', () => { void runAction('xmedia.studio.start') })
@@ -299,17 +337,15 @@ const plugin: UiPanelDef = {
         .catch(() => { if (!disposed) renderLogs(null) })
     })
     $id('studio-embed-toggle').addEventListener('click', () => {
-      embedOpen = !embedOpen
-      const wrap = $id('studio-embed-wrap')
-      const frame = $id<HTMLIFrameElement>('studio-embed-frame')
-      const btn = $id<HTMLButtonElement>('studio-embed-toggle')
-      wrap.style.display = embedOpen ? 'block' : 'none'
-      btn.textContent = embedOpen ? '收起内嵌' : '内嵌工作台'
+      if (!lastRunning && !embedOpen) return
       if (embedOpen) {
-        frame.src = buildStudioUrl(baseUrl, rawToken)
-      } else {
-        frame.src = 'about:blank'
+        closeEmbed()
+        return
       }
+      embedOpen = true
+      $id('studio-embed-wrap').style.display = 'block'
+      $id<HTMLButtonElement>('studio-embed-toggle').textContent = '收起内嵌'
+      $id<HTMLIFrameElement>('studio-embed-frame').src = buildStudioUrl(baseUrl, rawToken)
     })
 
     const pollTimer = setInterval(() => { void refreshAll() }, 10_000)
