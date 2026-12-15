@@ -13,8 +13,10 @@ import studio  # noqa: E402
 import studio_agent_chat  # noqa: E402
 import studio_brand  # noqa: E402
 import studio_home  # noqa: E402
+import studio_http  # noqa: E402
 import studio_media  # noqa: E402
 import studio_preview  # noqa: E402
+import studio_projects  # noqa: E402
 
 
 def test_reexports_and_inheritance():
@@ -25,6 +27,10 @@ def test_reexports_and_inheritance():
     assert studio.THUMBS_PREFIX == studio_media.THUMBS_PREFIX
     assert studio.THUMB_EXTS == studio_media.THUMB_EXTS
     assert studio._ff_env is studio_media._ff_env
+    assert studio.MAX_UPLOAD_BYTES == studio_http.MAX_UPLOAD_BYTES
+    assert studio.BUILTIN_LOTTIE_TEMPLATE == studio_http.BUILTIN_LOTTIE_TEMPLATE
+    assert studio.make_handler is studio_http.make_handler
+    assert studio.studio_ui is studio_http.studio_ui
     assert studio.build_chrome is studio_preview.build_chrome
     assert studio.rewrite_asset_srcs is studio_preview.rewrite_asset_srcs
     assert studio.inject is studio_preview.inject
@@ -32,6 +38,7 @@ def test_reexports_and_inheritance():
     assert issubclass(studio.StudioServer, studio_media.MediaAssetMixin)
     assert issubclass(studio.StudioServer, studio_brand.BrandKitMixin)
     assert issubclass(studio.StudioServer, studio_agent_chat.AgentChatMixin)
+    assert issubclass(studio.StudioServer, studio_projects.ProjectLifecycleMixin)
 
 
 def test_build_chrome_and_inject_idempotent():
@@ -137,6 +144,26 @@ def test_brand_mixin_helpers():
                 os.environ["XMEDIA_BRAND_DIR"] = old
 
 
+def test_projects_and_http_modules():
+    mixin = studio_projects.ProjectLifecycleMixin()
+    with tempfile.TemporaryDirectory(prefix="proj_smoke_") as tmp:
+        old = os.environ.get("XMEDIA_STUDIO_PROJECTS")
+        os.environ["XMEDIA_STUDIO_PROJECTS"] = tmp
+        try:
+            assert mixin._projects_root() == tmp
+            assert mixin._projects_list() == []
+        finally:
+            if old is None:
+                os.environ.pop("XMEDIA_STUDIO_PROJECTS", None)
+            else:
+                os.environ["XMEDIA_STUDIO_PROJECTS"] = old
+
+    ui_html = studio_http.studio_ui()
+    assert "<!doctype html>" in ui_html.lower() or "<html" in ui_html.lower()
+    handler_cls = studio_http.make_handler(None)
+    assert hasattr(handler_cls, "do_GET") and hasattr(handler_cls, "do_POST")
+
+
 if __name__ == "__main__":
     test_reexports_and_inheritance()
     test_build_chrome_and_inject_idempotent()
@@ -145,4 +172,5 @@ if __name__ == "__main__":
     test_media_mixin_waveform_and_env()
     test_agent_chat_mixin_helpers()
     test_brand_mixin_helpers()
-    print("OK: studio_modules_smoke (7/7)")
+    test_projects_and_http_modules()
+    print("OK: studio_modules_smoke (8/8)")

@@ -281,7 +281,8 @@ def check_cli_and_ui():
         assert marker in ui, f"Studio UI 缺少 {marker}"
     studio = open(os.path.join(TOOLS, "studio.py"), encoding="utf-8").read()
     for extra in ("studio_preview.py", "studio_home.py", "studio_media.py",
-                  "studio_brand.py", "studio_agent_chat.py"):
+                  "studio_brand.py", "studio_agent_chat.py",
+                  "studio_projects.py", "studio_http.py"):
         ep = os.path.join(TOOLS, extra)
         if os.path.isfile(ep):
             studio += "\n" + open(ep, encoding="utf-8").read()
