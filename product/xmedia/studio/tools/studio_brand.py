@@ -661,6 +661,26 @@ class BrandKitMixin:
         return self._brand_restore_version(body)
 
 
+    def _brand_distill(self, body):
+        """AI 蒸馏品牌套件：提炼色板角色、品牌语调 voice 与视觉/文案 rules，自动留存快照。"""
+        import studio_ai
+        raw = str((body or {}).get("name") or "").strip()
+        if not raw:
+            raise ValueError("需要品牌名称 name")
+        d, stem = self._resolve_brand_stem(raw)
+        jpath = os.path.realpath(os.path.join(d, stem + ".json"))
+        if not (jpath.startswith(d + os.sep) and os.path.isfile(jpath)):
+            raise ValueError(f"品牌 {raw} 不存在")
+        brand = json.load(open(jpath, encoding="utf-8"))
+        self._brand_save_version(d, stem, brand, "pre-ai-distill")
+        llm_cfg = self._effective_llm_config() if hasattr(self, "_effective_llm_config") else None
+        distilled, meta = studio_ai.distill_brand_kit(brand, d, llm_cfg=llm_cfg)
+        with open(jpath, "w", encoding="utf-8") as f:
+            json.dump(distilled, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        return {"ok": True, "name": stem, "brand": distilled, "meta": meta}
+
+
     def _brand_create_video(self, body):
         """基于已扫描品牌（站点核心文案 + 截图 + Logo + 色板）一键创建宣传视频项目。"""
         import agent
@@ -726,79 +746,91 @@ class BrandKitMixin:
         ink_c = brand.get("text_color") or "#f0f0f5"
         tts_v = brand.get("tts_voice") or (brand.get("voice") if isinstance(brand.get("voice"), str) else "Tingting")
         spec = storyboard.build("launch", hero, fmt=fmt, voice=tts_v)
-        scenes = [
-            {
-                "type": "title",
-                "kicker": host.upper() if host else name.upper(),
-                "text": hero[:60],
-                "subtitle": sub[:100],
-                "duration": 3.5,
-                "bg": bg_c,
-                "text_color": ink_c,
-                "animation": "fade_in_up",
-            },
-            {
-                "type": "list",
-                "kicker": "CORE HIGHLIGHTS",
-                "text": "为什么选择 " + (brand.get("logo_text") or name),
-                "items": bullets[:3] if bullets else [
-                    sub[:32] or "更简洁直观的使用体验",
-                    "开箱即用，效率大幅提升",
-                    "全流程确定性品质交付",
-                ],
-                "duration": 4.0,
-                "bg": pal[0],
-                "text_color": "#ffffff",
-                "animation": "slide_in_left",
-                "transition": "fade",
-            },
-        ]
-        if shot_rel:
+        ai_mode = "heuristic"
+        scenes = None
+        if body.get("use_ai", True):
+            import studio_ai
+            llm_cfg = self._effective_llm_config() if hasattr(self, "_effective_llm_config") else None
+            ai_scenes, ai_meta = studio_ai.plan_brand_video(
+                brand, fmt=fmt, topic=str(body.get("topic") or ""),
+                surface_rels=surface_rels, llm_cfg=llm_cfg)
+            if ai_scenes:
+                scenes = ai_scenes
+                ai_mode = str(ai_meta.get("mode") or "llm")
+        if not scenes:
+            scenes = [
+                {
+                    "type": "title",
+                    "kicker": host.upper() if host else name.upper(),
+                    "text": hero[:60],
+                    "subtitle": sub[:100],
+                    "duration": 3.5,
+                    "bg": bg_c,
+                    "text_color": ink_c,
+                    "animation": "fade_in_up",
+                },
+                {
+                    "type": "list",
+                    "kicker": "CORE HIGHLIGHTS",
+                    "text": "为什么选择 " + (brand.get("logo_text") or name),
+                    "items": bullets[:3] if bullets else [
+                        sub[:32] or "更简洁直观的使用体验",
+                        "开箱即用，效率大幅提升",
+                        "全流程确定性品质交付",
+                    ],
+                    "duration": 4.0,
+                    "bg": pal[0],
+                    "text_color": "#ffffff",
+                    "animation": "slide_in_left",
+                    "transition": "fade",
+                },
+            ]
+            if shot_rel:
+                scenes.append({
+                    "type": "text",
+                    "kicker": "LIVE PREVIEW",
+                    "text": (hero[:36] + " · 真实界面一览") if hero else "官网实景概览",
+                    "content": [{"text": (summary.get("description") or sub)[:70]}],
+                    "image": {"src": shot_rel, "mode": "backdrop"},
+                    "duration": 3.8,
+                    "bg": bg_c,
+                    "text_color": "#ffffff",
+                    "animation": "zoom_in",
+                    "transition": "wipe",
+                })
+            if len(surface_rels) >= 2:
+                scenes.append({
+                    "type": "text",
+                    "kicker": "FEATURE TOUR",
+                    "text": surface_rels[1][1],
+                    "content": [{"text": (bullets[1] if len(bullets) > 1 else sub)[:70]}],
+                    "image": {"src": surface_rels[1][0], "mode": "backdrop"},
+                    "duration": 3.5,
+                    "bg": bg_c,
+                    "text_color": "#ffffff",
+                    "animation": "fade_in_up",
+                    "transition": "slide-left",
+                })
             scenes.append({
-                "type": "text",
-                "kicker": "LIVE PREVIEW",
-                "text": (hero[:36] + " · 真实界面一览") if hero else "官网实景概览",
-                "content": [{"text": (summary.get("description") or sub)[:70]}],
-                "image": {"src": shot_rel, "mode": "backdrop"},
-                "duration": 3.8,
-                "bg": bg_c,
+                "type": "stats",
+                "kicker": "BY THE NUMBERS",
+                "value": (bullets[0][:12] if bullets and re.search(r"\d", bullets[0]) else "10×"),
+                "description": bullets[-1][:48] if bullets else "全面提速工作流程",
+                "duration": 3.2,
+                "bg": pal[min(1, len(pal) - 1)],
                 "text_color": "#ffffff",
-                "animation": "zoom_in",
-                "transition": "wipe",
-            })
-        if len(surface_rels) >= 2:
-            scenes.append({
-                "type": "text",
-                "kicker": "FEATURE TOUR",
-                "text": surface_rels[1][1],
-                "content": [{"text": (bullets[1] if len(bullets) > 1 else sub)[:70]}],
-                "image": {"src": surface_rels[1][0], "mode": "backdrop"},
-                "duration": 3.5,
-                "bg": bg_c,
-                "text_color": "#ffffff",
-                "animation": "fade_in_up",
+                "animation": "pop_in",
                 "transition": "slide-left",
             })
-        scenes.append({
-            "type": "stats",
-            "kicker": "BY THE NUMBERS",
-            "value": (bullets[0][:12] if bullets and re.search(r"\d", bullets[0]) else "10×"),
-            "description": bullets[-1][:48] if bullets else "全面提速工作流程",
-            "duration": 3.2,
-            "bg": pal[min(1, len(pal) - 1)],
-            "text_color": "#ffffff",
-            "animation": "pop_in",
-            "transition": "slide-left",
-        })
-        scenes.append({
-            "type": "outro",
-            "text": brand.get("outro_text") or (f"立即访问 {host}" if host else f"探索 {name}"),
-            "duration": 2.8,
-            "bg": pal[min(2, len(pal) - 1)],
-            "text_color": "#ffffff",
-            "animation": "fade_in",
-            "transition": "fade",
-        })
+            scenes.append({
+                "type": "outro",
+                "text": brand.get("outro_text") or (f"立即访问 {host}" if host else f"探索 {name}"),
+                "duration": 2.8,
+                "bg": pal[min(2, len(pal) - 1)],
+                "text_color": "#ffffff",
+                "animation": "fade_in",
+                "transition": "fade",
+            })
         spec["scenes"] = scenes
         spec["background"] = bg_c
         spec["composition"]["id"] = cand
@@ -818,5 +850,5 @@ class BrandKitMixin:
             self._compose()
             _, errors, _, _ = validate.validate(self.current_html)
         return {"ok": True, "name": cand, "url": "/project/" + cand,
-                "scenes": len(scenes), "errors": errors}
+                "scenes": len(scenes), "errors": errors, "ai_mode": ai_mode}
 

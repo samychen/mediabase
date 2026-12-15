@@ -430,25 +430,97 @@ class StudioServer(MediaAssetMixin, BrandKitMixin,
             raise RuntimeError(str(e))
         with open(spec_path, encoding="utf-8") as f:
             spec = json.load(f)
-        # 主题填充：骨架占位文案 → topic（首场景 + 中段文字场景）；
-        # ASR 字幕段保留（绝对秒语义与骨架时长同源）。
-        for i, sc in enumerate(spec.get("scenes") or []):
-            if sc.get("type") == "title" or i == 0:
-                sc["text"] = topic or sc.get("text") or "参考复刻"
-            elif sc.get("type") in ("text", "list") and topic and \
-                    not sc.get("narration"):
-                sc["text"] = topic
+        import studio_ai
+        spec, ai_meta = studio_ai.enhance_reference_spec(
+            spec, report, topic=topic, llm_cfg=self._effective_llm_config())
         notes = [f"参考分析：{report.get('shots')} 镜 / "
-                 f"{report.get('duration')}s → 同节奏骨架",
+                 f"{report.get('duration')}s → 同节奏骨架（改编模式：{ai_meta.get('mode')}，重写 {ai_meta.get('rewritten')} 镜）",
                  f"对照表：{report.get('shots_json')}"
                  "（“分镜”逐镜审阅可看连拍帧）"]
         if report.get("captions"):
             notes.append("ASR 字幕已挂全局 captions（可在“台词”页签逐词修改）")
         out = self._apply_spec(spec)
-        notes.append("骨架文案是占位——逐镜改词用“分镜 / 台词”页签，"
-                     "或直接告诉我每段要说什么")
         return {"notes": notes, "spec": out.get("spec", spec),
-                "composed": out.get("composed")}
+                "composed": out.get("composed"), "ai_meta": ai_meta}
+
+    # ---- AI 增强闭环（视觉质检、字幕润色、口播时长协同、素材自动粗剪）----
+    def _ai_visual_qa(self, body=None):
+        import studio_ai
+        if not isinstance(self.current_spec, dict):
+            raise RuntimeError("未绑定 spec 文件")
+        frames_dir = os.path.join(self._thumbs_dir(), "sb")
+        return studio_ai.visual_qa_storyboard(
+            self.current_spec, frames_dir=frames_dir,
+            llm_cfg=self._effective_llm_config())
+
+    def _ai_visual_qa_apply(self, body=None):
+        import studio_ai
+        body = body or {}
+        if not isinstance(self.current_spec, dict):
+            raise RuntimeError("未绑定 spec 文件")
+        patches = body.get("patches")
+        if patches is None:
+            qa = self._ai_visual_qa()
+            patches = qa.get("patches") or []
+        patched, applied = studio_ai.apply_visual_qa_patches(
+            self.current_spec, patches)
+        if applied == 0:
+            return {"ok": True, "applied": 0, "spec": self.current_spec}
+        composed = self._apply_spec(patched)
+        return {"ok": True, "applied": applied, "composed": composed,
+                "spec": self.current_spec}
+
+    def _ai_polish_captions(self, body=None):
+        import studio_ai
+        body = body or {}
+        if not isinstance(self.current_spec, dict):
+            raise RuntimeError("未绑定 spec 文件")
+        spec = copy.deepcopy(self.current_spec)
+        segs = ((spec.get("captions") or {}).get("segments") or
+                body.get("segments") or [])
+        max_chars = int(body.get("max_chars") or 18)
+        res = studio_ai.polish_captions(
+            segs, llm_cfg=self._effective_llm_config(), max_chars=max_chars)
+        if body.get("apply", True) and res.get("segments"):
+            spec.setdefault("captions", {})["enabled"] = True
+            spec["captions"]["segments"] = res["segments"]
+            if res.get("highlights"):
+                spec["captions"]["highlights"] = res["highlights"]
+            res["composed"] = self._apply_spec(spec)
+            res["spec"] = self.current_spec
+        res["ok"] = True
+        return res
+
+    def _ai_sync_narration(self, body=None):
+        import studio_ai
+        body = body or {}
+        if not isinstance(self.current_spec, dict):
+            raise RuntimeError("未绑定 spec 文件")
+        target = body.get("target_seconds")
+        synced, meta = studio_ai.sync_narration_to_duration(
+            self.current_spec, target_seconds=target,
+            llm_cfg=self._effective_llm_config())
+        out = {"ok": True, "meta": meta, "spec": synced}
+        if body.get("apply", True):
+            out["composed"] = self._apply_spec(synced)
+            out["spec"] = self.current_spec
+        return out
+
+    def _ai_match_media(self, body=None):
+        import studio_ai
+        body = body or {}
+        if not isinstance(self.current_spec, dict):
+            raise RuntimeError("未绑定 spec 文件")
+        root = self._spec_root()
+        media_files = self._scan_media_files(root)
+        matched, meta = studio_ai.match_media_to_scenes(
+            self.current_spec, media_files, root_dir=root,
+            llm_cfg=self._effective_llm_config())
+        out = {"ok": True, "meta": meta, "spec": matched}
+        if body.get("apply", False) and meta.get("assignments"):
+            out["composed"] = self._apply_spec(matched)
+            out["spec"] = self.current_spec
+        return out
 
     def _sb_frames(self):
         """Storyboard 逐镜真实帧：低分辨率全段一次烘焙（fps=1）→ 按

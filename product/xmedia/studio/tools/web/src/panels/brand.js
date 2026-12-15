@@ -494,8 +494,25 @@ function brandMainRender() {
       (b.capture || {}).engine || "brandkit-v2") +
     "</div></div>" +
     '<div class="sp"></div>' +
+    '<button class="btn bm-distill" type="button" title="结合页面摘要、截图与参考文档自动提炼品牌色角色、语调与规则">🧠 AI 蒸馏品牌</button>' +
     '<button class="btn acc bm-make-vid" type="button" title="根据该品牌与网站文案直接生成发布视频">✨ 用此站点生成视频</button>' +
     '<button class="bm-del" type="button" title="删除此品牌套件">删除套件</button>';
+  var distillBtn = head.querySelector(".bm-distill");
+  if (distillBtn) distillBtn.onclick = function () {
+    distillBtn.disabled = true;
+    distillBtn.textContent = "蒸馏中…";
+    api("/api/brand/distill", { name: b._id || name }).then(function (r) {
+      var mode = (r.meta && r.meta.mode) || "heuristic";
+      log("品牌蒸馏完成（" + mode + "），已自动留存快照", "ok");
+      if (r.brand) mainKit = Object.assign({}, mainKit, r.brand);
+      brandMainRender();
+      brandRender();
+    }).catch(function (e) {
+      distillBtn.disabled = false;
+      distillBtn.textContent = "🧠 AI 蒸馏品牌";
+      log("品牌蒸馏失败：" + e.message, "err");
+    });
+  };
   var makeVidBtn = head.querySelector(".bm-make-vid");
   if (makeVidBtn) makeVidBtn.onclick = function () {
     makeVidBtn.disabled = true;

@@ -689,6 +689,18 @@ def make_handler(server_ref):
                     self._json(srv._brand_list_versions_api(body))
                 elif path == "/api/brand/restore-version":
                     self._json(srv._brand_restore_version_api(body))
+                elif path == "/api/brand/distill":
+                    self._json(srv._brand_distill(body))
+                elif path == "/api/ai/visual-qa":
+                    self._json(srv._ai_visual_qa(body))
+                elif path == "/api/ai/visual-qa/apply":
+                    self._json(srv._ai_visual_qa_apply(body))
+                elif path == "/api/ai/polish-captions":
+                    self._json(srv._ai_polish_captions(body))
+                elif path == "/api/ai/sync-narration":
+                    self._json(srv._ai_sync_narration(body))
+                elif path == "/api/ai/match-media":
+                    self._json(srv._ai_match_media(body))
                 elif path == "/api/agent":
                     ctx = body.get("context") if isinstance(
                         body.get("context"), dict) else None
