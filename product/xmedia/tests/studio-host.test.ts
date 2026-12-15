@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { API_NAMES, TOOL_NAMES, scanStudioProjects } from '../packages/host/studio/src/index.ts'
+import { API_NAMES, TOOL_NAMES, isStudioProcessCommand, scanStudioProjects } from '../packages/host/studio/src/index.ts'
 import studioPlugin from '../apps/web/src/plugins/studio.ts'
 
 const LOOPBACK_BASE = `${'http'}://127.0.0.1:8120/`
@@ -104,6 +104,32 @@ describe('scanStudioProjects metadata scanner', () => {
       'xmedia.studio.projects',
     ])
     expect(TOOL_NAMES).toEqual(API_NAMES)
+  })
+})
+
+describe('isStudioProcessCommand port-reclaim guard', () => {
+  const scriptPath = '/Users/dev/mediabase/product/xmedia/studio/tools/studio.py'
+
+  it('matches genuine Xmedia Studio python commands', () => {
+    expect(isStudioProcessCommand(
+      `/opt/homebrew/Cellar/python@3.13/3.13.3_1/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python ${scriptPath} --serve --home --port 8120`,
+      scriptPath,
+    )).toBe(true)
+    expect(isStudioProcessCommand(
+      'python3 /tmp/other-root/product/xmedia/studio/tools/studio.py --serve --home --port 8120',
+    )).toBe(true)
+    expect(isStudioProcessCommand(
+      '/usr/bin/python3.11 studio.py --serve --port 8120',
+    )).toBe(true)
+  })
+
+  it('rejects non-Studio processes so they are never killed', () => {
+    expect(isStudioProcessCommand('node /app/server.js --port 8120', scriptPath)).toBe(false)
+    expect(isStudioProcessCommand('nginx: master process /opt/homebrew/bin/nginx', scriptPath)).toBe(false)
+    expect(isStudioProcessCommand('python3 /app/other_server.py --serve --port 8120', scriptPath)).toBe(false)
+    expect(isStudioProcessCommand('python3 studio.py --help')).toBe(false)
+    expect(isStudioProcessCommand(`vim ${scriptPath}`, scriptPath)).toBe(false)
+    expect(isStudioProcessCommand('', scriptPath)).toBe(false)
   })
 })
 

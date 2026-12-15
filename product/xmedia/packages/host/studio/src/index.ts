@@ -17,10 +17,11 @@
 // the product: auto-restart with a cap, manual-stop suppression, ctx.effect
 // cleanup — the same shape the engine capability applies.
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import { RpcCode, RpcError } from '@mediabase/rpc'
 import { parse, z, type Schema } from '@mediabase/schema'
@@ -174,6 +175,8 @@ interface SharedModelSnapshot {
   XMEDIA_LLM_MODEL: string
 }
 
+const execFileAsync = promisify(execFile)
+
 function isAlive(child: ChildProcess | null): boolean {
   return child !== null && child.exitCode === null && child.signalCode === null
 }
@@ -182,6 +185,110 @@ function modelsEqual(a: SharedModelSnapshot, b: SharedModelSnapshot): boolean {
   return a.XMEDIA_LLM_ENDPOINT === b.XMEDIA_LLM_ENDPOINT
     && a.XMEDIA_LLM_API_KEY === b.XMEDIA_LLM_API_KEY
     && a.XMEDIA_LLM_MODEL === b.XMEDIA_LLM_MODEL
+}
+
+/** Strictly identify whether a process command line belongs to Xmedia Studio.
+ *  Used before reclaiming an occupied port so non-Studio processes are never killed. */
+export function isStudioProcessCommand(command: string, scriptPath = ''): boolean {
+  const cmd = command.trim()
+  if (cmd === '') return false
+  const normCmd = cmd.replace(/\\/g, '/')
+  const hasPython = /(?:^|[\s/])python(?:\d+(?:\.\d+)?)?(?=$|[\s'"])/i.test(normCmd)
+  if (!hasPython) return false
+  const normScript = scriptPath.trim().replace(/\\/g, '/')
+  if (normScript !== '' && normCmd.includes(normScript)) return true
+  const hasStudioScript = /(?:^|[\s/'"])studio\.py(?=$|[\s'"])/i.test(normCmd)
+  if (!hasStudioScript) return false
+  return /(?:^|\s)--serve(?=\s|$)/.test(normCmd) || normCmd.includes('product/xmedia/studio')
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM'
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function listListeningPids(port: number): Promise<number[]> {
+  if (process.platform === 'win32') return []
+  try {
+    const { stdout } = await execFileAsync(
+      'lsof',
+      ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'],
+      { timeout: 2000 },
+    )
+    const pids = new Set<number>()
+    for (const line of stdout.split(/\r?\n/)) {
+      const pid = Number.parseInt(line.trim(), 10)
+      if (Number.isInteger(pid) && pid > 0) pids.add(pid)
+    }
+    return [...pids]
+  } catch {
+    return []
+  }
+}
+
+async function readProcessCommand(pid: number): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync('ps', ['-o', 'command=', '-p', String(pid)], { timeout: 2000 })
+    return stdout.trim()
+  } catch {
+    return ''
+  }
+}
+
+async function terminateStalePid(pid: number, timeoutMs = 1500): Promise<boolean> {
+  try {
+    process.kill(pid, 'SIGTERM')
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'ESRCH'
+  }
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return true
+    await sleep(100)
+  }
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ESRCH') return true
+    return false
+  }
+  await sleep(200)
+  return !isPidAlive(pid)
+}
+
+async function reclaimStaleStudioPort(
+  port: number,
+  scriptPath: string,
+  ignorePids: Set<number>,
+  pushLog: (line: string) => void,
+  log: { warn: (msg: string, meta?: Record<string, unknown>) => void },
+): Promise<void> {
+  const pids = await listListeningPids(port)
+  for (const pid of pids) {
+    if (ignorePids.has(pid)) continue
+    const cmd = await readProcessCommand(pid)
+    if (!isStudioProcessCommand(cmd, scriptPath)) {
+      pushLog(`[host] port ${port} is occupied by non-studio process (pid=${pid}), skipping kill`)
+      log.warn('Studio 端口被非 Studio 进程占用，跳过清理', { port, pid, command: cmd || 'unknown' })
+      continue
+    }
+    const killed = await terminateStalePid(pid)
+    if (killed) {
+      pushLog(`[host] reclaimed port ${port} from stale studio process (pid=${pid})`)
+      log.warn('已清理占用 Studio 端口的残留 Studio 进程', { port, pid })
+    } else {
+      pushLog(`[host] failed to terminate stale studio process (pid=${pid}) on port ${port}`)
+      log.warn('清理残留 Studio 进程失败', { port, pid })
+    }
+  }
 }
 
 function resolveProjectsRoot(): string {
@@ -341,6 +448,10 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
     starting = true
     try {
       const sharedModel = await resolveSharedModel()
+      if (disposed) return
+      const ignorePids = new Set<number>([process.pid])
+      if (child?.pid) ignorePids.add(child.pid)
+      await reclaimStaleStudioPort(config.port, config.scriptPath, ignorePids, pushLog, log)
       if (disposed) return
       // Keep ~/.xmedia/model-catalog.json fresh so Studio's model selector
       // matches Xmedia Copilot's scanned catalog.
