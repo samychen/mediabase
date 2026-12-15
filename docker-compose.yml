@@ -203,13 +203,15 @@ services:
     image: node:22-slim
     container_name: mediabase-wb-relay
     restart: unless-stopped
+    # 必须用 host 网络：relay 转发目标是宿主机回环上的 magpie 网关
+    # (127.0.0.1:3425，仅绑定 loopback)，桥接网络下 127.0.0.1 指向 relay
+    # 容器自身，链路不通（实测 2026-12-14）。
+    network_mode: host
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./deploy/wb-relay.mjs:/relay.mjs:ro
     command: ["node", "/relay.mjs"]
-    networks:
-      - mediabase-network
     logging:
       driver: "json-file"
       options:
