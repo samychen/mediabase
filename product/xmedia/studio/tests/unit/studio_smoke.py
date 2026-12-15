@@ -656,6 +656,11 @@ def main():
         # AI 能力静态契约：Agent / ASR / 导入端点与 Ask AI 面板不可回退
         srv_src = open(os.path.join(TOOLS, "studio.py"),
                        encoding="utf-8").read()
+        for extra in ("studio_preview.py", "studio_home.py", "studio_media.py",
+                      "studio_brand.py", "studio_agent_chat.py"):
+            ep = os.path.join(TOOLS, extra)
+            if os.path.isfile(ep):
+                srv_src += "\n" + open(ep, encoding="utf-8").read()
         ui_src = open(os.path.join(TOOLS, "studio_ui.html"),
                       encoding="utf-8").read()
         web_src = "".join(
