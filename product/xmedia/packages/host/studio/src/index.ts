@@ -1,5 +1,5 @@
 // @xmedia/host-studio — the capability that owns the Xmedia Studio web app
-// (the vendored Python stdlib server under product/xmedia/studio/).
+// (single source of truth Python stdlib server under product/xmedia/studio/).
 //
 // Boundary (the base's one layering rule, applied to this slice):
 //   * the Studio serves ITS OWN editor UI + REST API on its own loopback

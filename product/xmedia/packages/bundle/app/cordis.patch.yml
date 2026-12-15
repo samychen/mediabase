@@ -54,8 +54,8 @@
 # Xmedia Studio web app (视频创作工作台): an independent Python
 # process serving its OWN editor UI + REST API on loopback — the browser talks
 # to it directly and the host never proxies studio bytes (same boundary shape
-# as MediaMTX above). The vendored server lives in studio/ (synced from the
-# kit by scripts/sync-studio.mjs with a drift gate). SHORT env names again.
+# as MediaMTX above). Studio's single source of truth lives in product/xmedia/studio/
+# (xmedia-kit is pure C++ engine). SHORT env names again.
 - insert:
     - id: xmedia-studio
       name: '@xmedia/host-studio'

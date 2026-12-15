@@ -144,23 +144,19 @@ kit 按 `avcodec_find_encoder_by_name` 查找，要的是**编码器名**而非�
 
 ### 3.3 Xmedia Studio 编辑器（独立 Python 进程，`@xmedia/host-studio`）
 
-上游 kit 的 Xmedia Studio 应用（视频创作工作台：Home 项目管理 / agent 对话 /
-分镜叙事 Arc 模板 / 5 轨时间线 / 导出）以**第二个 sidecar** 接入：
+Xmedia Studio 应用（视频创作工作台：Home 项目管理 / agent 对话 /
+分镜叙事 Arc 模板 / 5 轨时间线 / 导出）以**第二个 sidecar** 接入，**单一真源位于本仓
+`product/xmedia/studio/`**（`xmedia-kit` 专注纯 C++ 媒体引擎与 `xmedia-bake`）：
 
 - **进程**：`python3 studio/tools/studio.py --serve --home --port 8120`（stdlib
   ThreadingHTTPServer，只绑 127.0.0.1）。编辑器 UI 与 REST API 由 Studio **自己提供**，
   浏览器直连——宿主只做监督与入口分发，**不代理任何 studio 字节**（与 MediaMTX 边界同构）。
-- **vendored 切片 + 漂移闸门**：`scripts/sync-studio.mjs` 从 kit 检出同步 46 个文件到
-  `studio/`（副本独立运行）：16 个工具文件（含数字人 `digital_human.py`；上游已统一为
-  无前缀命名：`studio.py`/`compose.py`/`storyboard.py`…）+ `docs/COMPOSE.md`（agent 的
-  schema 参考）、`assets/sfx`/`assets/vendor`（Lottie 播放器）/`templates`/
-  `tools/design-presets`/`skills/launch` 目录（含 SKILL.md 与 references/scripts）+
-  `gsap.min.js`/`gsap-plugins.min.js`（文字动效）。**副本与上游逐字节一致**（不再有
-  注入式变换）：烘焙二进制走上游自带的 `XMEDIA_BAKE_BIN` 契约（kit 35eecc5），bundle
-  行把 `BAKE_BIN` 默认指向产品的 `engine/build/xmedia-bake`，导出/分镜帧因此走产品
-  烘焙管线；仅保留一处 T2 守卫——确保 agent 提示词不回流机器路径 `/Users/samychen`
-  （上游已用动态 `ROOT_DIR`）。kit 检出自动向上查找，也可显式设 `XMEDIA_KIT_SOURCE_DIR`。
-  `check:xmedia-drift` = `sync-studio --check` + 协议漂移检查。
+- **单一真源**：`product/xmedia/studio/` 包含完整工具链（`studio.py`、`compose.py`、
+  `storyboard.py`、`agent.py`、`digital_human.py`、`pw_bake.mjs`、`brand_capture.mjs` 等）、
+  前端源码 `tools/web/` 与构建产物 `tools/studio_ui.html`、`assets/`、`templates/`、
+  `gallery/`、`skills/`、`docs/COMPOSE.md` 以及 `tests/unit/` 冒烟测试。烘焙二进制通过
+  `XMEDIA_BAKE_BIN` 指向产品的 `engine/build/xmedia-bake`（macOS 为 `.app` bundle 入口）。
+  `check:xmedia-drift` 仅校验线协议漂移（`verify-protocol.mjs`）。
 - **身份对齐**：Studio 默认项目根 `~/.xmedia/projects` 与本产品身份目录 `.xmedia` 是
   **同一个目录**（刻意：项目数据在产品 home 内）。
 - **监督**：spawn/崩溃事件（`xmedia.studio`）/重启上限/秒退判定都在能力包，

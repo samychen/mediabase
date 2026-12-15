@@ -87,9 +87,12 @@ RUN playwright install chromium \
 # but we need to ensure it's available for the CLI
 RUN npm install -g playwright-core@latest 2>/dev/null || true
 
-# Copy Studio source
+# Copy Studio source (single source of truth in mediabase)
 COPY product/xmedia/studio/tools/ /app/studio/
 COPY product/xmedia/studio/templates/ /app/studio/templates/
+COPY product/xmedia/studio/assets/ /app/studio/assets/
+COPY product/xmedia/studio/skills/ /app/studio/skills/
+COPY product/xmedia/studio/docs/ /app/studio/docs/
 
 # Create data directory for projects
 RUN mkdir -p /data/projects

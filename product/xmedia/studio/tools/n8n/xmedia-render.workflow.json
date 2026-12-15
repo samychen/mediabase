@@ -1,0 +1,93 @@
+{
+  "name": "xmedia 渲染视频",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "051eb5e4-462a-4138-8b6c-6af12f6c3f6b",
+      "name": "手动触发",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 160]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "xmedia-render",
+        "responseMode": "lastNode",
+        "options": {
+          "responseData": "firstEntryJson"
+        }
+      },
+      "id": "e3ae772a-1a26-44c2-968a-a0badc554b68",
+      "name": "收到渲染请求",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "webhookId": "d1a70025-561a-42c4-8efe-646ae37c14e7",
+      "position": [0, 440]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 手动触发、或 webhook 没带参数时，使用这两个默认值\nconst DEFAULT_SPEC = '/Users/chensi/develop/xmedia-kit/gallery/product-launch.json';\nconst DEFAULT_OUT = '/Users/chensi/Movies/xmedia/product-launch.mp4';\n// 只允许读写这个目录下的文件\nconst ALLOWED_ROOT = '/Users/chensi/';\n\n// webhook 的请求体：{ \"spec\": \"...\", \"out\": \"...\", \"callback\": \"...\" }，三项都可省略\nconst body = $json.body || {};\n\n// 这些值会被拼进 shell 命令的单引号里，所以不能含会被 shell 特殊处理的字符\nfunction checkUnsafe(value, name) {\n  if (/['\\\\`$\\n\\r]/.test(value)) {\n    throw new Error(`${name} 不能包含单引号、反斜杠、反引号、$ 或换行`);\n  }\n}\n\nfunction checkPath(value, fallback, name, ext) {\n  if (value === undefined || value === null || value === '') value = fallback;\n  if (typeof value !== 'string') throw new Error(`${name} 必须是字符串`);\n  if (!value.startsWith('/')) throw new Error(`${name} 必须是绝对路径`);\n  if (!value.startsWith(ALLOWED_ROOT)) {\n    throw new Error(`${name} 必须位于 ${ALLOWED_ROOT} 下`);\n  }\n  if (value.includes('/../') || value.endsWith('/..')) {\n    throw new Error(`${name} 不能包含 .. 路径段`);\n  }\n  if (!value.endsWith(ext)) throw new Error(`${name} 必须以 ${ext} 结尾`);\n  checkUnsafe(value, name);\n  return value;\n}\n\nfunction checkCallback(value) {\n  if (value === undefined || value === null || value === '') return '';\n  if (typeof value !== 'string') throw new Error('callback 必须是字符串');\n  if (!/^https?:\\/\\//.test(value)) {\n    throw new Error('callback 必须以 http:// 或 https:// 开头');\n  }\n  checkUnsafe(value, 'callback');\n  return value;\n}\n\nconst spec = checkPath(body.spec, DEFAULT_SPEC, 'spec', '.json');\nconst out = checkPath(body.out, DEFAULT_OUT, 'out', '.mp4');\nconst callback = checkCallback(body.callback);\n\nreturn [{ json: { spec, out, callback } }];"
+      },
+      "id": "4dd955e7-78fa-483d-80df-c1c270f707b2",
+      "name": "准备参数",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 300]
+    },
+    {
+      "parameters": {
+        "command": "=bash '/Users/chensi/develop/xmedia-kit/tools/n8n/render.sh' '{{ $json.spec }}' '{{ $json.out }}' '{{ $json.callback }}'"
+      },
+      "id": "3fe876b4-62e2-476a-9126-3e82d52aeb51",
+      "name": "渲染视频",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [520, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 渲染脚本把结果写成一行 JSON 放在 stdout，这里展开成字段，供后续节点使用。\nconst text = $json.stdout || '';\nconst lastLine = text.trim().split('\\n').pop();\nlet summary;\ntry {\n  summary = JSON.parse(lastLine);\n} catch (e) {\n  throw new Error(\n    '渲染视频节点的输出里没有找到结果 JSON，请打开该节点查看 stdout 与 stderr'\n  );\n}\nreturn [{ json: summary }];"
+      },
+      "id": "7c2f9a1e-3b4d-4e5f-8a6b-9c0d1e2f3a4b",
+      "name": "解析结果",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [780, 300]
+    }
+  ],
+  "connections": {
+    "手动触发": {
+      "main": [
+        [
+          { "node": "准备参数", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "收到渲染请求": {
+      "main": [
+        [
+          { "node": "准备参数", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "准备参数": {
+      "main": [
+        [
+          { "node": "渲染视频", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "渲染视频": {
+      "main": [
+        [
+          { "node": "解析结果", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
