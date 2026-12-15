@@ -387,11 +387,11 @@ class AgentChatMixin:
                 job_id = self.agent_chat_seq
                 self.agent_chat_seq += 1
                 job = {"id": job_id, "message": message, "agent": model_name,
-                       "running": True, "tail": f"正在调用 {model_name} 生成方案与画面…",
+                       "running": True, "tail": f"正在调用 {model_name} 处理请求…",
                        "reply": "",
                        "steps": [
                            {"kind": "think", "label": f"接入 {model_name}", "status": "done"},
-                           {"kind": "edit", "label": "构思分镜与自由 HTML 排版", "status": "running"}
+                           {"kind": "think", "label": "理解意图并生成回复", "status": "running"}
                        ],
                        "spec_updated": False, "error": None, "done": False,
                        "cancelled": False, "proc": None, "diff": [],

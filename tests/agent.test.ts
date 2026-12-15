@@ -696,3 +696,103 @@ describe('WorkBuddy gateway discovery (container deployments)', () => {
     }
   })
 })
+
+describe('@mediabase/agent: mature harness capabilities (parallel tools, compaction, retry, loop guard)', () => {
+  it('executes multiple independent read-only tool calls in parallel while preserving order', async () => {
+    const llm = new MockLLM()
+      .calls(call('c1', 'slow_a', { id: 1 }), call('c2', 'slow_b', { id: 2 }))
+      .answer('both done')
+    await llm.start()
+    const fx = await compose(llm.url)
+    const active = { count: 0, maxConcurrent: 0 }
+    try {
+      const registerSlow = (toolName: string, label: string): void => {
+        fx.ctx.tools.register({
+          name: toolName,
+          description: `slow read-only ${label}`,
+          mutates: false,
+          params: z.object({ id: z.number() }),
+          execute: async () => {
+            active.count += 1
+            active.maxConcurrent = Math.max(active.maxConcurrent, active.count)
+            await new Promise((r) => setTimeout(r, 60))
+            active.count -= 1
+            return { label }
+          },
+        })
+      }
+      registerSlow('slow.a', 'A')
+      registerSlow('slow.b', 'B')
+      const res = await fx.agent.run({ prompt: '并行查两个状态' })
+      expect(res.ok).toBe(true)
+      expect(res.answer).toBe('both done')
+      expect(active.maxConcurrent).toBe(2)
+      expect(res.steps.map((s) => s.name)).toEqual(['slow_a', 'slow_b'])
+      const round2Tools = (llm.requests[1]?.body.messages ?? []).filter((m) => m.role === 'tool')
+      expect(round2Tools.map((m) => m.tool_call_id)).toEqual(['c1', 'c2'])
+    } finally {
+      await fx.ctx.fiber.dispose()
+      await llm.stop()
+    }
+  })
+
+  it('compacts older large tool results while keeping the most recent ones intact', () => {
+    const big = 'A'.repeat(4000)
+    const msgs = [
+      { role: 'system' as const, content: 'sys' },
+      { role: 'tool' as const, tool_call_id: 't1', content: big },
+      { role: 'tool' as const, tool_call_id: 't2', content: big },
+      { role: 'tool' as const, tool_call_id: 't3', content: big },
+      { role: 'tool' as const, tool_call_id: 't4', content: big },
+      { role: 'tool' as const, tool_call_id: 't5', content: big },
+    ]
+    agent.compactOlderToolResults(msgs, 3, 200)
+    const t1 = JSON.parse(String(msgs[1]!.content)) as { compacted?: boolean; originalChars?: number; preview?: string }
+    const t2 = JSON.parse(String(msgs[2]!.content)) as { compacted?: boolean }
+    expect(t1.compacted).toBe(true)
+    expect(t1.originalChars).toBe(4000)
+    expect(t1.preview?.length).toBe(200)
+    expect(t2.compacted).toBe(true)
+    expect(msgs[3]!.content).toBe(big)
+    expect(msgs[4]!.content).toBe(big)
+    expect(msgs[5]!.content).toBe(big)
+  })
+
+  it('retries transient HTTP 429/503 responses and recovers cleanly', async () => {
+    const llm = new MockLLM()
+      .reply({ status: 503 })
+      .reply({ status: 429 })
+      .answer('recovered')
+    await llm.start()
+    const fx = await compose(llm.url)
+    try {
+      const res = await fx.agent.run({ prompt: 'ping' })
+      expect(res.ok).toBe(true)
+      expect(res.answer).toBe('recovered')
+      expect(llm.requests).toHaveLength(3)
+    } finally {
+      await fx.ctx.fiber.dispose()
+      await llm.stop()
+    }
+  })
+
+  it('guards against repeated identical tool call doom loops', async () => {
+    const llm = new MockLLM()
+      .calls(call('c1', 'media_probe', { file: '/tmp/same.mp4' }))
+      .calls(call('c2', 'media_probe', { file: '/tmp/same.mp4' }))
+      .calls(call('c3', 'media_probe', { file: '/tmp/same.mp4' }))
+      .answer('stopped looping')
+    await llm.start()
+    const fx = await compose(llm.url)
+    try {
+      const res = await fx.agent.run({ prompt: '反复探测', maxSteps: 5 })
+      expect(res.ok).toBe(true)
+      expect(res.answer).toBe('stopped looping')
+      expect(fx.toolCalls).toHaveLength(2)
+      expect(res.steps[2]?.error).toContain('重复调用')
+    } finally {
+      await fx.ctx.fiber.dispose()
+      await llm.stop()
+    }
+  })
+})

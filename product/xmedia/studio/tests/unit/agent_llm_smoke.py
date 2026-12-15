@@ -226,6 +226,70 @@ def main():
     assert len(calls) == 1, f"普通提问应只调用一次 _llm_complete，实际 {len(calls)} 次"
     print("  ok[9] 单镜头项目普通提问直出文字回答，不触发分镜规划")
 
+    # ---------- 10. 轻量问答快路径: 发送紧凑项目摘要而非几十 KB HTML spec ----------
+    heavy_spec = {
+        "schema_version": "1.0",
+        "composition": {"id": "main", "format": "16:9", "fps": 30},
+        "design": "midnight-glow",
+        "scenes": [{"type": "html", "name": "hero", "duration": 4,
+                    "html": "<div>" + ("X" * 20000) + "</div>",
+                    "css": ".wrap{color:#fff}"}],
+    }
+    assert agent._is_lightweight_qa("你是什么大模型"), "普通问答应命中轻量快路径"
+    assert agent._is_lightweight_qa("这个工具怎么用？"), "使用咨询应命中轻量快路径"
+    assert not agent._is_lightweight_qa("把第1个场景背景改成红色"), "编辑指令不应命中轻量快路径"
+    assert not agent._is_lightweight_qa("帮我把标题文案改短一点"), "修改文案不应命中轻量快路径"
+    calls.clear()
+    fake_llm.responses = [{"reply": "我是 Studio AI 助手。"}]
+    qa_fast = agent.handle("你是什么大模型", heavy_spec, llm_config=llm_cfg)
+    assert qa_fast["mode"] == "llm" and "spec" not in qa_fast, qa_fast
+    sent_qa_payload = calls[-1][-1]["content"]
+    assert "project_summary" in sent_qa_payload and "current_spec" not in sent_qa_payload, \
+        "轻量问答应仅发送 project_summary 而非完整 current_spec"
+    assert len(sent_qa_payload) < 1000, f"轻量问答载荷应 <1KB，实际 {len(sent_qa_payload)}B"
+    print("  ok[10] 轻量问答快路径发送紧凑摘要（<1KB），屏蔽大体积 HTML spec")
+
+    # ---------- 11. OpenCode CLI 非阻塞看门狗: 立即响应取消与超时 ----------
+    import stat
+    import tempfile
+    real_find_oc = agent._find_opencode_bin
+    with tempfile.TemporaryDirectory() as td:
+        fake_oc = os.path.join(td, "opencode")
+        with open(fake_oc, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nsleep 30\n")
+        os.chmod(fake_oc, os.stat(fake_oc).st_mode | stat.S_IEXEC)
+        agent._find_opencode_bin = lambda: fake_oc
+        try:
+            # 11a: should_cancel 立即中止挂起的 CLI 子进程
+            import time
+            t0 = time.monotonic()
+            try:
+                agent._call_opencode_cli_text(
+                    [{"role": "user", "content": "hi"}],
+                    model="deepseek-v4.1-flash-free",
+                    timeout=15,
+                    should_cancel=lambda: True,
+                )
+                raise AssertionError("挂起 CLI 未响应取消")
+            except agent.AgentCancelled:
+                pass
+            assert time.monotonic() - t0 < 2.0, "取消挂起 CLI 应在 2s 内返回"
+            # 11b: timeout 硬墙钟截止
+            t1 = time.monotonic()
+            try:
+                agent._call_opencode_cli_text(
+                    [{"role": "user", "content": "hi"}],
+                    model="deepseek-v4.1-flash-free",
+                    timeout=5,
+                )
+                raise AssertionError("挂起 CLI 未触发超时")
+            except agent.LlmUnavailable as e:
+                assert "超时" in str(e) or "无响应" in str(e), str(e)
+            assert time.monotonic() - t1 < 8.0, "挂起 CLI 超时应在 8s 内返回"
+            print("  ok[11] OpenCode CLI 非阻塞看门狗（取消 + 硬超时均不卡死）")
+        finally:
+            agent._find_opencode_bin = real_find_oc
+
     print("agent llm smoke: ALL PASS")
 
 

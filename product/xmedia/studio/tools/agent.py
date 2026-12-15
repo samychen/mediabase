@@ -236,10 +236,53 @@ def _find_opencode_bin():
     return shutil.which("opencode")
 
 
+def _is_opencode_cli_backend(llm_config=None):
+    """判断当前配置是否会走本机 opencode CLI 后端。"""
+    cfg = llm_config if isinstance(llm_config, dict) else {}
+    endpoint = str(cfg.get("endpoint") or os.environ.get(
+        "XMEDIA_LLM_ENDPOINT", "") or os.environ.get(
+        "XMEDIA_LLM_BASE", "")).strip().lower()
+    key = str(cfg.get("api_key") or os.environ.get(
+        "XMEDIA_LLM_API_KEY", "") or os.environ.get(
+        "XMEDIA_LLM_KEY", "")).strip()
+    is_oc = ("opencode.ai/inference" in endpoint or
+             "opencode.ai/zen" in endpoint or
+             endpoint.startswith("cli://opencode"))
+    return is_oc and (not key or _find_opencode_bin() is not None)
+
+
+def _terminate_proc(proc, grace=1.0):
+    """SIGTERM 优雅退出，超时则 SIGKILL 兜底，避免孤儿 CLI 子进程残留。"""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=grace)
+    except Exception:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+
+
 def _call_opencode_cli_text(messages, model, timeout=90, on_delta=None,
-                            should_cancel=None):
-    """通过本机已登录 opencode CLI 调用 OpenCode 免费模型（避免公开 HTTP 端点 401/403）。"""
+                            should_cancel=None, idle_timeout=25):
+    """通过本机已登录 opencode CLI 调用 OpenCode 免费模型（避免公开 HTTP 端点 401/403）。
+
+    采用 selectors 非阻塞轮询 + 硬墙钟截止 + 静默卡死检测（stderr 合并到 stdout，
+    消除 PIPE 死锁并确保 timeout / 取消在 0.25s 内生效）。
+    """
+    import selectors
     import subprocess
+    import time
+
     oc_bin = _find_opencode_bin()
     if not oc_bin:
         raise LlmUnavailable("OpenCode 免费模型需本机已安装并登录 opencode CLI")
@@ -253,55 +296,88 @@ def _call_opencode_cli_text(messages, model, timeout=90, on_delta=None,
     proc = subprocess.Popen(
         [oc_bin, "--standalone", "run", "--format", "json", "--archived", "--auto",
          "--model", oc_model, prompt],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, encoding="utf-8", errors="replace", env=env)
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
     texts, plain, err_msg = [], [], ""
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ)
+    now = time.monotonic()
+    deadline = now + max(5, float(timeout))
+    last_out_at = now
+    first_byte_deadline = now + min(max(10.0, float(timeout)), 45.0)
     try:
-        for raw in (proc.stdout or ()):
+        while True:
             if should_cancel is not None and should_cancel():
-                proc.terminate()
+                _terminate_proc(proc)
                 raise AgentCancelled("已取消本轮智能体执行")
-            line = raw.strip()
-            if not line:
-                continue
-            try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                plain.append(line)
-                continue
-            if not isinstance(ev, dict):
-                continue
-            et = ev.get("type")
-            if et == "text":
-                part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
-                txt = part.get("text") if isinstance(part.get("text"), str) else (
-                    ev.get("text") if isinstance(ev.get("text"), str) else "")
-                if txt:
-                    texts.append(txt)
-                    if on_delta is not None:
-                        try:
-                            on_delta(txt)
-                        except Exception:
-                            pass
-            elif et == "error":
-                eo = ev.get("error") if isinstance(ev.get("error"), dict) else {}
-                ed = eo.get("data") if isinstance(eo.get("data"), dict) else {}
-                err_msg = str(ed.get("message") or eo.get("message") or ev.get("message") or "OpenCode CLI error")
-            elif et == "result" and isinstance(ev.get("result"), str):
-                texts.append(ev["result"])
-        rc = proc.wait(timeout=timeout)
+            now = time.monotonic()
+            if now >= deadline:
+                _terminate_proc(proc)
+                if texts:
+                    break
+                raise LlmUnavailable(f"OpenCode CLI 调用超时（{int(timeout)}s）")
+            if not texts and not plain and now >= first_byte_deadline:
+                _terminate_proc(proc)
+                raise LlmUnavailable(
+                    f"OpenCode CLI 长时间无响应（{int(min(timeout, 45))}s 无首字输出）")
+            if texts and (now - last_out_at) >= max(5.0, float(idle_timeout)):
+                _terminate_proc(proc)
+                break
+            events = sel.select(timeout=0.25)
+            eof = False
+            for key, _ in events:
+                raw = key.fileobj.readline()
+                if raw == "":
+                    eof = True
+                    break
+                last_out_at = time.monotonic()
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    plain.append(line)
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                et = ev.get("type")
+                if et == "text":
+                    part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+                    txt = part.get("text") if isinstance(part.get("text"), str) else (
+                        ev.get("text") if isinstance(ev.get("text"), str) else "")
+                    if txt:
+                        texts.append(txt)
+                        if on_delta is not None:
+                            try:
+                                on_delta(txt)
+                            except Exception:
+                                pass
+                elif et == "error":
+                    eo = ev.get("error") if isinstance(ev.get("error"), dict) else {}
+                    ed = eo.get("data") if isinstance(eo.get("data"), dict) else {}
+                    err_msg = str(ed.get("message") or eo.get("message") or ev.get("message") or "OpenCode CLI error")
+                elif et == "result" and isinstance(ev.get("result"), str):
+                    texts.append(ev["result"])
+            if eof or proc.poll() is not None:
+                break
+        rc = proc.wait(timeout=2) if proc.poll() is None else proc.returncode
     except AgentCancelled:
-        proc.kill()
+        _terminate_proc(proc)
         raise
     except subprocess.TimeoutExpired:
-        proc.kill()
-        raise LlmUnavailable(f"OpenCode CLI 调用超时（{timeout}s）")
+        _terminate_proc(proc)
+        rc = proc.returncode if proc.returncode is not None else -1
+    finally:
+        try:
+            sel.close()
+        except Exception:
+            pass
     if err_msg:
         raise LlmUnavailable(f"OpenCode CLI 调用失败：{err_msg}")
     answer = ("".join(texts) or "\n".join(plain)).strip()
     if not answer:
-        err_tail = (proc.stderr.read() if proc.stderr else "").strip()[:200]
-        raise LlmUnavailable(f"OpenCode CLI 无输出（rc={rc}）{('：' + err_tail) if err_tail else ''}")
+        raise LlmUnavailable(f"OpenCode CLI 无输出（rc={rc}）")
     return answer
 
 
@@ -454,9 +530,81 @@ def _call_llm_json(messages, llm_config=None, timeout=90, temperature=0.35,
     return _parse(content)
 
 
+_QA_SYSTEM_PROMPT = """你是 xmedia-kit Studio 的 AI 助手。用户正在进行普通提问、功能咨询或闲聊（不是要求修改视频 spec）。
+请直接、简洁、准确地用中文回答，不要修改 spec，也不要策划视频分镜。
+只输出一个合法 JSON 对象（不要 markdown 代码块）：
+{"reply": "你的简明回答"}"""
+
+
+def _is_lightweight_qa(msg):
+    """识别无需携带完整 HTML/CSS spec 的轻量问答/闲聊，大幅缩小上下文并缩短首字延迟。"""
+    text = str(msg or "").strip()
+    if not text or len(text) > 80:
+        return False
+    if re.search(
+        r"(?:修改|改成|改为|调整|换成|替换|删掉|删除|新增|添加|加上|插入|移动|交换|复制|生成|制作|创建|重做|规划|排版|渲染|导出|配音|旁白|字幕|转场|动画|背景|配色|颜色|字号|时长|标题|文案|镜|场景|模板|预设|品牌|片尾|竖屏|横屏|html|css|svg|spec|lottie)",
+        text, re.I,
+    ):
+        return False
+    return bool(re.search(
+        r"(?:你是什么|你是谁|什么模型|哪个模型|大模型|版本|你好|嗨|hi|hello|能做什么|有什么功能|怎么用|如何用|如何使用|帮我介绍|为什么|是什么|区别|原理|谢谢)",
+        text, re.I,
+    ) or text.endswith(("吗", "吗？", "吗?", "呢", "呢？", "呢?", "？", "?")))
+
+
+def _compact_spec_summary(spec):
+    """为轻量问答提炼紧凑的项目摘要（~300 字节，避免把几十 KB HTML 塞进 prompt）。"""
+    if not isinstance(spec, dict):
+        return {"scene_count": 0}
+    scenes = spec.get("scenes") or []
+    brief_scenes = []
+    for i, sc in enumerate(scenes[:12]):
+        if not isinstance(sc, dict):
+            continue
+        brief_scenes.append({
+            "index": i + 1,
+            "type": sc.get("type", "text"),
+            "title": str(sc.get("name") or sc.get("text") or "")[:32],
+            "duration": sc.get("duration", 3),
+        })
+    return {
+        "format": (spec.get("composition") or {}).get("format", "16:9"),
+        "design": spec.get("design") or "",
+        "scene_count": len(scenes),
+        "scenes": brief_scenes,
+    }
+
+
 def _llm_complete(message, spec, context=None, history=None, templates=None,
                   spec_dir="", llm_config=None, timeout=120, on_delta=None,
                   should_cancel=None):
+    # 轻量问答快路径（Claude Code / DeepSeek harness 上下文按需加载策略）：
+    # 不把完整 HTML/CSS spec、全部预设与素材清单塞进 prompt，降低 10~20× 输入 token。
+    if _is_lightweight_qa(message):
+        qa_messages = [{"role": "system", "content": _QA_SYSTEM_PROMPT}]
+        for h in (history or [])[-3:]:
+            h = h if isinstance(h, dict) else {}
+            u = str(h.get("user") or "").strip()
+            a = str(h.get("assistant") or "").strip()
+            if u:
+                qa_messages.append({"role": "user", "content": u[:300]})
+            if a:
+                qa_messages.append({"role": "assistant", "content": a[:300]})
+        qa_messages.append({
+            "role": "user",
+            "content": json.dumps({
+                "instruction": message,
+                "project_summary": _compact_spec_summary(spec),
+            }, ensure_ascii=False),
+        })
+        data = _call_llm_json(
+            qa_messages,
+            llm_config=llm_config, timeout=min(timeout, 45), temperature=0.3,
+            max_tokens=2048, on_delta=on_delta, should_cancel=should_cancel)
+        if not isinstance(data, dict) or ("spec" not in data and "reply" not in data):
+            raise LlmUnavailable("LLM 响应缺少 reply/spec 字段")
+        return data
+
     presets_info = []
     try:
         import compose
@@ -582,6 +730,16 @@ def generate_multistep(message, base, spec_dir="", llm_config=None, on_step=None
                        history=None, on_phase=None, should_cancel=None):
     """多步导演流水线：1) 策划大纲与品牌 SVG → 2) 并发精雕每镜 HTML+CSS → 3) 组装与校验。"""
     import concurrent.futures
+    import time
+
+    is_cli = _is_opencode_cli_backend(llm_config)
+    # OpenCode CLI 每个 worker 会冷启动子进程，并发度限制为 2 避免 CPU/会话锁争抢；
+    # 直连 HTTP API 保持 4 并发。整条流水线统一设 180s 墙钟预算，防止 10+ 分钟失控。
+    max_workers = 2 if is_cli else 4
+    pipeline_deadline = time.monotonic() + 180.0
+
+    def _remaining_s():
+        return pipeline_deadline - time.monotonic()
 
     def _check():
         if should_cancel is not None and should_cancel():
@@ -653,13 +811,16 @@ def generate_multistep(message, base, spec_dir="", llm_config=None, on_step=None
         }
         def _attempt(extra=None):
             _check()
+            rem = _remaining_s()
+            if rem <= 5:
+                raise LlmUnavailable("流水线时间预算已耗尽，改用基础镜头兜底")
             up = dict(user_payload)
             if extra:
                 up.update(extra)
             return _call_llm_json(
                 [{"role": "system", "content": sys_scene},
                  {"role": "user", "content": json.dumps(up, ensure_ascii=False)}],
-                llm_config=llm_config, timeout=75, temperature=0.4,
+                llm_config=llm_config, timeout=min(75, max(20, int(rem))), temperature=0.4,
                 max_tokens=16384, should_cancel=should_cancel)
 
         def _mk_obj(res):
@@ -687,29 +848,23 @@ def generate_multistep(message, base, spec_dir="", llm_config=None, on_step=None
         except AgentCancelled:
             raise
         except Exception as first_err:
-            # 诊断日志: 失败原因 + 响应结构摘要（stderr → Studio 进程输出）
+            # 诊断日志: 失败原因（stderr → Studio 进程输出）
             print(f"[agent] 镜{idx + 1} 生成失败: {type(first_err).__name__}: "
                   f"{str(first_err)[:200]}", file=sys.stderr)
-            try:
-                res_keys = sorted(res.keys()) if isinstance(res, dict) else type(res).__name__
-                content_len = 0
-                print(f"[agent] 镜{idx + 1} 响应结构: keys={res_keys}", file=sys.stderr)
-            except Exception:
-                pass
-            # 自修复重试: 首次失败（多为 V4 思考过程污染/JSON 截断）时
-            # 带错误反馈再试一次，仍失败才走基础类型兜底
-            try:
-                res = _attempt({
-                    "retry_feedback": "上一次输出未能解析（%s）。"
-                                      "请只输出一个合法 JSON 对象："
-                                      "{\"html\": \"...\", \"css\": \"...\"}，"
-                                      "不要包含思考过程、markdown 代码块或任何额外文本。"
-                                      % str(first_err)[:120]})
-                return _mk_obj(res)
-            except AgentCancelled:
-                raise
-            except Exception:
-                pass
+            # 自修复重试: 仅在剩余预算充足（>25s）时带错误反馈再试一次
+            if _remaining_s() > 25:
+                try:
+                    res = _attempt({
+                        "retry_feedback": "上一次输出未能解析（%s）。"
+                                          "请只输出一个合法 JSON 对象："
+                                          "{\"html\": \"...\", \"css\": \"...\"}，"
+                                          "不要包含思考过程、markdown 代码块或任何额外文本。"
+                                          % str(first_err)[:120]})
+                    return _mk_obj(res)
+                except AgentCancelled:
+                    raise
+                except Exception:
+                    pass
         fallback = {
                 "type": "title" if idx == 0 else "text",
                 "kicker": str(sc_plan.get("role") or "").upper(),
@@ -725,7 +880,7 @@ def generate_multistep(message, base, spec_dir="", llm_config=None, on_step=None
         return idx, fallback
 
     crafted = [None] * len(scenes_plan)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         futs = [pool.submit(_craft_one, i, sp) for i, sp in enumerate(scenes_plan)]
         for fut in concurrent.futures.as_completed(futs):
             _check()
@@ -825,9 +980,9 @@ def generate_multistep(message, base, spec_dir="", llm_config=None, on_step=None
                                                 sc.get("bg")))
                    for i, sc in enumerate(crafted) if sc.get("type") == "html"]
     refine_jobs = [(i, sc, iss) for i, sc, iss in refine_jobs if iss]
-    if refine_jobs:
+    if refine_jobs and _remaining_s() > 45:
         _emit(2, f"{len(refine_jobs)} 个镜头未过质量检查，逐镜精修中", "running")
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as rpool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as rpool:
             rfuts = [rpool.submit(_refine_one, i, sc, iss)
                      for i, sc, iss in refine_jobs]
             fixed = sum(1 for rf in rfuts if rf.result())

@@ -23,6 +23,8 @@ export interface CliRunOptions {
   mcpUrl?: string
   signal?: AbortSignal
   timeoutMs?: number
+  /** Abort a hung CLI if no new output arrives for this long after initial output (default 45s). */
+  idleTimeoutMs?: number
   onDelta?: (text: string) => void
   onTool?: (name: string) => void
 }
@@ -36,6 +38,7 @@ export interface CliRunResult {
 }
 
 const DEFAULT_CLI_TIMEOUT_MS = 180_000
+const DEFAULT_CLI_IDLE_TIMEOUT_MS = 45_000
 
 async function isExecutable(filePath: string): Promise<boolean> {
   try {
@@ -230,10 +233,11 @@ export function parseStreamJsonLine(line: string): {
   return { texts, tools, parsed: true }
 }
 
-/** Spawn the detected CLI backend, stream assistant deltas, and respect AbortSignal / timeout. */
+/** Spawn the detected CLI backend, stream assistant deltas, and respect AbortSignal / timeout / idle stall. */
 export async function runCliBackend(opts: CliRunOptions): Promise<CliRunResult> {
   const { cli, prompt, model, mcpUrl, signal, onDelta, onTool } = opts
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS
+  const idleTimeoutMs = opts.idleTimeoutMs ?? DEFAULT_CLI_IDLE_TIMEOUT_MS
   const args = buildCliArgs(cli.id, prompt, model, mcpUrl)
   const searchPaths = await buildSearchPaths()
   const cleanMcp = mcpUrl?.trim() ?? ''
@@ -258,18 +262,36 @@ export async function runCliBackend(opts: CliRunOptions): Promise<CliRunResult> 
     let isError = false
     let settled = false
     let aborted = false
+    let hasOutput = false
+    let lastOutputAt = Date.now()
+    let killTimer: ReturnType<typeof setTimeout> | null = null
+
+    const killWithEscalation = (): void => {
+      try { proc.kill('SIGTERM') } catch { /* ignore */ }
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          try { proc.kill('SIGKILL') } catch { /* ignore */ }
+        }, 1_500)
+      }
+    }
+
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      clearInterval(idleWatcher)
+      if (killTimer) clearTimeout(killTimer)
+      signal?.removeEventListener('abort', onAbort)
+    }
 
     const finish = (res: CliRunResult): void => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
+      cleanup()
       resolve(res)
     }
 
     const onAbort = (): void => {
       aborted = true
-      try { proc.kill('SIGTERM') } catch { /* ignore */ }
+      killWithEscalation()
     }
     if (signal?.aborted) {
       onAbort()
@@ -288,29 +310,43 @@ export async function runCliBackend(opts: CliRunOptions): Promise<CliRunResult> 
       })
     }, timeoutMs)
 
+    const idleWatcher = setInterval(() => {
+      if (settled || !hasOutput) return
+      if (Date.now() - lastOutputAt >= idleTimeoutMs) {
+        killWithEscalation()
+      }
+    }, 2_000)
+
     const handleLine = (rawLine: string): void => {
       const trimmed = rawLine.trim()
       if (!trimmed) return
+      lastOutputAt = Date.now()
       const ev = parseStreamJsonLine(trimmed)
       if (!ev.parsed) {
         plainLines.push(trimmed)
+        hasOutput = true
         if (cli.id === 'codex') onDelta?.(`${trimmed}\n`)
         return
       }
       for (const t of ev.texts) {
         texts.push(t)
+        hasOutput = true
         onDelta?.(t)
       }
       for (const toolName of ev.tools) {
         steps.push({ name: `${cli.id}:${toolName}`, result: { ok: true } })
         onTool?.(toolName)
       }
-      if (ev.result) resultText = ev.result
+      if (ev.result) {
+        resultText = ev.result
+        hasOutput = true
+      }
       if (ev.isError) isError = true
     }
 
     proc.stdout.setEncoding('utf8')
     proc.stdout.on('data', (chunk: string) => {
+      lastOutputAt = Date.now()
       stdoutBuf += chunk
       let nl: number
       while ((nl = stdoutBuf.indexOf('\n')) >= 0) {
@@ -328,8 +364,7 @@ export async function runCliBackend(opts: CliRunOptions): Promise<CliRunResult> 
     proc.on('error', (err) => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
+      cleanup()
       reject(err)
     })
 

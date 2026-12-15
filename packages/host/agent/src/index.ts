@@ -153,6 +153,85 @@ function budget(content: string, maxChars: number): string {
   return JSON.stringify({ truncated: true, totalChars: content.length, preview: content.slice(0, maxChars) })
 }
 
+/**
+ * Context-window hygiene (Claude Code / DeepSeek harness style):
+ * compact older `role: 'tool'` payloads while keeping the latest `keepRecentTools`
+ * tool outputs intact so multi-round loops do not bloat prompt tokens or latency.
+ */
+export function compactOlderToolResults(
+  messages: ChatMessage[],
+  keepRecentTools = 4,
+  maxOldChars = 1_200,
+): void {
+  const toolIndices: number[] = []
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i]!.role === 'tool') toolIndices.push(i)
+  }
+  const cutoff = toolIndices.length - keepRecentTools
+  if (cutoff <= 0) return
+  for (let k = 0; k < cutoff; k++) {
+    const msg = messages[toolIndices[k]!]!
+    if (typeof msg.content === 'string' && msg.content.length > maxOldChars) {
+      msg.content = JSON.stringify({
+        compacted: true,
+        originalChars: msg.content.length,
+        preview: msg.content.slice(0, maxOldChars),
+      })
+    }
+  }
+}
+
+/** True for transient HTTP/network failures (429/502/503/504 or connection resets) worth retrying. */
+export function isTransientRpcError(err: unknown): boolean {
+  if (err instanceof RpcError) {
+    const status = typeof (err.data as { status?: unknown } | undefined)?.status === 'number'
+      ? (err.data as { status: number }).status
+      : 0
+    if (status === 429 || status === 502 || status === 503 || status === 504) return true
+    if (status === 0 && err.code === RpcCode.UNAVAILABLE && /无法连接|fetch failed|ECONNRESET|ETIMEDOUT|socket/i.test(err.message)) {
+      return true
+    }
+    return false
+  }
+  return false
+}
+
+/** Retry transient LLM transport/rate-limit errors with short exponential backoff. */
+export async function withTransientRetry<T>(
+  fn: () => Promise<T>,
+  opts: { maxRetries?: number; baseDelayMs?: number; signal?: AbortSignal; canRetry?: () => boolean } = {},
+): Promise<T> {
+  const maxRetries = opts.maxRetries ?? 2
+  const baseDelayMs = opts.baseDelayMs ?? 400
+  let attempt = 0
+  while (true) {
+    try {
+      return await fn()
+    } catch (err) {
+      if (attempt >= maxRetries || opts.signal?.aborted || !isTransientRpcError(err) || (opts.canRetry && !opts.canRetry())) {
+        throw err
+      }
+      const delayMs = baseDelayMs * Math.pow(2, attempt) + Math.floor(Math.random() * 120)
+      attempt += 1
+      await new Promise<void>((resolve, reject) => {
+        if (opts.signal?.aborted) {
+          reject(err)
+          return
+        }
+        const t = setTimeout(() => {
+          opts.signal?.removeEventListener('abort', onAbort)
+          resolve()
+        }, delayMs)
+        const onAbort = (): void => {
+          clearTimeout(t)
+          reject(err)
+        }
+        opts.signal?.addEventListener('abort', onAbort, { once: true })
+      })
+    }
+  }
+}
+
 export function apply(ctx: Context, rawConfig: AgentConfig): void {
   const config = parse(Config, rawConfig)
   const registry: RegistryService = ctx.tools
@@ -281,7 +360,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
    * events while the model talks; tool calls arrive split across chunks and are
    * assembled here — execution still waits for the complete message.
    */
-  async function chatStream(messages: ChatMessage[], llm: ActiveLLM, wire: Map<string, string>, run: number, cancelSignal?: AbortSignal): Promise<ChatMessage> {
+  async function chatStream(messages: ChatMessage[], llm: ActiveLLM, wire: Map<string, string>, run: number, cancelSignal?: AbortSignal, onFirstDelta?: () => void): Promise<ChatMessage> {
     const url = completionsUrl(llm.baseUrl)
     let res: Response
     try {
@@ -354,6 +433,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         }
         const delta = parsed.choices?.[0]?.delta
         if (typeof delta?.content === 'string' && delta.content !== '') {
+          if (content === '') onFirstDelta?.()
           content += delta.content
           ctx.events.emit('agent.delta', { run, text: delta.content })
         }
@@ -584,7 +664,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         .slice(-HISTORY_TURNS)
       const baseSystem = (typeof o.systemPrompt === 'string' && o.systemPrompt.trim() !== '')
         ? o.systemPrompt.trim()
-        : '你是本应用的助手,用提供的工具完成任务,简明回答。遇到用户明确表达的偏好、常用路径或重要排障结论时,可调用 agent.memory.save 记住。'
+        : '你是本应用的助手，用提供的工具完成任务，简明直接回答。普通知识问答或闲聊直接回答，不要调用无关工具；需要查询多项状态或排障时，可一次并发调用多个只读工具。遇到用户明确表达的偏好、常用路径或重要排障结论时，可调用 agent.memory.save 记住。'
       const memoryBlock = await store.formatMemoryBlock(30)
       const systemContent = `${baseSystem}${memoryBlock}`
       const messages: ChatMessage[] = [
@@ -609,18 +689,26 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
       let ok = false
       let visionEnabled = shouldAttachVisionImages(llm.model, o.vision ?? llm.vision)
       let visionAttached = false
+      const callRepeatCounts = new Map<string, number>()
       try {
         for (let round = 0; round < maxSteps; round++) {
           if (ac.signal.aborted) {
             answer = '已取消本轮智能体执行。'
             break
           }
+          if (round > 0) {
+            compactOlderToolResults(messages)
+          }
           let reply: ChatMessage
-          const requestReply = (): Promise<ChatMessage> => (
-            config.stream
-              ? chatStream(messages, llm, wire, run, ac.signal)
-              : chatOnce(messages, llm, wire, ac.signal)
-          )
+          const requestReply = (): Promise<ChatMessage> => {
+            let emittedDelta = false
+            return withTransientRetry(
+              () => (config.stream
+                ? chatStream(messages, llm, wire, run, ac.signal, () => { emittedDelta = true })
+                : chatOnce(messages, llm, wire, ac.signal)),
+              { signal: ac.signal, canRetry: () => !emittedDelta },
+            )
+          }
           try {
             reply = await requestReply()
           } catch (e) {
@@ -654,81 +742,154 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
           messages.push({ role: 'assistant', content: reply.content ?? null, tool_calls: reply.tool_calls })
           const roundImages: VisionImagePart[] = []
           const imageToolNames: string[] = []
-          for (const call of reply.tool_calls) {
-            if (ac.signal.aborted) break
-            const view = byWire.get(call.function.name)
-            if (!view) {
-              steps.push({ name: call.function.name, error: `agent: 注册表无此工具 "${call.function.name}"` })
-              messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: 'unknown tool' }) })
-              continue
-            }
-            let parsed: Record<string, unknown>
-            try {
-              parsed = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>
-            } catch {
-              parsed = {}
-            }
-            const step: AgentStep = { name: call.function.name, args: parsed }
-            if (shouldRequireApproval(view, o.approveMutations)) {
-              const req = approvals.request({ run, signal: ac.signal })
+
+          // Parallel read-only tool batching (Claude Code / DeepSeek harness pattern):
+          // when the model emits 2+ independent read-only tools with no approval gate,
+          // run them concurrently via Promise.all while preserving step/message order.
+          const allParallelSafe = reply.tool_calls.length > 1 && reply.tool_calls.every((call) => {
+            const v = byWire.get(call.function.name)
+            return Boolean(v && !v.mutates && !shouldRequireApproval(v, o.approveMutations))
+          })
+
+          if (allParallelSafe) {
+            const batchResults = await Promise.all(reply.tool_calls.map(async (call) => {
+              const view = byWire.get(call.function.name)!
+              let parsed: Record<string, unknown>
+              try {
+                parsed = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>
+              } catch {
+                parsed = {}
+              }
+              const sig = `${view.name}:${JSON.stringify(parsed)}`
+              const seen = (callRepeatCounts.get(sig) ?? 0) + 1
+              callRepeatCounts.set(sig, seen)
+              const step: AgentStep = { name: call.function.name, args: parsed }
+              if (seen >= 3) {
+                step.error = '检测到重复调用相同工具与参数，请基于已有结果直接回答或更换查询条件'
+                return { call, view, step }
+              }
+              ctx.events.emit('agent.progress', { run, phase: 'tool-start', name: view.name })
+              try {
+                step.result = await ctx.api.call('tools.run', { name: view.name, args: parsed })
+              } catch (e) {
+                step.error = describeRpcError(e)
+              }
               ctx.events.emit('agent.progress', {
                 run,
-                phase: 'approval-required',
-                approvalId: req.id,
+                phase: 'tool-done',
                 name: view.name,
-                description: view.description,
-                args: parsed,
+                ...(step.error !== undefined ? { error: step.error } : {}),
               })
-              const decision = await req.promise
-              if (!decision.approved) {
-                step.error = decision.reason === 'timeout'
-                  ? '写操作审批超时，已自动拒绝'
-                  : decision.reason === 'cancelled'
-                    ? '已取消本轮执行，写操作未执行'
-                    : '用户已拒绝执行该写操作'
-                ctx.events.emit('agent.progress', {
-                  run,
-                  phase: 'tool-done',
-                  name: view.name,
-                  error: step.error,
-                })
+              return { call, view, step }
+            }))
+            for (const { call, view, step } of batchResults) {
+              steps.push(step)
+              if (visionEnabled && step.error === undefined && roundImages.length < 3) {
+                const extracted = extractToolImagesForVision(step.result, { maxImages: 3 - roundImages.length })
+                if (extracted.length > 0) {
+                  roundImages.push(...extracted)
+                  imageToolNames.push(view.name)
+                }
+              }
+              messages.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                content: budget(
+                  JSON.stringify(step.error !== undefined ? { error: step.error } : redactImagesForModel(step.result)),
+                  config.maxToolChars ?? 24_000,
+                ),
+              })
+            }
+          } else {
+            for (const call of reply.tool_calls) {
+              if (ac.signal.aborted) break
+              const view = byWire.get(call.function.name)
+              if (!view) {
+                steps.push({ name: call.function.name, error: `agent: 注册表无此工具 "${call.function.name}"` })
+                messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: 'unknown tool' }) })
+                continue
+              }
+              let parsed: Record<string, unknown>
+              try {
+                parsed = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>
+              } catch {
+                parsed = {}
+              }
+              const step: AgentStep = { name: call.function.name, args: parsed }
+              const sig = `${view.name}:${JSON.stringify(parsed)}`
+              const seen = (callRepeatCounts.get(sig) ?? 0) + 1
+              callRepeatCounts.set(sig, seen)
+              if (seen >= 3) {
+                step.error = '检测到重复调用相同工具与参数，请基于已有结果直接回答或更换查询条件'
                 steps.push(step)
                 messages.push({
                   role: 'tool',
                   tool_call_id: call.id,
-                  content: JSON.stringify({ error: step.error, rejected: true }),
+                  content: JSON.stringify({ error: step.error, loopGuarded: true }),
                 })
                 continue
               }
-            }
-            ctx.events.emit('agent.progress', { run, phase: 'tool-start', name: view.name })
-            try {
-              step.result = await ctx.api.call('tools.run', { name: view.name, args: parsed })
-            } catch (e) {
-              step.error = describeRpcError(e)
-            }
-            ctx.events.emit('agent.progress', {
-              run,
-              phase: 'tool-done',
-              name: view.name,
-              ...(step.error !== undefined ? { error: step.error } : {}),
-            })
-            steps.push(step)
-            if (visionEnabled && step.error === undefined && roundImages.length < 3) {
-              const extracted = extractToolImagesForVision(step.result, { maxImages: 3 - roundImages.length })
-              if (extracted.length > 0) {
-                roundImages.push(...extracted)
-                imageToolNames.push(view.name)
+              if (shouldRequireApproval(view, o.approveMutations)) {
+                const req = approvals.request({ run, signal: ac.signal })
+                ctx.events.emit('agent.progress', {
+                  run,
+                  phase: 'approval-required',
+                  approvalId: req.id,
+                  name: view.name,
+                  description: view.description,
+                  args: parsed,
+                })
+                const decision = await req.promise
+                if (!decision.approved) {
+                  step.error = decision.reason === 'timeout'
+                    ? '写操作审批超时，已自动拒绝'
+                    : decision.reason === 'cancelled'
+                      ? '已取消本轮执行，写操作未执行'
+                      : '用户已拒绝执行该写操作'
+                  ctx.events.emit('agent.progress', {
+                    run,
+                    phase: 'tool-done',
+                    name: view.name,
+                    error: step.error,
+                  })
+                  steps.push(step)
+                  messages.push({
+                    role: 'tool',
+                    tool_call_id: call.id,
+                    content: JSON.stringify({ error: step.error, rejected: true }),
+                  })
+                  continue
+                }
               }
+              ctx.events.emit('agent.progress', { run, phase: 'tool-start', name: view.name })
+              try {
+                step.result = await ctx.api.call('tools.run', { name: view.name, args: parsed })
+              } catch (e) {
+                step.error = describeRpcError(e)
+              }
+              ctx.events.emit('agent.progress', {
+                run,
+                phase: 'tool-done',
+                name: view.name,
+                ...(step.error !== undefined ? { error: step.error } : {}),
+              })
+              steps.push(step)
+              if (visionEnabled && step.error === undefined && roundImages.length < 3) {
+                const extracted = extractToolImagesForVision(step.result, { maxImages: 3 - roundImages.length })
+                if (extracted.length > 0) {
+                  roundImages.push(...extracted)
+                  imageToolNames.push(view.name)
+                }
+              }
+              messages.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                content: budget(
+                  JSON.stringify(step.error !== undefined ? { error: step.error } : redactImagesForModel(step.result)),
+                  config.maxToolChars ?? 24_000,
+                ),
+              })
             }
-            messages.push({
-              role: 'tool',
-              tool_call_id: call.id,
-              content: budget(
-                JSON.stringify(step.error !== undefined ? { error: step.error } : redactImagesForModel(step.result)),
-                config.maxToolChars ?? 24_000,
-              ),
-            })
           }
           if (visionEnabled && roundImages.length > 0) {
             messages.push(buildVisionObservationMessage(imageToolNames, roundImages))
