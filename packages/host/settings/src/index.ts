@@ -34,6 +34,7 @@ const KNOWN_KEYS = {
   'llm.key': z.string().description('LLM API Key(明文存本地文件)'),
   'llm.base': z.string().description('OpenAI 兼容 base URL'),
   'llm.model': z.string().description('模型名'),
+  'llm.vision': z.string().description('多模态看图模式: auto/on/off'),
 } as const
 
 export interface SettingsConfig {
