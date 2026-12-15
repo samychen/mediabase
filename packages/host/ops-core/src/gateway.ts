@@ -1,7 +1,7 @@
 // @mediabase/ops-core — TLS/TCP long-connection node gateway with handshake auth,
-// live & offline node registry, heartbeat supervision, synthetic checks, log tailing,
-// remote FS browser, OTA trigger, batch & scheduled jobs, metrics snapshots,
-// Prometheus export, fleet inspection, and multiplexed stream dispatch.
+// live & offline node registry, heartbeat supervision, synthetic checks, streaming terminal &
+// log follow, remote FS read/write/upload, one-click OTA, batch & scheduled jobs,
+// rolling daily metrics archive, Prometheus export, auto-remediation, RBAC, and fleet inspection.
 
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -29,7 +29,12 @@ import {
   type OpsJobRunRecord,
   type OpsScheduledJob,
 } from './jobs.js'
-import { MetricsRingBuffer, renderPrometheusMetrics, type NodeMetricSample } from './metrics.js'
+import {
+  MetricsArchive,
+  MetricsRingBuffer,
+  renderPrometheusMetrics,
+  type NodeMetricSample,
+} from './metrics.js'
 import {
   decodeJsonPayload,
   encodeJsonFrame,
@@ -44,7 +49,10 @@ import {
 import {
   CommandPolicy,
   OpsAuditLog,
+  OpsRbacPolicy,
   type CommandPolicyOptions,
+  type OpsRbacOptions,
+  type OpsRole,
 } from './security.js'
 import {
   SyntheticMonitor,
@@ -74,11 +82,14 @@ export interface OpsGatewayOptions {
   heartbeatTimeoutMs?: number
   maxMetricSamplesPerNode?: number
   commandPolicy?: CommandPolicyOptions
+  rbac?: OpsRbacOptions
   auditLogPath?: string
-  /** Optional JSON file path to persist alert rules, notification channels, silences, jobs, known nodes & synthetic targets. */
+  /** Optional JSON file path to persist alert rules, channels, silences, jobs, RBAC, known nodes & synthetic targets. */
   statePath?: string
   /** Optional JSON file path to persist rolling metric snapshots across restarts. */
   metricsSnapshotPath?: string
+  /** Optional directory for rolling daily NDJSON multi-day metrics archive. */
+  metricsArchiveDir?: string
   alerts?: AlertEngineOptions
   synthetic?: SyntheticMonitorOptions
 }
@@ -96,6 +107,26 @@ export interface ExecCommandResult {
   exitCode: number | null
   deniedReason?: string
   matchedRule?: string
+}
+
+export interface TerminalOutputEvent {
+  sessionId: string
+  nodeId: string
+  type: 'stdout' | 'stderr' | 'exit' | 'denied' | 'error'
+  data?: string
+  code?: number | null
+  signal?: string | null
+  reason?: string
+  matchedRule?: string
+  message?: string
+}
+
+export interface LogLineStreamEvent {
+  followId: string
+  nodeId: string
+  type: 'line' | 'follow-started' | 'follow-ended' | 'error'
+  line?: string
+  error?: string
 }
 
 export interface TailLogsOptions {
@@ -140,7 +171,18 @@ export interface FsReadOptions {
   actor?: string
 }
 
-export type BrowseFsOptions = FsListOptions | FsReadOptions
+export interface FsWriteOptions {
+  type: 'write'
+  filePath: string
+  content: string
+  encoding?: 'utf8' | 'base64'
+  append?: boolean
+  createBackup?: boolean
+  timeoutMs?: number
+  actor?: string
+}
+
+export type BrowseFsOptions = FsListOptions | FsReadOptions | FsWriteOptions
 
 export interface FsListResult {
   ok: boolean
@@ -162,12 +204,30 @@ export interface FsReadResult {
   error?: string
 }
 
-export type BrowseFsResult = FsListResult | FsReadResult
+export interface FsWriteResult {
+  ok: boolean
+  type: 'write'
+  filePath: string
+  bytesWritten: number
+  sha256?: string
+  backupPath?: string
+  error?: string
+}
+
+export type BrowseFsResult = FsListResult | FsReadResult | FsWriteResult
 
 export interface TriggerOtaOptions {
   targetPath: string
   candidatePath: string
   expectedSha256: string
+  targetVersion: string
+  timeoutMs?: number
+  actor?: string
+}
+
+export interface UploadOtaOptions {
+  targetPath: string
+  contentBase64: string
   targetVersion: string
   timeoutMs?: number
   actor?: string
@@ -219,6 +279,7 @@ interface PersistedOpsState {
   syntheticTargets?: SyntheticTarget[]
   jobs?: OpsScheduledJob[]
   knownNodes?: OpsNodeSnapshot[]
+  rbac?: { defaultRole: OpsRole; requireProdConfirmation: boolean }
 }
 
 export class OpsGateway extends EventEmitter {
@@ -238,8 +299,13 @@ export class OpsGateway extends EventEmitter {
   private snapshotTimer: ReturnType<typeof setInterval> | null = null
   private readonly nodes = new Map<string, ActiveNodeRecord>()
   private readonly knownNodes = new Map<string, OpsNodeSnapshot>()
+  private readonly activeTermSessions = new Map<string, { nodeId: string; stream: MuxStream }>()
+  private readonly activeLogFollows = new Map<string, { nodeId: string; stream: MuxStream }>()
+
   readonly metrics: MetricsRingBuffer
+  readonly metricsArchive: MetricsArchive | null
   readonly commandPolicy: CommandPolicy
+  readonly rbac: OpsRbacPolicy
   readonly audit: OpsAuditLog
   readonly alerts: AlertEngine
   readonly synthetic: SyntheticMonitor
@@ -258,12 +324,18 @@ export class OpsGateway extends EventEmitter {
     this.metricsSnapshotPath =
       options.metricsSnapshotPath ??
       (options.statePath ? path.join(path.dirname(options.statePath), 'ops-metrics-snapshot.json') : undefined)
+    const archiveDir =
+      options.metricsArchiveDir ??
+      (options.statePath ? path.join(path.dirname(options.statePath), 'ops-metrics-archive') : undefined)
+    this.metricsArchive = archiveDir ? new MetricsArchive({ dirPath: archiveDir }) : null
+
     this.metrics = new MetricsRingBuffer(
       options.maxMetricSamplesPerNode !== undefined
         ? { maxSamplesPerNode: options.maxMetricSamplesPerNode }
         : {},
     )
     this.commandPolicy = new CommandPolicy(options.commandPolicy)
+    this.rbac = new OpsRbacPolicy(options.rbac)
     this.audit = new OpsAuditLog(
       options.auditLogPath !== undefined ? { filePath: options.auditLogPath } : {},
     )
@@ -272,8 +344,20 @@ export class OpsGateway extends EventEmitter {
     this.jobs = new OpsJobScheduler({
       execBatch: (command, targetNodes, opts) => this.execBatchCommand(command, targetNodes, opts),
     })
+
     this.alerts.on('alert', (alert: OpsAlert) => this.emit('alert', alert))
     this.alerts.on('alert-resolved', (alert: OpsAlert) => this.emit('alert-resolved', alert))
+    this.alerts.on('remediation-trigger', ({ ruleId, jobId, alert }: { ruleId: string; jobId: string; alert: OpsAlert }) => {
+      this.audit.record({
+        actor: 'auto-remediation',
+        nodeId: alert.nodeId,
+        action: 'remediation.run',
+        target: `${ruleId} -> job:${jobId}`,
+        allowed: true,
+      })
+      void this.jobs.runJob(jobId, 'auto-remediation')
+      this.emit('remediation-triggered', { ruleId, jobId, alert })
+    })
     this.synthetic.on('result', (res: SyntheticCheckResult) => {
       this.alerts.evaluateSyntheticResult(res)
       this.emit('synthetic-result', res)
@@ -322,6 +406,7 @@ export class OpsGateway extends EventEmitter {
         syntheticTargets: this.synthetic.exportState(),
         jobs: this.jobs.exportState(),
         knownNodes: knownList,
+        rbac: this.rbac.getPolicy(),
       }
       fs.writeFileSync(this.statePath, JSON.stringify(payload, null, 2), 'utf8')
     } catch {
@@ -345,6 +430,9 @@ export class OpsGateway extends EventEmitter {
       }
       if (Array.isArray(parsed.jobs)) {
         this.jobs.importState(parsed.jobs)
+      }
+      if (parsed.rbac) {
+        this.rbac.updatePolicy(parsed.rbac)
       }
       if (Array.isArray(parsed.knownNodes)) {
         this.knownNodes.clear()
@@ -440,6 +528,11 @@ export class OpsGateway extends EventEmitter {
       clearInterval(this.snapshotTimer)
       this.snapshotTimer = null
     }
+    for (const s of this.activeTermSessions.values()) s.stream.close()
+    this.activeTermSessions.clear()
+    for (const f of this.activeLogFollows.values()) f.stream.close()
+    this.activeLogFollows.clear()
+
     if (this.metricsSnapshotPath) {
       this.metrics.saveSnapshot(this.metricsSnapshotPath)
     }
@@ -458,6 +551,17 @@ export class OpsGateway extends EventEmitter {
     await new Promise<void>((resolve) => {
       srv.close(() => resolve())
     })
+  }
+
+  queryMetricsHistory(nodeId: string, windowMs: number, maxPoints = 120): NodeMetricSample[] {
+    // Use rolling archive for long windows (> 4h) or when ring buffer has sparse data.
+    if (this.metricsArchive && windowMs > 4 * 3600_000) {
+      const archived = this.metricsArchive.queryRange(nodeId, windowMs, maxPoints)
+      if (archived.length > 0) return archived
+    }
+    const mem = this.metrics.historyRange(nodeId, windowMs, maxPoints)
+    if (mem.length > 0) return mem
+    return this.metricsArchive ? this.metricsArchive.queryRange(nodeId, windowMs, maxPoints) : []
   }
 
   listNodes(): OpsNodeSnapshot[] {
@@ -566,6 +670,155 @@ export class OpsGateway extends EventEmitter {
   }
 
   /**
+   * Start a streaming remote command session over 'terminal' channel.
+   * Output chunks are emitted as `'terminal-output'` events; can be cancelled via `cancelTerminalSession`.
+   */
+  startTerminalSession(
+    nodeId: string,
+    command: string,
+    options: ExecCommandOptions = {},
+  ): { sessionId: string; allowed: boolean; deniedReason?: string; matchedRule?: string } {
+    const actor = options.actor ?? 'api'
+    const verdict = this.commandPolicy.evaluate(command)
+    if (!verdict.allowed) {
+      this.audit.record({
+        actor,
+        nodeId,
+        action: 'terminal.denied',
+        target: command,
+        allowed: false,
+        ...(verdict.reason !== undefined ? { detail: verdict.reason } : {}),
+      })
+      return {
+        sessionId: '',
+        allowed: false,
+        ...(verdict.reason !== undefined ? { deniedReason: verdict.reason } : {}),
+        ...(verdict.matchedRule !== undefined ? { matchedRule: verdict.matchedRule } : {}),
+      }
+    }
+
+    const sessionId = randomUUID()
+    const stream = this.openNodeStream(nodeId, 'terminal')
+    this.activeTermSessions.set(sessionId, { nodeId, stream })
+    this.audit.record({
+      actor,
+      nodeId,
+      action: 'terminal.exec',
+      target: command,
+      allowed: true,
+    })
+
+    const timeoutMs = Math.max(1000, Math.min(options.timeoutMs ?? 120_000, 300_000))
+
+    stream.on('data', (chunk: Buffer) => {
+      let msg: Omit<TerminalOutputEvent, 'sessionId' | 'nodeId'>
+      try {
+        msg = JSON.parse(chunk.toString('utf8')) as typeof msg
+      } catch {
+        return
+      }
+      this.emit('terminal-output', { sessionId, nodeId, ...msg } satisfies TerminalOutputEvent)
+      if (msg.type === 'exit' || msg.type === 'denied' || msg.type === 'error') {
+        this.activeTermSessions.delete(sessionId)
+        stream.close()
+      }
+    })
+
+    stream.once('close', () => {
+      if (this.activeTermSessions.delete(sessionId)) {
+        this.emit('terminal-output', {
+          sessionId,
+          nodeId,
+          type: 'exit',
+          code: null,
+        } satisfies TerminalOutputEvent)
+      }
+    })
+
+    stream.sendJson({
+      type: 'exec',
+      id: sessionId,
+      command,
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      timeoutMs,
+    })
+
+    return { sessionId, allowed: true }
+  }
+
+  cancelTerminalSession(sessionId: string, signal: 'SIGINT' | 'SIGTERM' = 'SIGINT'): boolean {
+    const active = this.activeTermSessions.get(sessionId)
+    if (!active) return false
+    try {
+      active.stream.sendJson({ type: 'signal', id: sessionId, signal })
+    } catch {
+      active.stream.close()
+    }
+    return true
+  }
+
+  /**
+   * Start live log streaming (`tail -f` / `journalctl -f`) on a connected ops-agent.
+   */
+  startLogFollow(
+    nodeId: string,
+    options: Omit<TailLogsOptions, 'lines' | 'timeoutMs'>,
+  ): { followId: string } {
+    const actor = options.actor ?? 'api'
+    const followId = randomUUID()
+    const stream = this.openNodeStream(nodeId, 'logs')
+    this.activeLogFollows.set(followId, { nodeId, stream })
+    this.audit.record({
+      actor,
+      nodeId,
+      action: 'logs.tail',
+      target: `follow:${options.source}:${options.target ?? 'default'}`,
+      allowed: true,
+    })
+
+    stream.on('data', (chunk: Buffer) => {
+      let msg: Omit<LogLineStreamEvent, 'followId' | 'nodeId'>
+      try {
+        msg = JSON.parse(chunk.toString('utf8')) as typeof msg
+      } catch {
+        return
+      }
+      this.emit('log-line', { followId, nodeId, ...msg } satisfies LogLineStreamEvent)
+      if (msg.type === 'follow-ended' || msg.type === 'error') {
+        this.activeLogFollows.delete(followId)
+        stream.close()
+      }
+    })
+
+    stream.once('close', () => {
+      this.activeLogFollows.delete(followId)
+    })
+
+    stream.sendJson({
+      type: 'follow',
+      id: followId,
+      source: options.source,
+      ...(options.target !== undefined ? { target: options.target } : {}),
+      ...(options.filter !== undefined ? { filter: options.filter } : {}),
+    })
+
+    return { followId }
+  }
+
+  stopLogFollow(followId: string): boolean {
+    const active = this.activeLogFollows.get(followId)
+    if (!active) return false
+    this.activeLogFollows.delete(followId)
+    try {
+      active.stream.sendJson({ type: 'unfollow', id: followId })
+    } catch {
+      // ignore
+    }
+    active.stream.close()
+    return true
+  }
+
+  /**
    * Tail logs on a connected ops-agent over the multiplexed 'logs' channel.
    */
   async tailNodeLogs(nodeId: string, options: TailLogsOptions): Promise<TailLogsResult> {
@@ -640,21 +893,41 @@ export class OpsGateway extends EventEmitter {
   }
 
   /**
-   * Browse or read files on a connected ops-agent over the guarded 'fs' channel.
+   * Browse, read, or write files on a connected ops-agent over the guarded 'fs' channel.
    */
   async browseNodeFs(nodeId: string, options: BrowseFsOptions): Promise<BrowseFsResult> {
     const actor = options.actor ?? 'api'
     const stream = this.openNodeStream(nodeId, 'fs')
+    const action = options.type === 'list' ? 'fs.list' : options.type === 'write' ? 'fs.write' : 'fs.read'
     this.audit.record({
       actor,
       nodeId,
-      action: options.type === 'list' ? 'fs.list' : 'fs.read',
+      action,
       target: options.type === 'list' ? (options.dirPath ?? '~') : options.filePath,
       allowed: true,
     })
 
-    const timeoutMs = Math.max(1000, Math.min(options.timeoutMs ?? 15_000, 30_000))
+    const timeoutMs = Math.max(1000, Math.min(options.timeoutMs ?? 20_000, 60_000))
     const reqId = randomUUID()
+
+    const fallbackError = (err: string): BrowseFsResult => {
+      if (options.type === 'list') {
+        return { ok: false, type: 'list', dirPath: options.dirPath ?? '', parentPath: null, entries: [], error: err }
+      }
+      if (options.type === 'write') {
+        return { ok: false, type: 'write', filePath: options.filePath, bytesWritten: 0, error: err }
+      }
+      return {
+        ok: false,
+        type: 'read',
+        filePath: options.filePath,
+        encoding: options.encoding ?? 'utf8',
+        size: 0,
+        truncated: false,
+        content: '',
+        error: err,
+      }
+    }
 
     return new Promise<BrowseFsResult>((resolve, reject) => {
       let settled = false
@@ -678,27 +951,7 @@ export class OpsGateway extends EventEmitter {
           const msg = JSON.parse(chunk.toString('utf8')) as BrowseFsResult
           finish(msg)
         } catch {
-          finish(
-            options.type === 'list'
-              ? {
-                  ok: false,
-                  type: 'list',
-                  dirPath: options.dirPath ?? '',
-                  parentPath: null,
-                  entries: [],
-                  error: 'malformed fs response JSON',
-                }
-              : {
-                  ok: false,
-                  type: 'read',
-                  filePath: options.filePath,
-                  encoding: options.encoding ?? 'utf8',
-                  size: 0,
-                  truncated: false,
-                  content: '',
-                  error: 'malformed fs response JSON',
-                },
-          )
+          finish(fallbackError('malformed fs response JSON'))
         }
       })
 
@@ -706,27 +959,7 @@ export class OpsGateway extends EventEmitter {
         if (!settled) {
           settled = true
           clearTimeout(timer)
-          resolve(
-            options.type === 'list'
-              ? {
-                  ok: false,
-                  type: 'list',
-                  dirPath: options.dirPath ?? '',
-                  parentPath: null,
-                  entries: [],
-                  error: 'fs stream closed before response',
-                }
-              : {
-                  ok: false,
-                  type: 'read',
-                  filePath: options.filePath,
-                  encoding: options.encoding ?? 'utf8',
-                  size: 0,
-                  truncated: false,
-                  content: '',
-                  error: 'fs stream closed before response',
-                },
-          )
+          resolve(fallbackError('fs stream closed before response'))
         }
       })
 
@@ -735,6 +968,16 @@ export class OpsGateway extends EventEmitter {
           type: 'list',
           id: reqId,
           ...(options.dirPath !== undefined ? { dirPath: options.dirPath } : {}),
+        })
+      } else if (options.type === 'write') {
+        stream.sendJson({
+          type: 'write',
+          id: reqId,
+          filePath: options.filePath,
+          content: options.content,
+          ...(options.encoding !== undefined ? { encoding: options.encoding } : {}),
+          ...(options.append !== undefined ? { append: options.append } : {}),
+          ...(options.createBackup !== undefined ? { createBackup: options.createBackup } : {}),
         })
       } else {
         stream.sendJson({
@@ -745,6 +988,40 @@ export class OpsGateway extends EventEmitter {
           ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
         })
       }
+    })
+  }
+
+  /**
+   * One-click remote OTA: upload candidate payload over 'fs', obtain its SHA-256 on the agent,
+   * and apply atomic OTA swap over 'ota' channel.
+   */
+  async uploadAndOtaNode(nodeId: string, options: UploadOtaOptions): Promise<TriggerOtaResult> {
+    const candidatePath = `${options.targetPath}.candidate.${Date.now()}`
+    const written = await this.browseNodeFs(nodeId, {
+      type: 'write',
+      filePath: candidatePath,
+      content: options.contentBase64,
+      encoding: 'base64',
+      createBackup: false,
+      ...(options.actor !== undefined ? { actor: options.actor } : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    })
+    if (!written.ok || written.type !== 'write' || !written.sha256) {
+      return {
+        ok: false,
+        targetVersion: options.targetVersion,
+        sha256: '',
+        rolledBack: false,
+        error: `upload candidate failed: ${written.error ?? 'unknown error'}`,
+      }
+    }
+    return this.triggerNodeOta(nodeId, {
+      targetPath: options.targetPath,
+      candidatePath,
+      expectedSha256: written.sha256,
+      targetVersion: options.targetVersion,
+      ...(options.actor !== undefined ? { actor: options.actor } : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     })
   }
 
@@ -1020,10 +1297,6 @@ export class OpsGateway extends EventEmitter {
     return this.openNodeStream(nodeId, 'portfwd', { targetHost, targetPort })
   }
 
-  /**
-   * Assemble a structured diagnostic bundle (node status, alerts, metrics trend, audit, logs)
-   * for AI Agent root-cause analysis.
-   */
   buildDiagnosticBundle(nodeId: string, recentLogs?: string[]): OpsDiagnosticBundle {
     return buildDiagnosticContext({
       nodeId,
@@ -1036,9 +1309,6 @@ export class OpsGateway extends EventEmitter {
     })
   }
 
-  /**
-   * Generate a global fleet health inspection report across all nodes, alerts & synthetic checks.
-   */
   buildFleetInspectionReport(): FleetInspectionReport {
     return buildFleetInspectionReport({
       nodes: this.listNodes(),
@@ -1048,9 +1318,6 @@ export class OpsGateway extends EventEmitter {
     })
   }
 
-  /**
-   * Render Prometheus text exposition metrics for the entire fleet.
-   */
   renderPrometheusMetrics(): string {
     return renderPrometheusMetrics({
       latestByNode: this.metrics.latestAll(),
@@ -1059,10 +1326,6 @@ export class OpsGateway extends EventEmitter {
     })
   }
 
-  /**
-   * Attach an already-connected transport stream (e.g. Unix socket, custom tunnel,
-   * or in-memory Duplex pair in unit tests) to the gateway handshake & mux pipeline.
-   */
   attachSocket(socket: net.Socket | tls.TLSSocket, isTls = false): void {
     this.handleIncomingSocket(socket, isTls)
   }
@@ -1079,7 +1342,7 @@ export class OpsGateway extends EventEmitter {
       try {
         socket.write(encodeJsonFrame(FrameType.AUTH_ERR, 0, { accepted: false, code, message } satisfies AuthErrPayload))
       } catch {
-        // ignore write errors on broken sockets
+        // ignore write errors
       }
       socket.end()
       socket.destroy()
@@ -1133,7 +1396,6 @@ export class OpsGateway extends EventEmitter {
         return
       }
 
-      // Handshake accepted!
       settled = true
       clearTimeout(timer)
       socket.off('data', onHandshakeData)
@@ -1195,6 +1457,7 @@ export class OpsGateway extends EventEmitter {
               const parsed = JSON.parse(chunk.toString('utf8')) as NodeMetricSample
               const sample: NodeMetricSample = { ...parsed, nodeId: auth.nodeId }
               this.metrics.push(sample)
+              this.metricsArchive?.append(sample)
               this.alerts.evaluateMetrics(sample)
               this.emit('metrics', sample)
             } catch {
@@ -1236,6 +1499,7 @@ export class OpsGateway extends EventEmitter {
 
   private sweepStaleNodes(): void {
     const now = Date.now()
+    this.alerts.evaluateRepeatNotifications(now)
     for (const [nodeId, rec] of this.nodes.entries()) {
       const elapsed = now - rec.snapshot.lastHeartbeatAt
       if (elapsed > this.heartbeatTimeoutMs) {

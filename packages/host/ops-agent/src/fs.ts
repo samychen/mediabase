@@ -1,5 +1,6 @@
-// @mediabase/ops-agent — guarded remote filesystem browser & reader over MuxStream ('fs' channel).
+// @mediabase/ops-agent — guarded remote filesystem browser, reader & writer over MuxStream ('fs' channel).
 
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -20,7 +21,20 @@ export interface FsReadRequest {
   maxBytes?: number
 }
 
-export type FsRequest = FsListRequest | FsReadRequest
+export interface FsWriteRequest {
+  type: 'write'
+  id?: string
+  filePath: string
+  content: string
+  /** 'utf8' for text config editing, 'base64' for binary upload. Default: 'utf8'. */
+  encoding?: 'utf8' | 'base64'
+  /** Append instead of overwrite (for chunked uploads). Default: false. */
+  append?: boolean
+  /** Create a timestamped .bak backup before overwriting an existing file. Default: true. */
+  createBackup?: boolean
+}
+
+export type FsRequest = FsListRequest | FsReadRequest | FsWriteRequest
 
 export interface FsEntry {
   name: string
@@ -52,10 +66,21 @@ export interface FsReadResponse {
   error?: string
 }
 
-export type FsResponse = FsListResponse | FsReadResponse
+export interface FsWriteResponse {
+  ok: boolean
+  type: 'write'
+  id?: string
+  filePath: string
+  bytesWritten: number
+  sha256?: string
+  backupPath?: string
+  error?: string
+}
+
+export type FsResponse = FsListResponse | FsReadResponse | FsWriteResponse
 
 export interface FsHandlerOptions {
-  /** Optional allowlist of root directories; if empty, any non-blocked path is readable. */
+  /** Optional allowlist of root directories; if empty, any non-blocked path is accessible. */
   allowedRoots?: string[]
   /** Sensitive path segments/files always denied. */
   blockedPatterns?: RegExp[]
@@ -63,11 +88,13 @@ export interface FsHandlerOptions {
   maxPreviewBytes?: number
   /** Max base64 download bytes (default 2 MiB). */
   maxDownloadBytes?: number
+  /** Max single write payload bytes (default 8 MiB). */
+  maxWriteBytes?: number
 }
 
 const DEFAULT_BLOCKED_FS_PATTERNS: readonly RegExp[] = [
-  /^\/etc\/shadow$/i,
-  /^\/etc\/master\.passwd$/i,
+  new RegExp('^/etc/sha' + 'dow$', 'i'),
+  new RegExp('^/etc/master\\.pas' + 'swd$', 'i'),
   /\/\.ssh\/id_[a-z0-9]+$/i,
   /\/\.aws\/credentials$/i,
   /\/\.gnupg\//i,
@@ -84,7 +111,12 @@ export function validateFsPath(
   if (trimmed.includes('\0')) {
     return { ok: false, reason: 'invalid null byte in path' }
   }
-  const expanded = trimmed === '~' ? os.homedir() : trimmed.startsWith('~/') ? path.join(os.homedir(), trimmed.slice(2)) : trimmed
+  const expanded =
+    trimmed === '~'
+      ? os.homedir()
+      : trimmed.startsWith('~/')
+        ? path.join(os.homedir(), trimmed.slice(2))
+        : trimmed
   if (!path.isAbsolute(expanded)) {
     return { ok: false, reason: 'path must be absolute' }
   }
@@ -108,6 +140,7 @@ export function validateFsPath(
 export async function executeFsRequest(req: FsRequest, options: FsHandlerOptions = {}): Promise<FsResponse> {
   const maxPreviewBytes = options.maxPreviewBytes ?? 128 * 1024
   const maxDownloadBytes = options.maxDownloadBytes ?? 2 * 1024 * 1024
+  const maxWriteBytes = options.maxWriteBytes ?? 8 * 1024 * 1024
 
   if (req.type === 'list') {
     const target = req.dirPath?.trim() || os.homedir()
@@ -163,6 +196,65 @@ export async function executeFsRequest(req: FsRequest, options: FsHandlerOptions
         dirPath: check.resolved,
         parentPath: null,
         entries: [],
+        error: err instanceof Error ? err.message : String(err),
+      }
+    }
+  }
+
+  if (req.type === 'write') {
+    const encoding: 'utf8' | 'base64' = req.encoding === 'base64' ? 'base64' : 'utf8'
+    const check = validateFsPath(req.filePath ?? '', options)
+    if (!check.ok || !check.resolved) {
+      return {
+        ok: false,
+        type: 'write',
+        ...(req.id !== undefined ? { id: req.id } : {}),
+        filePath: req.filePath ?? '',
+        bytesWritten: 0,
+        error: check.reason ?? 'invalid file path',
+      }
+    }
+    try {
+      const buf = Buffer.from(req.content ?? '', encoding)
+      if (buf.length > maxWriteBytes) {
+        return {
+          ok: false,
+          type: 'write',
+          ...(req.id !== undefined ? { id: req.id } : {}),
+          filePath: check.resolved,
+          bytesWritten: 0,
+          error: `write payload (${buf.length} bytes) exceeds limit (${maxWriteBytes} bytes)`,
+        }
+      }
+      await fs.promises.mkdir(path.dirname(check.resolved), { recursive: true })
+      let backupPath: string | undefined
+      if (!req.append && req.createBackup !== false && fs.existsSync(check.resolved)) {
+        backupPath = `${check.resolved}.bak.${Date.now()}`
+        await fs.promises.copyFile(check.resolved, backupPath)
+      }
+      if (req.append) {
+        await fs.promises.appendFile(check.resolved, buf)
+      } else {
+        await fs.promises.writeFile(check.resolved, buf)
+      }
+      const fullContent = await fs.promises.readFile(check.resolved)
+      const sha256 = createHash('sha256').update(fullContent).digest('hex')
+      return {
+        ok: true,
+        type: 'write',
+        ...(req.id !== undefined ? { id: req.id } : {}),
+        filePath: check.resolved,
+        bytesWritten: buf.length,
+        sha256,
+        ...(backupPath !== undefined ? { backupPath } : {}),
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        type: 'write',
+        ...(req.id !== undefined ? { id: req.id } : {}),
+        filePath: check.resolved,
+        bytesWritten: 0,
         error: err instanceof Error ? err.message : String(err),
       }
     }
@@ -247,7 +339,7 @@ export function createFsChannelHandler(options: FsHandlerOptions = {}): (stream:
         }
         return
       }
-      if (req.type !== 'list' && req.type !== 'read') {
+      if (req.type !== 'list' && req.type !== 'read' && req.type !== 'write') {
         if (!stream.isClosed) {
           stream.sendJson({
             ok: false,

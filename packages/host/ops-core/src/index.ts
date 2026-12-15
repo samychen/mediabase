@@ -1,8 +1,7 @@
 // @mediabase/ops-core — Cordis host plugin providing base-framework node gateway,
-// multiplexed control channels, heartbeat supervision, synthetic probes, live logs,
-// remote FS browser, OTA trigger, batch/scheduled jobs, custom alert rules, silences,
-// webhook notifications, Prometheus export, fleet inspection, and control-plane API/tools
-// shared by all mediabase products (`product/*`).
+// streaming terminal & log follow, remote FS read/write, one-click OTA, batch & scheduled jobs,
+// rolling daily metrics archive, native Prometheus HTTP /ops/metrics endpoint,
+// auto-remediation alerts, RBAC guardrails, and control-plane API/tools.
 
 import os from 'node:os'
 import path from 'node:path'
@@ -13,6 +12,7 @@ import type {} from '@mediabase/api'
 import type {} from '@mediabase/log'
 import type {} from '@mediabase/tools'
 import type {
+  AggregatedAlertGroup,
   AlertMetricKey,
   AlertNotificationChannel,
   AlertOperator,
@@ -26,24 +26,28 @@ import type {
   OpsDiagnosticBundle,
   OpsSilence,
 } from './alerts.js'
+import { verifyToken } from './auth.js'
 import {
   OpsGateway,
   type BrowseFsOptions,
   type BrowseFsResult,
   type ExecCommandOptions,
   type ExecCommandResult,
+  type LogLineStreamEvent,
   type OpsGatewayAddress,
   type OpsGatewayTlsOptions,
   type OpsNodeSnapshot,
   type TailLogsOptions,
   type TailLogsResult,
+  type TerminalOutputEvent,
   type TriggerOtaOptions,
   type TriggerOtaResult,
+  type UploadOtaOptions,
 } from './gateway.js'
 import type { OpsBatchNodeResult, OpsJobRunRecord, OpsScheduledJob } from './jobs.js'
 import type { NodeMetricSample } from './metrics.js'
 import type { MuxStream } from './protocol.js'
-import type { OpsAuditEntry } from './security.js'
+import type { OpsAuditEntry, OpsRole } from './security.js'
 import type { SyntheticCheckResult, SyntheticCheckType, SyntheticTarget } from './synthetic.js'
 
 export {
@@ -69,6 +73,7 @@ export {
 } from './protocol.js'
 export { verifyClientCertificate, verifyToken, type ClientCertCheckResult } from './auth.js'
 export {
+  MetricsArchive,
   MetricsRingBuffer,
   renderPrometheusMetrics,
   type ContainerEntry,
@@ -78,6 +83,7 @@ export {
   type GpuMetrics,
   type ListeningPortEntry,
   type MemoryMetrics,
+  type MetricsArchiveOptions,
   type MetricsBufferOptions,
   type NetworkInterfaceMetrics,
   type NodeMetricSample,
@@ -90,12 +96,15 @@ export {
   CommandPolicy,
   DEFAULT_BLOCKED_COMMAND_RULES,
   OpsAuditLog,
+  OpsRbacPolicy,
   PortForwardPolicy,
   type CommandEvaluation,
   type CommandPolicyOptions,
   type CommandRule,
   type OpsAuditEntry,
   type OpsAuditLogOptions,
+  type OpsRbacOptions,
+  type OpsRole,
   type PortForwardEvaluation,
   type PortForwardPolicyOptions,
 } from './security.js'
@@ -104,6 +113,8 @@ export {
   buildDiagnosticContext,
   buildFleetInspectionReport,
   formatNotificationPayload,
+  signChannelWebhook,
+  type AggregatedAlertGroup,
   type AlertEngineOptions,
   type AlertMetricKey,
   type AlertNotificationChannel,
@@ -149,14 +160,19 @@ export {
   type FsListResult,
   type FsReadOptions,
   type FsReadResult,
+  type FsWriteOptions,
+  type FsWriteResult,
+  type LogLineStreamEvent,
   type OpsGatewayAddress,
   type OpsGatewayOptions,
   type OpsGatewayTlsOptions,
   type OpsNodeSnapshot,
   type TailLogsOptions,
   type TailLogsResult,
+  type TerminalOutputEvent,
   type TriggerOtaOptions,
   type TriggerOtaResult,
+  type UploadOtaOptions,
 } from './gateway.js'
 
 export interface OpsStatus {
@@ -181,16 +197,23 @@ export interface OpsService {
   openNodeStream(nodeId: string, channel: string, metadata?: Record<string, unknown>): MuxStream
   openPortForward(nodeId: string, targetHost: string, targetPort: number): MuxStream
   execCommand(nodeId: string, command: string, options?: ExecCommandOptions): Promise<ExecCommandResult>
+  startTerminal(nodeId: string, command: string, options?: ExecCommandOptions): { sessionId: string; allowed: boolean; deniedReason?: string; matchedRule?: string }
+  cancelTerminal(sessionId: string, signal?: 'SIGINT' | 'SIGTERM'): boolean
   execBatch(command: string, targetNodes?: string[], options?: ExecCommandOptions): Promise<OpsBatchNodeResult[]>
   tailLogs(nodeId: string, options: TailLogsOptions): Promise<TailLogsResult>
+  startLogFollow(nodeId: string, options: Omit<TailLogsOptions, 'lines' | 'timeoutMs'>): { followId: string }
+  stopLogFollow(followId: string): boolean
   browseFs(nodeId: string, options: BrowseFsOptions): Promise<BrowseFsResult>
   triggerOta(nodeId: string, options: TriggerOtaOptions): Promise<TriggerOtaResult>
+  uploadAndOta(nodeId: string, options: UploadOtaOptions): Promise<TriggerOtaResult>
   disconnectNode(nodeId: string): boolean
   latestMetrics(nodeId?: string): NodeMetricSample | Record<string, NodeMetricSample> | undefined
   metricsHistory(nodeId: string, limit?: number, windowMs?: number, maxPoints?: number): NodeMetricSample[]
   renderPrometheusMetrics(): string
   listAudit(options?: { nodeId?: string; limit?: number }): OpsAuditEntry[]
+  exportAudit(format: 'csv' | 'json', options?: { nodeId?: string; limit?: number }): string
   listAlerts(options?: { nodeId?: string; status?: AlertStatus; limit?: number }): OpsAlert[]
+  aggregatedAlerts(): AggregatedAlertGroup[]
   resolveAlert(alertId: string): boolean
   listAlertRules(): OpsAlertRule[]
   upsertAlertRule(input: Omit<OpsAlertRule, 'id'> & { id?: string }): OpsAlertRule
@@ -213,6 +236,8 @@ export interface OpsService {
   listJobRuns(jobId?: string, limit?: number): OpsJobRunRecord[]
   buildDiagnosticBundle(nodeId: string, recentLogs?: string[]): OpsDiagnosticBundle | null
   buildFleetInspectionReport(): FleetInspectionReport | null
+  getSecurityPolicy(): { defaultRole: OpsRole; requireProdConfirmation: boolean }
+  updateSecurityPolicy(next: Partial<{ defaultRole: OpsRole; requireProdConfirmation: boolean }>): { defaultRole: OpsRole; requireProdConfirmation: boolean }
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -222,10 +247,7 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-/** Plugin name (stable identity). */
 export const name = 'ops-core'
-
-/** Services required before apply() runs. */
 export const inject = ['api', 'tools', 'capabilities', 'log'] as const
 
 export interface OpsCoreConfig {
@@ -257,7 +279,7 @@ export const Config: Schema<OpsCoreConfig, OpsCoreConfig> = z.object({
   handshakeTimeoutMs: z.number().default(10_000).description('agent auth handshake timeout in ms'),
   heartbeatIntervalMs: z.number().default(15_000).description('expected agent heartbeat interval in ms'),
   heartbeatTimeoutMs: z.number().default(45_000).description('evict silent nodes after this duration in ms'),
-  statePath: z.string().description('JSON file path to persist alert rules, silences, webhook channels, jobs & synthetic checks'),
+  statePath: z.string().description('JSON file path to persist alert rules, silences, channels, jobs, RBAC & synthetic checks'),
 })
 
 export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
@@ -307,9 +329,20 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     })
     gateway.on('alert', (alert: OpsAlert) => {
       log.warn(`ops alert [${alert.severity}] ${alert.nodeId}/${alert.ruleId}: ${alert.message}`)
+      ctx.events.emit('ops.alert', alert)
     })
     gateway.on('alert-resolved', (alert: OpsAlert) => {
       log.info(`ops alert resolved ${alert.nodeId}/${alert.ruleId}`)
+      ctx.events.emit('ops.alert', alert)
+    })
+    gateway.on('terminal-output', (ev: TerminalOutputEvent) => {
+      ctx.events.emit('ops.terminal.output', ev)
+    })
+    gateway.on('log-line', (ev: LogLineStreamEvent) => {
+      ctx.events.emit('ops.logs.line', ev)
+    })
+    gateway.on('remediation-triggered', (ev: unknown) => {
+      ctx.events.emit('ops.remediation', ev)
     })
 
     void gateway
@@ -328,6 +361,37 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       throw new RpcError(RpcCode.UNAVAILABLE, 'ops-core gateway is not enabled')
     }
     return gateway
+  }
+
+  const enforceGuard = (methodName: string, nodeId?: string, confirmProd?: boolean): void => {
+    if (!gateway) return
+    const roleCheck = gateway.rbac.checkRole(methodName)
+    if (!roleCheck.allowed) {
+      gateway.audit.record({
+        actor: roleCheck.actual,
+        nodeId: nodeId ?? 'control-plane',
+        action: 'rbac.denied',
+        target: methodName,
+        allowed: false,
+        ...(roleCheck.reason ? { detail: roleCheck.reason } : {}),
+      })
+      throw RpcError.forbidden(roleCheck.reason ?? 'permission denied')
+    }
+    if (nodeId) {
+      const node = gateway.getNode(nodeId)
+      const prodCheck = gateway.rbac.checkProdGuard(node?.labels, confirmProd)
+      if (!prodCheck.allowed) {
+        gateway.audit.record({
+          actor: roleCheck.actual,
+          nodeId,
+          action: 'rbac.denied',
+          target: methodName,
+          allowed: false,
+          ...(prodCheck.reason ? { detail: prodCheck.reason } : {}),
+        })
+        throw RpcError.forbidden(prodCheck.reason ?? 'prod confirmation required')
+      }
+    }
   }
 
   const service: OpsService = {
@@ -383,6 +447,17 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
         throw new RpcError(RpcCode.NOT_FOUND, err instanceof Error ? err.message : String(err))
       }
     },
+    startTerminal(nodeId: string, command: string, options?: ExecCommandOptions) {
+      const gw = requireGateway()
+      try {
+        return gw.startTerminalSession(nodeId, command, options)
+      } catch (err) {
+        throw new RpcError(RpcCode.NOT_FOUND, err instanceof Error ? err.message : String(err))
+      }
+    },
+    cancelTerminal(sessionId: string, signal: 'SIGINT' | 'SIGTERM' = 'SIGINT'): boolean {
+      return gateway ? gateway.cancelTerminalSession(sessionId, signal) : false
+    },
     async execBatch(
       command: string,
       targetNodes: string[] = [],
@@ -397,6 +472,17 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       } catch (err) {
         throw new RpcError(RpcCode.NOT_FOUND, err instanceof Error ? err.message : String(err))
       }
+    },
+    startLogFollow(nodeId: string, options: Omit<TailLogsOptions, 'lines' | 'timeoutMs'>) {
+      const gw = requireGateway()
+      try {
+        return gw.startLogFollow(nodeId, options)
+      } catch (err) {
+        throw new RpcError(RpcCode.NOT_FOUND, err instanceof Error ? err.message : String(err))
+      }
+    },
+    stopLogFollow(followId: string): boolean {
+      return gateway ? gateway.stopLogFollow(followId) : false
     },
     async browseFs(nodeId: string, options: BrowseFsOptions): Promise<BrowseFsResult> {
       const gw = requireGateway()
@@ -414,6 +500,14 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
         throw new RpcError(RpcCode.NOT_FOUND, err instanceof Error ? err.message : String(err))
       }
     },
+    async uploadAndOta(nodeId: string, options: UploadOtaOptions): Promise<TriggerOtaResult> {
+      const gw = requireGateway()
+      try {
+        return await gw.uploadAndOtaNode(nodeId, options)
+      } catch (err) {
+        throw new RpcError(RpcCode.NOT_FOUND, err instanceof Error ? err.message : String(err))
+      }
+    },
     disconnectNode(nodeId: string): boolean {
       return gateway ? gateway.disconnectNode(nodeId) : false
     },
@@ -424,7 +518,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     metricsHistory(nodeId: string, limit = 60, windowMs?: number, maxPoints = 120): NodeMetricSample[] {
       if (!gateway) return []
       if (windowMs !== undefined && windowMs > 0) {
-        return gateway.metrics.historyRange(nodeId, windowMs, maxPoints)
+        return gateway.queryMetricsHistory(nodeId, windowMs, maxPoints)
       }
       return gateway.metrics.history(nodeId, limit)
     },
@@ -434,8 +528,14 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     listAudit(options?: { nodeId?: string; limit?: number }): OpsAuditEntry[] {
       return gateway ? gateway.audit.list(options) : []
     },
+    exportAudit(format: 'csv' | 'json', options?: { nodeId?: string; limit?: number }): string {
+      return gateway ? gateway.audit.export(format, options) : format === 'json' ? '[]' : ''
+    },
     listAlerts(options?: { nodeId?: string; status?: AlertStatus; limit?: number }): OpsAlert[] {
       return gateway ? gateway.alerts.list(options) : []
+    },
+    aggregatedAlerts(): AggregatedAlertGroup[] {
+      return gateway ? gateway.alerts.aggregateFiringAlerts() : []
     },
     resolveAlert(alertId: string): boolean {
       return gateway ? gateway.alerts.resolveById(alertId) : false
@@ -544,11 +644,46 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     buildFleetInspectionReport(): FleetInspectionReport | null {
       return gateway ? gateway.buildFleetInspectionReport() : null
     },
+    getSecurityPolicy(): { defaultRole: OpsRole; requireProdConfirmation: boolean } {
+      return gateway ? gateway.rbac.getPolicy() : { defaultRole: 'admin', requireProdConfirmation: false }
+    },
+    updateSecurityPolicy(next: Partial<{ defaultRole: OpsRole; requireProdConfirmation: boolean }>) {
+      const gw = requireGateway()
+      gw.rbac.updatePolicy(next)
+      gw.saveState()
+      return gw.rbac.getPolicy()
+    },
   }
 
   ctx.reflect.provide('ops', service)
 
   const disposers = [
+    // Native Prometheus HTTP scrape endpoint: GET /ops/metrics
+    ctx.api.httpRoute({
+      prefix: '/ops/metrics',
+      exact: true,
+      description: 'Prometheus 0.0.4 原生指标抓取端点',
+      handler: (req) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          return { status: 405, body: 'Method Not Allowed' }
+        }
+        const allowedTokens = (config.tokens ?? []).filter((t) => t.length > 0)
+        if (allowedTokens.length > 0) {
+          const authHeader = typeof req.headers['authorization'] === 'string' ? req.headers['authorization'] : ''
+          const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+          const queryTok = req.query.get('token') ?? ''
+          const supplied = bearer || queryTok
+          if (!verifyToken(supplied, allowedTokens)) {
+            return { status: 401, body: 'Unauthorized: invalid or missing ops token' }
+          }
+        }
+        return {
+          status: 200,
+          headers: { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' },
+          body: service.renderPrometheusMetrics(),
+        }
+      },
+    }),
     ctx.api.register({
       name: 'ops.status',
       description: '查询基础框架 ops-core 节点网关运行状态与在线/离线节点数',
@@ -582,6 +717,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
         labels: z.dict(z.string()).required().description('键值标签映射'),
       }),
       handler: (p) => {
+        enforceGuard('ops.nodes.setLabels')
         const updated = service.setNodeLabels(p.nodeId, p.labels)
         if (!updated) throw new RpcError(RpcCode.NOT_FOUND, `ops-core: 未知节点 "${p.nodeId}"`)
         return updated
@@ -594,10 +730,10 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       params: z.object({
         nodeId: z.string().required().description('节点唯一标识'),
       }),
-      handler: (p) => ({
-        nodeId: p.nodeId,
-        removed: service.forgetNode(p.nodeId),
-      }),
+      handler: (p) => {
+        enforceGuard('ops.nodes.forget')
+        return { nodeId: p.nodeId, removed: service.forgetNode(p.nodeId) }
+      },
     }),
     ctx.api.register({
       name: 'ops.nodes.ota',
@@ -610,15 +746,40 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
         expectedSha256: z.string().required().description('期望 SHA-256 摘要'),
         targetVersion: z.string().required().description('目标版本号'),
         timeoutMs: z.number().default(30000).description('超时毫秒数'),
+        confirmProd: z.boolean().default(false).description('生产节点二次确认'),
       }),
-      handler: (p) =>
-        service.triggerOta(p.nodeId, {
+      handler: (p) => {
+        enforceGuard('ops.nodes.ota', p.nodeId, p.confirmProd)
+        return service.triggerOta(p.nodeId, {
           targetPath: p.targetPath,
           candidatePath: p.candidatePath,
           expectedSha256: p.expectedSha256,
           targetVersion: p.targetVersion,
           timeoutMs: p.timeoutMs,
-        }),
+        })
+      },
+    }),
+    ctx.api.register({
+      name: 'ops.nodes.otaUpload',
+      description: '上传新版本文件至在线节点并自动完成 SHA-256 校验与原子 OTA 替换',
+      mutates: true,
+      params: z.object({
+        nodeId: z.string().required().description('节点唯一标识'),
+        targetPath: z.string().required().description('目标替换文件路径'),
+        contentBase64: z.string().required().description('新版本文件 Base64 内容'),
+        targetVersion: z.string().required().description('目标版本号'),
+        timeoutMs: z.number().default(45000).description('超时毫秒数'),
+        confirmProd: z.boolean().default(false).description('生产节点二次确认'),
+      }),
+      handler: (p) => {
+        enforceGuard('ops.nodes.otaUpload', p.nodeId, p.confirmProd)
+        return service.uploadAndOta(p.nodeId, {
+          targetPath: p.targetPath,
+          contentBase64: p.contentBase64,
+          targetVersion: p.targetVersion,
+          timeoutMs: p.timeoutMs,
+        })
+      },
     }),
     ctx.api.register({
       name: 'ops.nodes.ping',
@@ -638,11 +799,12 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       mutates: true,
       params: z.object({
         nodeId: z.string().required().description('节点唯一标识'),
+        confirmProd: z.boolean().default(false).description('生产节点二次确认'),
       }),
-      handler: (p) => ({
-        nodeId: p.nodeId,
-        disconnected: service.disconnectNode(p.nodeId),
-      }),
+      handler: (p) => {
+        enforceGuard('ops.nodes.disconnect', p.nodeId, p.confirmProd)
+        return { nodeId: p.nodeId, disconnected: service.disconnectNode(p.nodeId) }
+      },
     }),
     ctx.api.register({
       name: 'ops.metrics.latest',
@@ -654,12 +816,12 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     }),
     ctx.api.register({
       name: 'ops.metrics.history',
-      description: '获取指定节点的时序指标历史样本（支持按时间窗口降采样查询）',
+      description: '获取指定节点的时序指标历史样本（支持跨日滚动归档与时间窗口降采样查询）',
       params: z.object({
         nodeId: z.string().required().description('节点唯一标识'),
-        limit: z.number().default(120).description('返回最近样本条数（未指定 windowMs 时生效）'),
-        windowMs: z.number().description('可选时间窗口毫秒数（如 900000=15m, 3600000=1h, 86400000=24h）'),
-        maxPoints: z.number().default(120).description('时间窗口查询时的最大降采样点数'),
+        limit: z.number().default(120).description('返回最近样本条数'),
+        windowMs: z.number().description('可选时间窗口毫秒数（支持 15m/1h/6h/24h/7d）'),
+        maxPoints: z.number().default(120).description('最大降采样点数'),
       }),
       handler: (p) => service.metricsHistory(p.nodeId, p.limit, p.windowMs, p.maxPoints),
     }),
@@ -678,15 +840,50 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       mutates: true,
       params: z.object({
         nodeId: z.string().required().description('节点唯一标识'),
-        command: z.string().required().description('要执行的命令（经命令黑名单策略校验）'),
+        command: z.string().required().description('要执行的命令'),
         cwd: z.string().description('可选工作目录'),
         timeoutMs: z.number().default(30000).description('命令超时毫秒数'),
+        confirmProd: z.boolean().default(false).description('生产节点二次确认'),
       }),
-      handler: (p) =>
-        service.execCommand(p.nodeId, p.command, {
+      handler: (p) => {
+        enforceGuard('ops.terminal.exec', p.nodeId, p.confirmProd)
+        return service.execCommand(p.nodeId, p.command, {
           ...(p.cwd !== undefined ? { cwd: p.cwd } : {}),
           timeoutMs: p.timeoutMs,
-        }),
+        })
+      },
+    }),
+    ctx.api.register({
+      name: 'ops.terminal.start',
+      description: '启动实时流式远程命令会话（输出通过 ops.terminal.output 事件实时推送）',
+      mutates: true,
+      params: z.object({
+        nodeId: z.string().required().description('节点唯一标识'),
+        command: z.string().required().description('要执行的命令'),
+        cwd: z.string().description('可选工作目录'),
+        timeoutMs: z.number().default(120000).description('超时毫秒数'),
+        confirmProd: z.boolean().default(false).description('生产节点二次确认'),
+      }),
+      handler: (p) => {
+        enforceGuard('ops.terminal.start', p.nodeId, p.confirmProd)
+        return service.startTerminal(p.nodeId, p.command, {
+          ...(p.cwd !== undefined ? { cwd: p.cwd } : {}),
+          timeoutMs: p.timeoutMs,
+        })
+      },
+    }),
+    ctx.api.register({
+      name: 'ops.terminal.cancel',
+      description: '向运行中的流式终端会话发送中断信号（SIGINT / SIGTERM）',
+      mutates: true,
+      params: z.object({
+        sessionId: z.string().required().description('终端会话 ID'),
+        signal: z.string().default('SIGINT').description('信号：SIGINT | SIGTERM'),
+      }),
+      handler: (p) => ({
+        sessionId: p.sessionId,
+        sent: service.cancelTerminal(p.sessionId, p.signal === 'SIGTERM' ? 'SIGTERM' : 'SIGINT'),
+      }),
     }),
     ctx.api.register({
       name: 'ops.terminal.batch',
@@ -697,7 +894,10 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
         targetNodes: z.array(z.string()).default([]).description('目标节点 ID 列表（空数组表示全部在线节点）'),
         timeoutMs: z.number().default(30000).description('单节点超时毫秒数'),
       }),
-      handler: (p) => service.execBatch(p.command, p.targetNodes, { timeoutMs: p.timeoutMs }),
+      handler: (p) => {
+        enforceGuard('ops.terminal.batch')
+        return service.execBatch(p.command, p.targetNodes, { timeoutMs: p.timeoutMs })
+      },
     }),
     ctx.api.register({
       name: 'ops.fs.list',
@@ -730,6 +930,31 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
         }),
     }),
     ctx.api.register({
+      name: 'ops.fs.write',
+      description: '安全写入或上传文件至指定在线节点（覆写前自动创建 .bak 备份并返回 SHA-256）',
+      mutates: true,
+      params: z.object({
+        nodeId: z.string().required().description('节点唯一标识'),
+        filePath: z.string().required().description('目标文件绝对路径'),
+        content: z.string().required().description('文件内容（UTF-8 或 Base64）'),
+        encoding: z.string().default('utf8').description('编码方式：utf8 | base64'),
+        append: z.boolean().default(false).description('是否追加写入（分片上传场景）'),
+        createBackup: z.boolean().default(true).description('覆写前是否自动创建 .bak 备份'),
+        confirmProd: z.boolean().default(false).description('生产节点二次确认'),
+      }),
+      handler: (p) => {
+        enforceGuard('ops.fs.write', p.nodeId, p.confirmProd)
+        return service.browseFs(p.nodeId, {
+          type: 'write',
+          filePath: p.filePath,
+          content: p.content,
+          encoding: p.encoding === 'base64' ? 'base64' : 'utf8',
+          append: p.append,
+          createBackup: p.createBackup,
+        })
+      },
+    }),
+    ctx.api.register({
       name: 'ops.logs.tail',
       description: '安全查看指定在线节点的日志文件、systemd journald 或系统日志尾部',
       params: z.object({
@@ -750,6 +975,32 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       },
     }),
     ctx.api.register({
+      name: 'ops.logs.follow',
+      description: '开启指定在线节点的实时日志追踪（新增行通过 ops.logs.line 事件推送）',
+      params: z.object({
+        nodeId: z.string().required().description('节点唯一标识'),
+        source: z.string().default('file').description('日志来源：file | journald'),
+        target: z.string().description('文件路径或 unit 名'),
+        filter: z.string().description('可选关键字过滤'),
+      }),
+      handler: (p) => {
+        const src = p.source === 'journald' ? 'journald' : 'file'
+        return service.startLogFollow(p.nodeId, {
+          source: src,
+          ...(p.target !== undefined ? { target: p.target } : {}),
+          ...(p.filter !== undefined ? { filter: p.filter } : {}),
+        })
+      },
+    }),
+    ctx.api.register({
+      name: 'ops.logs.unfollow',
+      description: '停止正在进行的实时日志追踪',
+      params: z.object({
+        followId: z.string().required().description('追踪会话 ID'),
+      }),
+      handler: (p) => ({ followId: p.followId, stopped: service.stopLogFollow(p.followId) }),
+    }),
+    ctx.api.register({
       name: 'ops.jobs.list',
       description: '查询所有定时维护作业与可复用 Playbook',
       params: z.object({}),
@@ -763,14 +1014,15 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
         id: z.string().description('可选作业 ID'),
         name: z.string().required().description('作业名称'),
         command: z.string().required().description('执行命令'),
-        targetNodes: z.array(z.string()).default([]).description('目标节点列表（空数组表示全部在线节点）'),
-        intervalSec: z.number().default(0).description('周期秒数（0 表示仅手动执行 Playbook）'),
+        targetNodes: z.array(z.string()).default([]).description('目标节点列表'),
+        intervalSec: z.number().default(0).description('周期秒数（0 表示仅手动执行）'),
         enabled: z.boolean().default(true).description('是否启用'),
         timeoutMs: z.number().default(20000).description('单节点超时毫秒数'),
         alertOnFailure: z.boolean().default(true).description('失败时是否触发告警'),
       }),
-      handler: (p) =>
-        service.upsertJob({
+      handler: (p) => {
+        enforceGuard('ops.jobs.upsert')
+        return service.upsertJob({
           ...(p.id !== undefined ? { id: p.id } : {}),
           name: p.name,
           command: p.command,
@@ -779,7 +1031,8 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
           enabled: p.enabled,
           timeoutMs: p.timeoutMs,
           alertOnFailure: p.alertOnFailure,
-        }),
+        })
+      },
     }),
     ctx.api.register({
       name: 'ops.jobs.delete',
@@ -788,7 +1041,10 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       params: z.object({
         id: z.string().required().description('作业 ID'),
       }),
-      handler: (p) => ({ id: p.id, deleted: service.deleteJob(p.id) }),
+      handler: (p) => {
+        enforceGuard('ops.jobs.delete')
+        return { id: p.id, deleted: service.deleteJob(p.id) }
+      },
     }),
     ctx.api.register({
       name: 'ops.jobs.run',
@@ -798,6 +1054,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
         id: z.string().required().description('作业 ID'),
       }),
       handler: async (p) => {
+        enforceGuard('ops.jobs.run')
         const record = await service.runJob(p.id)
         if (!record) throw new RpcError(RpcCode.NOT_FOUND, `ops-core: 未知作业 "${p.id}"`)
         return record
@@ -823,7 +1080,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       description: '创建或更新 HTTP/TCP/SSL 拨测目标',
       mutates: true,
       params: z.object({
-        id: z.string().description('可选 ID（更新时传入）'),
+        id: z.string().description('可选 ID'),
         name: z.string().required().description('拨测名称'),
         type: z.string().required().description('类型：http | tcp | ssl'),
         target: z.string().required().description('目标 URL 或 host:port'),
@@ -834,6 +1091,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
         sslWarnDays: z.number().default(14).description('SSL 证书剩余天数告警阈值'),
       }),
       handler: (p) => {
+        enforceGuard('ops.synthetic.upsert')
         const type: SyntheticCheckType = p.type === 'tcp' || p.type === 'ssl' ? p.type : 'http'
         return service.upsertSynthetic({
           ...(p.id !== undefined ? { id: p.id } : {}),
@@ -855,14 +1113,17 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       params: z.object({
         id: z.string().required().description('拨测目标 ID'),
       }),
-      handler: (p) => ({ id: p.id, deleted: service.deleteSynthetic(p.id) }),
+      handler: (p) => {
+        enforceGuard('ops.synthetic.delete')
+        return { id: p.id, deleted: service.deleteSynthetic(p.id) }
+      },
     }),
     ctx.api.register({
       name: 'ops.synthetic.run',
       description: '立即执行指定或全部拨测目标并返回结果',
       mutates: true,
       params: z.object({
-        id: z.string().description('可选拨测目标 ID，不传则执行全部'),
+        id: z.string().description('可选拨测目标 ID'),
       }),
       handler: (p) => service.runSynthetic(p.id),
     }),
@@ -880,6 +1141,47 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
         }),
     }),
     ctx.api.register({
+      name: 'ops.audit.export',
+      description: '导出合规审计日志（支持 CSV 或 JSON 格式）',
+      params: z.object({
+        format: z.string().default('csv').description('导出格式：csv | json'),
+        nodeId: z.string().description('可选节点 ID 过滤'),
+        limit: z.number().default(1000).description('最大导出条数'),
+      }),
+      handler: (p) => {
+        const fmt = p.format === 'json' ? 'json' : 'csv'
+        return {
+          format: fmt,
+          content: service.exportAudit(fmt, {
+            ...(p.nodeId !== undefined ? { nodeId: p.nodeId } : {}),
+            limit: p.limit,
+          }),
+        }
+      },
+    }),
+    ctx.api.register({
+      name: 'ops.security.policy',
+      description: '读取或更新运维控制台 RBAC 默认角色与生产节点二次确认保护策略',
+      mutates: true,
+      params: z.object({
+        defaultRole: z.string().description('可选更新角色：viewer | operator | admin'),
+        requireProdConfirmation: z.boolean().description('是否对 env=prod 节点开启高危操作二次确认'),
+      }),
+      handler: (p) => {
+        if (p.defaultRole !== undefined || p.requireProdConfirmation !== undefined) {
+          const next: Partial<{ defaultRole: OpsRole; requireProdConfirmation: boolean }> = {}
+          if (p.defaultRole === 'viewer' || p.defaultRole === 'operator' || p.defaultRole === 'admin') {
+            next.defaultRole = p.defaultRole
+          }
+          if (typeof p.requireProdConfirmation === 'boolean') {
+            next.requireProdConfirmation = p.requireProdConfirmation
+          }
+          return service.updateSecurityPolicy(next)
+        }
+        return service.getSecurityPolicy()
+      },
+    }),
+    ctx.api.register({
       name: 'ops.alerts.list',
       description: '查询运维节点的告警历史与当前触发中的告警',
       params: z.object({
@@ -893,6 +1195,12 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
           ...(p.status === 'firing' || p.status === 'resolved' ? { status: p.status } : {}),
           limit: p.limit,
         }),
+    }),
+    ctx.api.register({
+      name: 'ops.alerts.aggregated',
+      description: '按规则聚合并汇总当前触发中的告警风暴视图',
+      params: z.object({}),
+      handler: () => service.aggregatedAlerts(),
     }),
     ctx.api.register({
       name: 'ops.alerts.resolve',
@@ -914,22 +1222,25 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     }),
     ctx.api.register({
       name: 'ops.alerts.rules.upsert',
-      description: '创建或更新自定义告警规则',
+      description: '创建或更新自定义告警规则（支持绑定自愈 Playbook 与未恢复重复提醒）',
       mutates: true,
       params: z.object({
         id: z.string().description('可选规则 ID'),
         name: z.string().required().description('规则名称'),
         enabled: z.boolean().default(true).description('是否启用'),
-        metric: z.string().required().description('指标名（cpu|memory|disk|gpu_util|gpu_temp|net_rx_mbps|net_tx_mbps|tcp_established|container_down）'),
-        operator: z.string().default('>=').description('比较符（>=|>|<=|<）'),
+        metric: z.string().required().description('指标名'),
+        operator: z.string().default('>=').description('比较符'),
         threshold: z.number().required().description('阈值'),
-        severity: z.string().default('warning').description('级别（info|warning|critical）'),
+        severity: z.string().default('warning').description('级别'),
         nodePattern: z.string().description('可选节点名称包含匹配'),
         durationMs: z.number().default(0).description('持续触发时长（毫秒）'),
-        cooldownMs: z.number().default(0).description('通知静默期（毫秒）'),
+        cooldownMs: z.number().default(0).description('通知冷却期（毫秒）'),
+        remediationJobId: z.string().description('可选自动自愈关联作业 ID'),
+        repeatIntervalMs: z.number().default(0).description('可选未恢复重复提醒周期（毫秒）'),
       }),
-      handler: (p) =>
-        service.upsertAlertRule({
+      handler: (p) => {
+        enforceGuard('ops.alerts.rules.upsert')
+        return service.upsertAlertRule({
           ...(p.id !== undefined ? { id: p.id } : {}),
           name: p.name,
           enabled: p.enabled,
@@ -940,7 +1251,10 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
           ...(p.nodePattern !== undefined ? { nodePattern: p.nodePattern } : {}),
           durationMs: p.durationMs,
           cooldownMs: p.cooldownMs,
-        }),
+          ...(p.remediationJobId !== undefined ? { remediationJobId: p.remediationJobId } : {}),
+          repeatIntervalMs: p.repeatIntervalMs,
+        })
+      },
     }),
     ctx.api.register({
       name: 'ops.alerts.rules.delete',
@@ -949,17 +1263,20 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       params: z.object({
         ruleId: z.string().required().description('规则 ID'),
       }),
-      handler: (p) => ({ ruleId: p.ruleId, deleted: service.deleteAlertRule(p.ruleId) }),
+      handler: (p) => {
+        enforceGuard('ops.alerts.rules.delete')
+        return { ruleId: p.ruleId, deleted: service.deleteAlertRule(p.ruleId) }
+      },
     }),
     ctx.api.register({
       name: 'ops.alerts.channels.list',
-      description: '查询所有告警通知渠道（飞书/钉钉/企微/Slack/Webhook）',
+      description: '查询所有告警通知渠道',
       params: z.object({}),
       handler: () => service.listNotificationChannels(),
     }),
     ctx.api.register({
       name: 'ops.alerts.channels.upsert',
-      description: '创建或更新告警通知渠道',
+      description: '创建或更新告警通知渠道（支持飞书/钉钉 HMAC 加签密钥）',
       mutates: true,
       params: z.object({
         id: z.string().description('可选渠道 ID'),
@@ -967,10 +1284,12 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
         type: z.string().required().description('类型：feishu | dingtalk | wecom | slack | webhook'),
         url: z.string().required().description('Webhook URL'),
         enabled: z.boolean().default(true).description('是否启用'),
-        minSeverity: z.string().default('warning').description('最低推送级别（info|warning|critical）'),
+        minSeverity: z.string().default('warning').description('最低推送级别'),
         notifyOnResolve: z.boolean().default(true).description('恢复时是否推送'),
+        secret: z.string().description('可选飞书/钉钉机器人加签密钥'),
       }),
       handler: (p) => {
+        enforceGuard('ops.alerts.channels.upsert')
         const type: NotificationChannelType =
           p.type === 'feishu' || p.type === 'dingtalk' || p.type === 'wecom' || p.type === 'slack'
             ? p.type
@@ -985,6 +1304,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
           enabled: p.enabled,
           minSeverity,
           notifyOnResolve: p.notifyOnResolve,
+          ...(p.secret !== undefined ? { secret: p.secret } : {}),
         })
       },
     }),
@@ -995,7 +1315,10 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       params: z.object({
         channelId: z.string().required().description('渠道 ID'),
       }),
-      handler: (p) => ({ channelId: p.channelId, deleted: service.deleteNotificationChannel(p.channelId) }),
+      handler: (p) => {
+        enforceGuard('ops.alerts.channels.delete')
+        return { channelId: p.channelId, deleted: service.deleteNotificationChannel(p.channelId) }
+      },
     }),
     ctx.api.register({
       name: 'ops.alerts.channels.test',
@@ -1016,25 +1339,27 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     }),
     ctx.api.register({
       name: 'ops.alerts.silences.upsert',
-      description: '创建或更新告警维护静默期窗口（生效期内抑制 Webhook 通知）',
+      description: '创建或更新告警维护静默期窗口',
       mutates: true,
       params: z.object({
         id: z.string().description('可选静默期 ID'),
         name: z.string().required().description('静默期名称'),
         nodePattern: z.string().description('可选节点名称包含匹配'),
         rulePattern: z.string().description('可选规则 ID 包含匹配'),
-        startsAt: z.number().description('开始时间戳（毫秒，默认当前时间）'),
-        endsAt: z.number().required().description('结束时间戳（毫秒）'),
+        startsAt: z.number().description('开始时间戳'),
+        endsAt: z.number().required().description('结束时间戳'),
       }),
-      handler: (p) =>
-        service.upsertSilence({
+      handler: (p) => {
+        enforceGuard('ops.alerts.silences.upsert')
+        return service.upsertSilence({
           ...(p.id !== undefined ? { id: p.id } : {}),
           name: p.name,
           ...(p.nodePattern !== undefined ? { nodePattern: p.nodePattern } : {}),
           ...(p.rulePattern !== undefined ? { rulePattern: p.rulePattern } : {}),
           startsAt: p.startsAt ?? Date.now(),
           endsAt: p.endsAt,
-        }),
+        })
+      },
     }),
     ctx.api.register({
       name: 'ops.alerts.silences.delete',
@@ -1043,7 +1368,10 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       params: z.object({
         silenceId: z.string().required().description('静默期 ID'),
       }),
-      handler: (p) => ({ silenceId: p.silenceId, deleted: service.deleteSilence(p.silenceId) }),
+      handler: (p) => {
+        enforceGuard('ops.alerts.silences.delete')
+        return { silenceId: p.silenceId, deleted: service.deleteSilence(p.silenceId) }
+      },
     }),
     ctx.api.register({
       name: 'ops.diagnose.context',
@@ -1107,7 +1435,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     }),
     ctx.tools.register({
       name: 'ops.audit.list',
-      description: '查看最近运维终端执行、拦截、文件浏览、OTA、日志查看与端口转发的审计记录',
+      description: '查看最近运维终端执行、拦截、文件读写、OTA、自愈、日志查看与端口转发的审计记录',
       mutates: false,
       params: z.object({
         nodeId: z.string().description('可选节点 ID'),
@@ -1121,7 +1449,7 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     }),
     ctx.tools.register({
       name: 'ops.alerts.list',
-      description: '查看当前触发中或历史运维告警及生效中的维护静默期',
+      description: '查看当前触发中或历史运维告警及聚合摘要',
       mutates: false,
       params: z.object({
         nodeId: z.string().description('可选节点 ID'),
@@ -1162,8 +1490,9 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
     id: 'ops-core',
     title: '基础框架运维网关',
     description:
-      '跨产品共享的 TLS/mTLS 节点长连接网关、全量主机/GPU/容器/服务指标、时序快照与 Prometheus 导出、HTTP/TCP/SSL 拨测、安全日志与远程文件浏览、受控终端与批量作业调度、OTA 在线更新、自定义告警与静默期、多渠道 Webhook 通知及全局健康巡检能力',
+      '跨产品共享的 TLS/mTLS 节点长连接网关、全量主机/GPU/容器/服务指标、跨日滚动时序归档与原生 Prometheus /ops/metrics 端点、流式终端与实时日志追踪、远程文件读写与一键上传 OTA、批量作业与告警自动自愈、HMAC 加签多渠道通知、RBAC 权限与全局健康巡检能力',
     services: ['ops'],
+    events: ['ops.terminal.output', 'ops.logs.line', 'ops.alert', 'ops.remediation'],
     api: [
       'ops.status',
       'ops.nodes.list',
@@ -1171,16 +1500,22 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       'ops.nodes.setLabels',
       'ops.nodes.forget',
       'ops.nodes.ota',
+      'ops.nodes.otaUpload',
       'ops.nodes.ping',
       'ops.nodes.disconnect',
       'ops.metrics.latest',
       'ops.metrics.history',
       'ops.metrics.prometheus',
       'ops.terminal.exec',
+      'ops.terminal.start',
+      'ops.terminal.cancel',
       'ops.terminal.batch',
       'ops.fs.list',
       'ops.fs.read',
+      'ops.fs.write',
       'ops.logs.tail',
+      'ops.logs.follow',
+      'ops.logs.unfollow',
       'ops.jobs.list',
       'ops.jobs.upsert',
       'ops.jobs.delete',
@@ -1191,7 +1526,10 @@ export function apply(ctx: Context, rawConfig: OpsCoreConfig = {}): void {
       'ops.synthetic.delete',
       'ops.synthetic.run',
       'ops.audit.list',
+      'ops.audit.export',
+      'ops.security.policy',
       'ops.alerts.list',
+      'ops.alerts.aggregated',
       'ops.alerts.resolve',
       'ops.alerts.rules.list',
       'ops.alerts.rules.upsert',

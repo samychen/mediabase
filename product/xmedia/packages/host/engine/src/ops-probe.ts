@@ -1,6 +1,6 @@
 // @xmedia/host-engine — XMedia-specific ops-agent health probe for hardware
 // video acceleration (NVENC/QSV/VAAPI/VideoToolbox) and MediaMTX live stream
-// pipeline liveness & per-stream telemetry. Compatible with @mediabase/ops-agent's OpsMetricProbe.
+// pipeline liveness, per-stream real-time bitrate (kbps), codec summary & disconnect counts.
 
 import { probeHwAccel, type HwAccelCapabilities } from './hwaccel'
 
@@ -9,9 +9,13 @@ export interface XmediaStreamSummary {
   ready: boolean
   sourceType: string
   tracks: number
+  codecs: string[]
   readers: number
   bytesReceived: number
   bytesSent: number
+  rxBitrateKbps: number
+  txBitrateKbps: number
+  disconnectCount: number
 }
 
 export interface XmediaOpsProbeReading {
@@ -41,9 +45,18 @@ export interface XmediaMediaProbeOptions {
   requireHwAccel?: boolean
 }
 
+interface PrevStreamState {
+  ts: number
+  ready: boolean
+  bytesReceived: number
+  bytesSent: number
+  disconnectCount: number
+}
+
 /**
  * Create a pluggable ops-agent probe that reports XMedia hardware encoder
- * readiness (NVENC / VAAPI / QSV / VideoToolbox) and MediaMTX live stream details.
+ * readiness (NVENC / VAAPI / QSV / VideoToolbox) and MediaMTX live stream telemetry
+ * including per-stream real-time bitrates (kbps), codecs, and disconnect counts.
  */
 export function createXmediaMediaProbe(options: XmediaMediaProbeOptions = {}): XmediaOpsProbe {
   const probeName = options.name ?? 'xmedia-media'
@@ -53,11 +66,14 @@ export function createXmediaMediaProbe(options: XmediaMediaProbeOptions = {}): X
   const fetchImpl = options.fetchFn ?? fetch
   const requireHwAccel = Boolean(options.requireHwAccel)
 
+  const prevByStream = new Map<string, PrevStreamState>()
+
   return {
     name: probeName,
     async collect(): Promise<XmediaOpsProbeReading> {
       const hw = detectHw()
       const hasHw = hw.nvenc || hw.vaapi || hw.qsv || hw.videotoolbox
+      const now = Date.now()
 
       let mtxReachable = false
       let totalPaths = 0
@@ -65,6 +81,9 @@ export function createXmediaMediaProbe(options: XmediaMediaProbeOptions = {}): X
       let totalReaders = 0
       let totalBytesReceived = 0
       let totalBytesSent = 0
+      let totalRxBitrateKbps = 0
+      let totalTxBitrateKbps = 0
+      let totalDisconnects = 0
       let streams: XmediaStreamSummary[] = []
       let mtxError: string | undefined
 
@@ -93,22 +112,63 @@ export function createXmediaMediaProbe(options: XmediaMediaProbeOptions = {}): X
             0,
           )
           totalBytesReceived = items.reduce(
-            (sum, p) => sum + (typeof p.bytesReceived === 'number' && Number.isFinite(p.bytesReceived) ? p.bytesReceived : 0),
+            (sum, p) =>
+              sum + (typeof p.bytesReceived === 'number' && Number.isFinite(p.bytesReceived) ? p.bytesReceived : 0),
             0,
           )
           totalBytesSent = items.reduce(
             (sum, p) => sum + (typeof p.bytesSent === 'number' && Number.isFinite(p.bytesSent) ? p.bytesSent : 0),
             0,
           )
-          streams = items.slice(0, 20).map((p) => ({
-            name: String(p.name ?? ''),
-            ready: p.ready === true,
-            sourceType: String(p.source?.type ?? 'none'),
-            tracks: Array.isArray(p.tracks) ? p.tracks.length : 0,
-            readers: Array.isArray(p.readers) ? p.readers.length : 0,
-            bytesReceived: typeof p.bytesReceived === 'number' && Number.isFinite(p.bytesReceived) ? p.bytesReceived : 0,
-            bytesSent: typeof p.bytesSent === 'number' && Number.isFinite(p.bytesSent) ? p.bytesSent : 0,
-          }))
+
+          streams = items.slice(0, 20).map((p) => {
+            const name = String(p.name ?? '')
+            const ready = p.ready === true
+            const bytesReceived =
+              typeof p.bytesReceived === 'number' && Number.isFinite(p.bytesReceived) ? p.bytesReceived : 0
+            const bytesSent =
+              typeof p.bytesSent === 'number' && Number.isFinite(p.bytesSent) ? p.bytesSent : 0
+            const prev = prevByStream.get(name)
+
+            let rxBitrateKbps = 0
+            let txBitrateKbps = 0
+            let disconnectCount = prev?.disconnectCount ?? 0
+
+            if (prev) {
+              const dtSec = Math.max(0.1, (now - prev.ts) / 1000)
+              const dRx = Math.max(0, bytesReceived - prev.bytesReceived)
+              const dTx = Math.max(0, bytesSent - prev.bytesSent)
+              rxBitrateKbps = Math.round(((dRx * 8) / 1000 / dtSec) * 10) / 10
+              txBitrateKbps = Math.round(((dTx * 8) / 1000 / dtSec) * 10) / 10
+              if (prev.ready && !ready) {
+                disconnectCount += 1
+              }
+            }
+
+            prevByStream.set(name, { ts: now, ready, bytesReceived, bytesSent, disconnectCount })
+            totalRxBitrateKbps += rxBitrateKbps
+            totalTxBitrateKbps += txBitrateKbps
+            totalDisconnects += disconnectCount
+
+            const rawTracks = Array.isArray(p.tracks) ? p.tracks : []
+            const codecs = rawTracks
+              .map((t) => (typeof t === 'string' ? t : typeof t === 'object' && t && 'codec' in t ? String((t as { codec: unknown }).codec) : ''))
+              .filter((c) => c.length > 0)
+
+            return {
+              name,
+              ready,
+              sourceType: String(p.source?.type ?? 'none'),
+              tracks: rawTracks.length,
+              codecs,
+              readers: Array.isArray(p.readers) ? p.readers.length : 0,
+              bytesReceived,
+              bytesSent,
+              rxBitrateKbps,
+              txBitrateKbps,
+              disconnectCount,
+            }
+          })
         } else {
           mtxError = `MediaMTX API returned HTTP ${resp.status}`
         }
@@ -139,6 +199,9 @@ export function createXmediaMediaProbe(options: XmediaMediaProbeOptions = {}): X
           totalReaders,
           totalBytesReceived,
           totalBytesSent,
+          totalRxBitrateKbps: Math.round(totalRxBitrateKbps * 10) / 10,
+          totalTxBitrateKbps: Math.round(totalTxBitrateKbps * 10) / 10,
+          totalDisconnects,
           streamsJson: JSON.stringify(streams),
         },
         ...(errors.length > 0 ? { error: errors.join('; ') } : {}),

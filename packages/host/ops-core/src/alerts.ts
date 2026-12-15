@@ -1,7 +1,8 @@
-// @mediabase/ops-core — threshold & custom rule alert engine, maintenance silences,
-// multi-channel webhook notifier, fleet inspection report, and AI diagnostic builder.
+// @mediabase/ops-core — threshold & custom rule alert engine, auto-remediation triggers,
+// repeat notifications, storm aggregation, maintenance silences, HMAC-signed multi-channel
+// webhook notifier, fleet inspection report, and AI diagnostic builder.
 
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { OpsNodeSnapshot } from './gateway.js'
 import type { NodeMetricSample } from './metrics.js'
@@ -35,6 +36,10 @@ export interface OpsAlertRule {
   nodePattern?: string
   durationMs?: number
   cooldownMs?: number
+  /** Optional scheduled/playbook job ID to trigger automatically when this rule fires. */
+  remediationJobId?: string
+  /** Optional repeat notification interval in ms while alert remains firing & unsilenced. */
+  repeatIntervalMs?: number
 }
 
 export type NotificationChannelType = 'webhook' | 'feishu' | 'dingtalk' | 'wecom' | 'slack'
@@ -47,6 +52,8 @@ export interface AlertNotificationChannel {
   enabled: boolean
   minSeverity?: AlertSeverity
   notifyOnResolve?: boolean
+  /** Optional HMAC signing secret (Feishu / DingTalk robot signature verification). */
+  secret?: string
   headers?: Record<string, string>
 }
 
@@ -66,6 +73,15 @@ export interface OpsSilence {
   startsAt: number
   endsAt: number
   createdBy?: string
+}
+
+export interface AggregatedAlertGroup {
+  ruleId: string
+  title: string
+  severity: AlertSeverity
+  count: number
+  nodes: string[]
+  latestAt: number
 }
 
 export interface FleetInspectionFinding {
@@ -145,14 +161,39 @@ const SEVERITY_RANK: Record<AlertSeverity, number> = {
   critical: 2,
 }
 
+/**
+ * Compute HMAC-SHA256 webhook signature for Feishu or DingTalk robot channels.
+ */
+export function signChannelWebhook(
+  type: NotificationChannelType,
+  secret: string,
+  timestampMs = Date.now(),
+): { timestamp: string; sign: string } | null {
+  const s = secret.trim()
+  if (!s) return null
+  if (type === 'feishu') {
+    const tsSec = String(Math.floor(timestampMs / 1000))
+    const sign = createHmac('sha256', `${tsSec}\n${s}`).update('').digest('base64')
+    return { timestamp: tsSec, sign }
+  }
+  if (type === 'dingtalk') {
+    const tsMs = String(timestampMs)
+    const sign = createHmac('sha256', s).update(`${tsMs}\n${s}`).digest('base64')
+    return { timestamp: tsMs, sign }
+  }
+  return null
+}
+
 export function formatNotificationPayload(
   type: NotificationChannelType,
   alert: OpsAlert,
   event: 'firing' | 'resolved' | 'test',
+  secret?: string,
+  timestampMs = Date.now(),
 ): Record<string, unknown> {
   const statusTag = event === 'resolved' ? '已恢复' : event === 'test' ? '测试通知' : '告警触发'
   const headline = `[${statusTag}][${alert.severity.toUpperCase()}] ${alert.nodeId} · ${alert.title}`
-  const timeStr = new Date(alert.updatedAt || Date.now()).toISOString()
+  const timeStr = new Date(alert.updatedAt || timestampMs).toISOString()
   const detailLines = [
     headline,
     `规则: ${alert.ruleId}`,
@@ -163,8 +204,14 @@ export function formatNotificationPayload(
   const textBody = detailLines.join('\n')
 
   switch (type) {
-    case 'feishu':
-      return { msg_type: 'text', content: { text: textBody } }
+    case 'feishu': {
+      const sig = secret ? signChannelWebhook('feishu', secret, timestampMs) : null
+      return {
+        ...(sig ? { timestamp: sig.timestamp, sign: sig.sign } : {}),
+        msg_type: 'text',
+        content: { text: textBody },
+      }
+    }
     case 'dingtalk':
       return {
         msgtype: 'markdown',
@@ -184,7 +231,7 @@ export function formatNotificationPayload(
       return { text: textBody }
     case 'webhook':
     default:
-      return { event, timestamp: Date.now(), alert }
+      return { event, timestamp: timestampMs, alert }
   }
 }
 
@@ -252,6 +299,7 @@ export class AlertEngine extends EventEmitter {
   private readonly silences = new Map<string, OpsSilence>()
   private readonly pendingSince = new Map<string, number>()
   private readonly lastNotifiedAt = new Map<string, number>()
+  private readonly lastRemediationAt = new Map<string, number>()
 
   constructor(options: AlertEngineOptions = {}) {
     super()
@@ -288,6 +336,8 @@ export class AlertEngine extends EventEmitter {
       ...(input.nodePattern?.trim() ? { nodePattern: input.nodePattern.trim() } : {}),
       ...(input.durationMs !== undefined ? { durationMs: Math.max(0, input.durationMs) } : {}),
       ...(input.cooldownMs !== undefined ? { cooldownMs: Math.max(0, input.cooldownMs) } : {}),
+      ...(input.remediationJobId?.trim() ? { remediationJobId: input.remediationJobId.trim() } : {}),
+      ...(input.repeatIntervalMs !== undefined ? { repeatIntervalMs: Math.max(0, input.repeatIntervalMs) } : {}),
     }
     this.rules.set(id, rule)
     return { ...rule }
@@ -312,6 +362,7 @@ export class AlertEngine extends EventEmitter {
       enabled: input.enabled ?? true,
       minSeverity: input.minSeverity ?? 'warning',
       notifyOnResolve: input.notifyOnResolve ?? true,
+      ...(input.secret?.trim() ? { secret: input.secret.trim() } : {}),
       ...(input.headers ? { headers: { ...input.headers } } : {}),
     }
     this.channels.set(id, ch)
@@ -377,6 +428,54 @@ export class AlertEngine extends EventEmitter {
       if (nodeOk && ruleOk) return true
     }
     return false
+  }
+
+  /**
+   * Group currently firing alerts by ruleId to summarize alert storms.
+   */
+  aggregateFiringAlerts(): AggregatedAlertGroup[] {
+    const groups = new Map<string, AggregatedAlertGroup>()
+    for (const a of this.activeByKey.values()) {
+      const existing = groups.get(a.ruleId)
+      if (existing) {
+        existing.count += 1
+        if (!existing.nodes.includes(a.nodeId)) existing.nodes.push(a.nodeId)
+        existing.latestAt = Math.max(existing.latestAt, a.updatedAt)
+        if (SEVERITY_RANK[a.severity] > SEVERITY_RANK[existing.severity]) {
+          existing.severity = a.severity
+        }
+      } else {
+        groups.set(a.ruleId, {
+          ruleId: a.ruleId,
+          title: a.title,
+          severity: a.severity,
+          count: 1,
+          nodes: [a.nodeId],
+          latestAt: a.updatedAt,
+        })
+      }
+    }
+    return [...groups.values()].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || b.count - a.count)
+  }
+
+  /**
+   * Re-dispatch notifications for long-firing unsilenced alerts whose rule configures repeatIntervalMs.
+   */
+  evaluateRepeatNotifications(now = Date.now()): number {
+    let resent = 0
+    for (const [key, alert] of this.activeByKey.entries()) {
+      if (!alert.ruleId.startsWith('custom:')) continue
+      const rule = this.rules.get(alert.ruleId.slice(7))
+      if (!rule || !rule.repeatIntervalMs || rule.repeatIntervalMs <= 0) continue
+      if (this.isSilenced(alert, now)) continue
+      const last = this.lastNotifiedAt.get(key) ?? alert.firedAt
+      if (now - last >= rule.repeatIntervalMs) {
+        this.lastNotifiedAt.set(key, now)
+        void this.dispatchNotifications(alert, 'firing', 0, key)
+        resent += 1
+      }
+    }
+    return resent
   }
 
   exportState(): { rules: OpsAlertRule[]; channels: AlertNotificationChannel[]; silences: OpsSilence[] } {
@@ -499,6 +598,18 @@ export class AlertEngine extends EventEmitter {
           rule.cooldownMs ?? 0,
         )
         triggered.push(alert)
+        if (rule.remediationJobId && !alert.silenced) {
+          const remCooldown = Math.max(60_000, rule.cooldownMs ?? 300_000)
+          const lastRem = this.lastRemediationAt.get(key) ?? 0
+          if (now - lastRem >= remCooldown) {
+            this.lastRemediationAt.set(key, now)
+            this.emit('remediation-trigger', {
+              ruleId: rule.id,
+              jobId: rule.remediationJobId,
+              alert: { ...alert },
+            })
+          }
+        }
       } else {
         this.pendingSince.delete(key)
         this.resolveByKey(sample.nodeId, `custom:${rule.id}`)
@@ -710,8 +821,17 @@ export class AlertEngine extends EventEmitter {
     event: 'firing' | 'resolved' | 'test',
   ): Promise<NotificationDispatchResult> {
     try {
-      const payload = formatNotificationPayload(ch.type, alert, event)
-      const resp = await this.fetchImpl(ch.url, {
+      const ts = Date.now()
+      const payload = formatNotificationPayload(ch.type, alert, event, ch.secret, ts)
+      let targetUrl = ch.url
+      if (ch.type === 'dingtalk' && ch.secret) {
+        const sig = signChannelWebhook('dingtalk', ch.secret, ts)
+        if (sig) {
+          const sep = targetUrl.includes('?') ? '&' : '?'
+          targetUrl = `${targetUrl}${sep}timestamp=${encodeURIComponent(sig.timestamp)}&sign=${encodeURIComponent(sig.sign)}`
+        }
+      }
+      const resp = await this.fetchImpl(targetUrl, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',

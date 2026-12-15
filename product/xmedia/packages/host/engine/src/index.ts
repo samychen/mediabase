@@ -36,7 +36,6 @@ import {
   readdirSync,
   readFileSync,
   readSync,
-  readdirSync,
   statSync,
   unlinkSync,
   writeFileSync,

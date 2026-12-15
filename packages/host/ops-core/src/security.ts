@@ -1,7 +1,10 @@
-// @mediabase/ops-core — command blocklist policy, port-forward allowlist policy, and audit log.
+// @mediabase/ops-core — command blocklist policy, port-forward allowlist policy,
+// RBAC role guardrails, prod-node protection, and exportable audit log.
 
 import fs from 'node:fs'
 import path from 'node:path'
+
+export type OpsRole = 'viewer' | 'operator' | 'admin'
 
 export interface CommandRule {
   name: string
@@ -143,6 +146,106 @@ export class PortForwardPolicy {
   }
 }
 
+const ROLE_RANK: Record<OpsRole, number> = {
+  viewer: 0,
+  operator: 1,
+  admin: 2,
+}
+
+const METHOD_REQUIRED_ROLE: Record<string, OpsRole> = {
+  'ops.nodes.ping': 'operator',
+  'ops.terminal.exec': 'operator',
+  'ops.terminal.start': 'operator',
+  'ops.terminal.cancel': 'operator',
+  'ops.terminal.batch': 'operator',
+  'ops.fs.write': 'operator',
+  'ops.jobs.run': 'operator',
+  'ops.synthetic.run': 'operator',
+  'ops.alerts.resolve': 'operator',
+  'ops.nodes.disconnect': 'admin',
+  'ops.nodes.forget': 'admin',
+  'ops.nodes.setLabels': 'admin',
+  'ops.nodes.ota': 'admin',
+  'ops.nodes.otaUpload': 'admin',
+  'ops.jobs.upsert': 'admin',
+  'ops.jobs.delete': 'admin',
+  'ops.synthetic.upsert': 'admin',
+  'ops.synthetic.delete': 'admin',
+  'ops.alerts.rules.upsert': 'admin',
+  'ops.alerts.rules.delete': 'admin',
+  'ops.alerts.channels.upsert': 'admin',
+  'ops.alerts.channels.delete': 'admin',
+  'ops.alerts.channels.test': 'admin',
+  'ops.alerts.silences.upsert': 'admin',
+  'ops.alerts.silences.delete': 'admin',
+}
+
+export interface OpsRbacOptions {
+  /** Default role for control-plane callers (default: 'admin' for backward-compatible local trust). */
+  defaultRole?: OpsRole
+  /** Require explicit `confirmProd: true` flag on high-risk actions targeting `env=prod` nodes. */
+  requireProdConfirmation?: boolean
+}
+
+export class OpsRbacPolicy {
+  private defaultRole: OpsRole
+  private requireProdConfirmation: boolean
+
+  constructor(options: OpsRbacOptions = {}) {
+    this.defaultRole = options.defaultRole ?? 'admin'
+    this.requireProdConfirmation = Boolean(options.requireProdConfirmation)
+  }
+
+  getPolicy(): { defaultRole: OpsRole; requireProdConfirmation: boolean } {
+    return {
+      defaultRole: this.defaultRole,
+      requireProdConfirmation: this.requireProdConfirmation,
+    }
+  }
+
+  updatePolicy(next: Partial<{ defaultRole: OpsRole; requireProdConfirmation: boolean }>): void {
+    if (next.defaultRole === 'viewer' || next.defaultRole === 'operator' || next.defaultRole === 'admin') {
+      this.defaultRole = next.defaultRole
+    }
+    if (typeof next.requireProdConfirmation === 'boolean') {
+      this.requireProdConfirmation = next.requireProdConfirmation
+    }
+  }
+
+  requiredRole(methodName: string): OpsRole {
+    return METHOD_REQUIRED_ROLE[methodName] ?? 'viewer'
+  }
+
+  checkRole(methodName: string, callerRole?: OpsRole): { allowed: boolean; required: OpsRole; actual: OpsRole; reason?: string } {
+    const required = this.requiredRole(methodName)
+    const actual = callerRole ?? this.defaultRole
+    if (ROLE_RANK[actual] < ROLE_RANK[required]) {
+      return {
+        allowed: false,
+        required,
+        actual,
+        reason: `role "${actual}" is not permitted to invoke "${methodName}" (requires "${required}")`,
+      }
+    }
+    return { allowed: true, required, actual }
+  }
+
+  checkProdGuard(
+    nodeLabels: Record<string, string> | undefined,
+    confirmProd?: boolean,
+  ): { allowed: boolean; reason?: string } {
+    if (!this.requireProdConfirmation) return { allowed: true }
+    const env = (nodeLabels?.['env'] ?? nodeLabels?.['tier'] ?? '').toLowerCase()
+    if ((env === 'prod' || env === 'production') && !confirmProd) {
+      return {
+        allowed: false,
+        reason: 'target node is marked env=prod; pass confirmProd=true to execute high-risk action',
+      }
+    }
+    return { allowed: true }
+  }
+}
+
 export interface OpsAuditEntry {
   ts: number
   actor: string
@@ -156,8 +259,11 @@ export interface OpsAuditEntry {
     | 'logs.tail'
     | 'fs.list'
     | 'fs.read'
+    | 'fs.write'
     | 'ota.update'
     | 'job.run'
+    | 'remediation.run'
+    | 'rbac.denied'
   target: string
   allowed: boolean
   detail?: string
@@ -166,6 +272,11 @@ export interface OpsAuditEntry {
 export interface OpsAuditLogOptions {
   maxEntries?: number
   filePath?: string
+}
+
+function escapeCsvCell(val: string): string {
+  if (/[",\n\r]/.test(val)) return `"${val.replaceAll('"', '""')}"`
+  return val
 }
 
 export class OpsAuditLog {
@@ -209,5 +320,26 @@ export class OpsAuditLog {
       : this.entries
     const limit = Math.max(1, options.limit ?? 100)
     return filtered.slice(Math.max(0, filtered.length - limit))
+  }
+
+  export(format: 'csv' | 'json', options: { nodeId?: string; limit?: number } = {}): string {
+    const rows = this.list({ ...options, limit: options.limit ?? this.maxEntries })
+    if (format === 'json') {
+      return JSON.stringify(rows, null, 2)
+    }
+    const header = 'timestamp,isoTime,actor,nodeId,action,allowed,target,detail'
+    const lines = rows.map((r) =>
+      [
+        String(r.ts),
+        new Date(r.ts).toISOString(),
+        escapeCsvCell(r.actor),
+        escapeCsvCell(r.nodeId),
+        escapeCsvCell(r.action),
+        r.allowed ? 'true' : 'false',
+        escapeCsvCell(r.target),
+        escapeCsvCell(r.detail ?? ''),
+      ].join(','),
+    )
+    return `${[header, ...lines].join('\n')}\n`
   }
 }

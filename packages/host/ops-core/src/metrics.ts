@@ -1,5 +1,6 @@
 // @mediabase/ops-core — bounded per-node time-series metrics ring buffer,
-// time-window downsampling, snapshot persistence, and Prometheus exposition export.
+// rolling daily NDJSON archive, time-window downsampling, snapshot persistence,
+// and Prometheus exposition export.
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -127,6 +128,16 @@ export interface MetricsBufferOptions {
   maxSamplesPerNode?: number
 }
 
+function downsample<T>(items: T[], maxPoints: number): T[] {
+  if (items.length <= maxPoints) return items
+  const out: T[] = []
+  const step = (items.length - 1) / (maxPoints - 1)
+  for (let i = 0; i < maxPoints; i++) {
+    out.push(items[Math.round(i * step)]!)
+  }
+  return out
+}
+
 export class MetricsRingBuffer {
   private readonly maxSamplesPerNode: number
   private readonly store = new Map<string, NodeMetricSample[]>()
@@ -178,13 +189,7 @@ export class MetricsRingBuffer {
     if (!list || list.length === 0) return []
     const cutoff = Date.now() - Math.max(10_000, windowMs)
     const filtered = list.filter((s) => s.ts >= cutoff)
-    if (filtered.length <= maxPoints) return filtered
-    const out: NodeMetricSample[] = []
-    const step = (filtered.length - 1) / (maxPoints - 1)
-    for (let i = 0; i < maxPoints; i++) {
-      out.push(filtered[Math.round(i * step)]!)
-    }
-    return out
+    return downsample(filtered, maxPoints)
   }
 
   saveSnapshot(filePath: string, maxPerNode = 180): void {
@@ -226,6 +231,132 @@ export class MetricsRingBuffer {
 
   nodeCount(): number {
     return this.store.size
+  }
+}
+
+export interface MetricsArchiveOptions {
+  dirPath: string
+  /** Number of trailing days to retain (default: 14). */
+  retentionDays?: number
+  /** Minimum interval between archive writes per node in ms (default: 30_000). */
+  minWriteIntervalMs?: number
+}
+
+function dayKey(ts: number): string {
+  const d = new Date(ts)
+  const y = d.getUTCFullYear()
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(d.getUTCDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+/**
+ * Zero-dependency rolling daily NDJSON archive for multi-day (7d–30d) time-series queries.
+ */
+export class MetricsArchive {
+  private readonly dirPath: string
+  private readonly retentionDays: number
+  private readonly minWriteIntervalMs: number
+  private readonly lastWriteByNode = new Map<string, number>()
+  private lastPruneAt = 0
+
+  constructor(options: MetricsArchiveOptions) {
+    this.dirPath = options.dirPath
+    this.retentionDays = Math.max(1, Math.min(90, options.retentionDays ?? 14))
+    this.minWriteIntervalMs = Math.max(0, options.minWriteIntervalMs ?? 30_000)
+  }
+
+  append(sample: NodeMetricSample, force = false): boolean {
+    const now = sample.ts || Date.now()
+    const prev = this.lastWriteByNode.get(sample.nodeId) ?? 0
+    if (!force && this.minWriteIntervalMs > 0 && now - prev < this.minWriteIntervalMs) {
+      return false
+    }
+    this.lastWriteByNode.set(sample.nodeId, now)
+
+    const compact: NodeMetricSample = {
+      nodeId: sample.nodeId,
+      ts: now,
+      uptimeSec: sample.uptimeSec,
+      cpu: sample.cpu,
+      memory: sample.memory,
+      disks: sample.disks,
+      probes: sample.probes,
+      ...(sample.network ? { network: sample.network } : {}),
+      ...(sample.diskIo ? { diskIo: sample.diskIo } : {}),
+      ...(sample.gpus ? { gpus: sample.gpus } : {}),
+    }
+
+    try {
+      fs.mkdirSync(this.dirPath, { recursive: true })
+      const file = path.join(this.dirPath, `metrics-${dayKey(now)}.ndjson`)
+      fs.appendFileSync(file, `${JSON.stringify(compact)}\n`, 'utf8')
+      if (Date.now() - this.lastPruneAt > 3600_000) {
+        this.lastPruneAt = Date.now()
+        this.pruneExpired()
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  queryRange(nodeId: string, windowMs: number, maxPoints = 120): NodeMetricSample[] {
+    if (!fs.existsSync(this.dirPath)) return []
+    const now = Date.now()
+    const cutoff = now - Math.max(10_000, windowMs)
+    const startDay = dayKey(cutoff)
+    const endDay = dayKey(now)
+
+    let files: string[]
+    try {
+      files = fs
+        .readdirSync(this.dirPath)
+        .filter((f) => /^metrics-\d{4}-\d{2}-\d{2}\.ndjson$/.test(f))
+        .sort()
+    } catch {
+      return []
+    }
+
+    const matched: NodeMetricSample[] = []
+    for (const f of files) {
+      const datePart = f.slice(8, 18)
+      if (datePart < startDay || datePart > endDay) continue
+      try {
+        const content = fs.readFileSync(path.join(this.dirPath, f), 'utf8')
+        for (const line of content.split('\n')) {
+          if (!line) continue
+          const parsed = JSON.parse(line) as NodeMetricSample
+          if (parsed && parsed.nodeId === nodeId && parsed.ts >= cutoff) {
+            matched.push(parsed)
+          }
+        }
+      } catch {
+        // ignore unreadable archive file
+      }
+    }
+
+    matched.sort((a, b) => a.ts - b.ts)
+    return downsample(matched, maxPoints)
+  }
+
+  pruneExpired(): number {
+    if (!fs.existsSync(this.dirPath)) return 0
+    const oldestAllowed = dayKey(Date.now() - this.retentionDays * 86_400_000)
+    let removed = 0
+    try {
+      for (const f of fs.readdirSync(this.dirPath)) {
+        if (!/^metrics-\d{4}-\d{2}-\d{2}\.ndjson$/.test(f)) continue
+        const datePart = f.slice(8, 18)
+        if (datePart < oldestAllowed) {
+          fs.rmSync(path.join(this.dirPath, f), { force: true })
+          removed++
+        }
+      }
+    } catch {
+      // ignore prune failures
+    }
+    return removed
   }
 }
 
