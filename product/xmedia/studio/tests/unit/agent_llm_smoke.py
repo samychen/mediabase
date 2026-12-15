@@ -206,6 +206,26 @@ def main():
     assert not calls, "取消后不应继续调用 LLM"
     print("  ok[8] 取消穿透 multistep / handle")
 
+    # ---------- 9. 单镜头项目下的普通提问不触发 multistep 分镜规划 ----------
+    single_scene_spec = {
+        "schema_version": "1.0",
+        "composition": {"id": "main", "format": "16:9", "fps": 30},
+        "scenes": [{"type": "title", "text": "空白项目", "duration": 3}],
+    }
+    for q in ("你是什么大模型", "你是谁，现在用的是什么模型", "怎么做一个宣传片？", "你能帮我做视频吗"):
+        assert not agent._is_full_creation_intent(q, single_scene_spec), \
+            f"普通提问不应触发 multistep: {q}"
+    for req in ("照这个感觉重做一条品牌介绍", "做一个介绍 Rust 的短视频", "帮我规划一套分镜", "0-1 建片"):
+        assert agent._is_full_creation_intent(req, single_scene_spec), \
+            f"明确建片指令应触发 multistep: {req}"
+    calls.clear()
+    fake_llm.responses = [{"reply": "我是 DeepSeek V4.1 Flash 模型。"}]
+    qa_out = agent.handle("你是什么大模型", single_scene_spec, llm_config=llm_cfg)
+    assert qa_out["mode"] == "llm" and "spec" not in qa_out, qa_out
+    assert "DeepSeek" in qa_out["reply"], qa_out
+    assert len(calls) == 1, f"普通提问应只调用一次 _llm_complete，实际 {len(calls)} 次"
+    print("  ok[9] 单镜头项目普通提问直出文字回答，不触发分镜规划")
+
     print("agent llm smoke: ALL PASS")
 
 

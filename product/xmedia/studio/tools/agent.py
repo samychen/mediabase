@@ -29,9 +29,9 @@ MAX_SPEC_BYTES = 200_000
 MAX_SCENES = 100
 SYSTEM_PROMPT = """你是 xmedia-kit Studio 的视频创作与剪辑导演 Agent。用户给你自然语言指令、当前 spec JSON、界面上下文（当前选中镜头索引/播放时间/画面圈选区域）、可用设计预设列表、本地素材列表与近期对话历史。
 只输出一个合法 JSON 对象（不要 markdown 代码块、不要多余解释文字）：
-1. 如果用户在询问方案、头脑风暴、大纲策划、或提问：不修改 spec，返回：
-{"reply": "清晰简洁的中文方案或回答", "choices": [{"label": "方向名", "desc": "一句话卖点", "msg": "点击后可执行的指令"}], "suggestions": ["可点击的下一步短指令1", "短指令2"]}
-2. 如果用户要求新建、编辑、做模板或优化视频：输出修改后的完整 spec，返回：
+1. 如果用户在闲聊、普通提问（如询问你是什么模型、功能说明、使用方法），或询问方案、头脑风暴、大纲策划：直接简洁回答，绝不修改 spec，也不要把普通提问硬策划成视频分镜，返回：
+{"reply": "清晰简洁的中文回答或方案"}（仅在适合推进视频创作时才附带可选的 "choices": [{"label": "方向名", "desc": "一句话卖点", "msg": "点击后可执行的指令"}] 与 "suggestions": ["可点击的下一步短指令1", "短指令2"]）
+2. 如果用户明确要求新建、编辑、做模板或优化视频：输出修改后的完整 spec，返回：
 {"reply": "一两句平实中文说明修改了屏幕上什么", "spec": {完整的新 spec JSON}, "suggestions": ["可点击的后续建议1", "建议2"]}
 
 编辑纪律：
@@ -551,13 +551,31 @@ _SCENE_PROMPT = """你是资深前端动效视觉设计师。根据给定的视�
 6. 严禁 `<script>`、`on*` 事件属性或 `http(s)://` 外部资源链接。"""
 
 
-def _is_full_creation_intent(msg, spec):
-    scenes = (spec or {}).get("scenes") or []
-    if len(scenes) <= 1 and len(msg) >= 6 and not re.search(r"^(?:第\s*\d|删|改|加个|加一|播放|导出|撤销|暂停)", msg):
+def _is_full_creation_intent(msg, spec=None):
+    """仅当用户明确要求从头制作/重做整条视频或规划分镜时，才进入多步导演流水线。
+    普通问答、咨询或未明确要求建片的自然语言统一走 `_llm_complete`，
+    避免因为当前项目只有 0~1 个场景就把普通问题劫持成多镜分镜制作。"""
+    text = str(msg or "").strip()
+    if not text:
+        return False
+    if re.search(
+        r"^(?:怎么|如何|怎样|为什么|为何|能不能|能否|可以|可不可以|请问|是不是|是否)",
+        text,
+    ) or text.endswith(("吗", "吗？", "吗?", "呢", "呢？", "呢?")):
+        return False
+    if re.search(
+        r"(?:做一个|做个|做一条|做一支|制作|生成|创建|重做|重新生成|重新做|帮我做|写一个|拍一条|来一条)"
+        r".{0,30}?(?:视频|短片|成片|模版|模板|宣传片|介绍片|介绍|演示|分镜|动画|片子)",
+        text, re.I,
+    ):
         return True
-    return bool(re.search(
-        r"(?:做一个|做个|制作|生成.*视频|重做|重新生成|重新做|做一条|帮我做|写一个).*(?:视频|短片|模版|模板|宣传片|介绍)",
-        msg, re.I))
+    if re.search(
+        r"(?:0\s*[-~到至]\s*1\s*建片|从\s*0\s*到\s*1\s*(?:做|建|生成|制作)|"
+        r"(?:规划|生成|重做|重新规划|写一套?)\s*(?:整条|完整|一套)?\s*分镜)",
+        text, re.I,
+    ):
+        return True
+    return False
 
 
 def generate_multistep(message, base, spec_dir="", llm_config=None, on_step=None,
