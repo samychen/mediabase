@@ -433,7 +433,7 @@ function renderDetail(view, b) {
 /* ---------------- 品牌详情主区大页（HF kit 页同形态） ----------------
  * center 主区整体切换为品牌详情：左列 01-09 编号导航 + 右侧当前
  * 分类内容（切换式）。关闭 = 回编辑器预览。 */
-var mainKit = null, mainSection = "sec-colors";
+var mainKit = null, mainSection = "sec-colors", dockWasCollapsed = false;
 
 export function brandMainOpen(b) {
   mainKit = b;
@@ -442,9 +442,14 @@ export function brandMainOpen(b) {
   if (!view) return;
   var pv = $("pvwrap");
   if (pv) pv.style.display = "none";
-  /* kit 页占满主区+右区（HF kit 页形态）——Inspector 暂隐 */
+  /* kit 页占满主区+右区（HF kit 页形态）——Inspector 与底部时间轴暂隐 */
   var right = document.querySelector(".right");
   if (right) right.style.display = "none";
+  var dock = document.querySelector(".dock");
+  if (dock) {
+    dockWasCollapsed = dock.classList.contains("collapsed");
+    dock.classList.add("collapsed");
+  }
   var ws = document.querySelector(".workspace");
   if (ws) ws.classList.add("kit-page");
   view.style.display = "flex";
@@ -459,6 +464,8 @@ export function brandMainClose() {
   if (pv) pv.style.display = "flex";
   var right = document.querySelector(".right");
   if (right) right.style.display = "";
+  var dock = document.querySelector(".dock");
+  if (dock && !dockWasCollapsed) dock.classList.remove("collapsed");
   var ws = document.querySelector(".workspace");
   if (ws) ws.classList.remove("kit-page");
   mainKit = null;

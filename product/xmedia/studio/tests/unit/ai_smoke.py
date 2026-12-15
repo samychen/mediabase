@@ -280,6 +280,10 @@ def check_cli_and_ui():
                    'value="none">硬切进入（none）'):
         assert marker in ui, f"Studio UI 缺少 {marker}"
     studio = open(os.path.join(TOOLS, "studio.py"), encoding="utf-8").read()
+    for extra in ("studio_preview.py", "studio_home.py"):
+        ep = os.path.join(TOOLS, extra)
+        if os.path.isfile(ep):
+            studio += "\n" + open(ep, encoding="utf-8").read()
     for marker in ('/api/import/upload', '_save_uploads',
                    'EXTERNAL_ASSET_PREFIX', 'MAX_UPLOAD_BYTES',
                    # 预览驱动与缩略图都按源内起点对位（切割后段从该处取帧）
