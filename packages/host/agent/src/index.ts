@@ -27,7 +27,7 @@ import type {
   RegistryToolView,
 } from '@mediabase/protocol'
 import { AgentStore } from './store.js'
-import { scanAllModels, scanOpenCodeFreeModels, scanWorkBuddyModels } from './scanner.js'
+import { isOpenCodeFreeModel, scanAllModels, scanOpenCodeFreeModels, scanWorkBuddyModels } from './scanner.js'
 import { detectLocalClis, parseCliScheme, runCliBackend, type DetectedCli } from './cli-backend.js'
 import { ApprovalGate, shouldRequireApproval } from './approval.js'
 import {
@@ -458,11 +458,20 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
     if (scheme && scheme !== 'auto') {
       return { cli: clis.find((c) => c.id === scheme) ?? null, explicit: true }
     }
-    const preferClaude = /^claude/i.test(model)
-    const picked = preferClaude
-      ? (clis.find((c) => c.id === 'claude') ?? clis[0] ?? null)
-      : (clis.find((c) => c.id === 'codebuddy') ?? clis.find((c) => c.id === 'opencode') ?? clis.find((c) => c.id === 'claude') ?? clis[0] ?? null)
-    return { cli: picked, explicit: Boolean(scheme) }
+    if (scheme === 'auto') {
+      const picked = clis.find((c) => c.id === 'codebuddy') ?? clis.find((c) => c.id === 'opencode') ?? clis.find((c) => c.id === 'claude') ?? clis[0] ?? null
+      return { cli: picked, explicit: true }
+    }
+    // Match model family to its compatible CLI instead of blindly sending
+    // WorkBuddy models (e.g. `hy4-flash`) to `opencode` CLI, where they fail
+    // with `Model unavailable: opencode/<model>`.
+    if (/^claude/i.test(model)) {
+      return { cli: clis.find((c) => c.id === 'claude') ?? clis.find((c) => c.id === 'codebuddy') ?? null, explicit: false }
+    }
+    if (isOpenCodeFreeModel(model) || /^opencode\//i.test(model)) {
+      return { cli: clis.find((c) => c.id === 'opencode') ?? clis.find((c) => c.id === 'codebuddy') ?? null, explicit: false }
+    }
+    return { cli: clis.find((c) => c.id === 'codebuddy') ?? null, explicit: false }
   }
 
   async function resolveLocalMcpUrl(): Promise<string> {
@@ -531,10 +540,10 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         }
       }
       if (await workBuddyModelNeedsCli(llm.model) || await workBuddyModelNeedsCli(config.model)) {
-        // Auto/builtin WorkBuddy names are CLI-routed; without a CLI the HTTP
-        // request below would fail as an opaque upstream 400. Say so here.
+        // WorkBuddy models without a scanned HTTP endpoint require `codebuddy` CLI;
+        // `opencode` CLI only serves OpenCode free models (e.g. `hy4-flash-free`).
         throw RpcError.unavailable(
-            `模型 "${llm.model}" 是 WorkBuddy/CodeBuddy 侧的内置名称，由本机 CLI 或其 models.json 提供端点；当前环境两者都没有，请求注定被网关拒绝（上游 400 "Model is unavailable"）。可行动项：① 本机安装并登录 codebuddy CLI（npm i -g @tencent-ai/codebuddy-code）；② 改选一个有真实端点的模型——OpenCode 免费模型免密钥但按 IP 限流，额度可能已用尽；③ 在下方填入自备密钥的兼容接口。`, undefined, {
+            `模型 "${llm.model}" 是 WorkBuddy/CodeBuddy 内置模型，需本机已登录 codebuddy CLI 或带接口地址的 models.json（OpenCode CLI 仅支持带 -free 后缀的免费模型，如 hy4-flash-free）。可操作：① 切换到「OpenCode（免费模型）」选用 hy4-flash-free 等免密钥模型；② 选择「Claude Code（本机已登录）」；③ 安装并登录 codebuddy CLI（npm i -g @tencent-ai/codebuddy-code）。`, undefined, {
           messageKey: 'agent.modelNeedsCli',
           messageParams: { model: llm.model },
         })
@@ -827,7 +836,7 @@ export function apply(ctx: Context, rawConfig: AgentConfig): void {
         }
         if (await workBuddyModelNeedsCli(model)) {
           throw RpcError.unavailable(
-              `模型 "${model}" 是 WorkBuddy/CodeBuddy 侧的内置名称，由本机 CLI 或其 models.json 提供端点；当前环境两者都没有（上游会直接 400 "Model is unavailable"）。请改选 OpenCode 免费模型（免密钥，按 IP 限流）或自备密钥的兼容接口。`, undefined, {
+              `模型 "${model}" 是 WorkBuddy/CodeBuddy 内置模型，需本机已登录 codebuddy CLI 或独立 HTTP 接口地址（OpenCode CLI 仅支持带 -free 后缀的免费模型，如 hy4-flash-free）。请切换到「OpenCode（免费模型）」选择 hy4-flash-free、选择「Claude Code（本机已登录）」，或安装登录 codebuddy CLI。`, undefined, {
             messageKey: 'agent.modelNeedsCli',
             messageParams: { model },
           })

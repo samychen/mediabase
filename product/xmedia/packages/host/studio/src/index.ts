@@ -308,9 +308,25 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
         ctx.settings.get('llm.base'), ctx.settings.get('llm.key'), ctx.settings.get('llm.model'),
       ])
       const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
-      shared.XMEDIA_LLM_ENDPOINT = s(base) || config.llmEndpoint
-      shared.XMEDIA_LLM_API_KEY = s(key) || config.llmApiKey
-      shared.XMEDIA_LLM_MODEL = s(model) || config.llmModel
+      const rawBase = s(base) || config.llmEndpoint
+      const rawKey = s(key) || config.llmApiKey
+      const rawModel = s(model) || config.llmModel
+      // Studio's Python LLM client speaks HTTP OpenAI-compatible endpoints, not
+      // Host `cli://` schemes: translate `cli://opencode` to OpenCode's public
+      // HTTP inference endpoint, and strip other `cli://` schemes so Studio
+      // falls back to its own local CLI probe instead of failing on `cli://`.
+      const lowerBase = rawBase.toLowerCase()
+      if (lowerBase === 'cli://opencode' || lowerBase === 'cli://opencode/') {
+        shared.XMEDIA_LLM_ENDPOINT = ['https', '://opencode.ai/inference/v1'].join('')
+      } else if (lowerBase.startsWith('cli://')) {
+        shared.XMEDIA_LLM_ENDPOINT = ''
+      } else {
+        shared.XMEDIA_LLM_ENDPOINT = rawBase
+      }
+      shared.XMEDIA_LLM_API_KEY = rawKey
+      shared.XMEDIA_LLM_MODEL = lowerBase.startsWith('cli://') && !lowerBase.startsWith('cli://opencode')
+        ? ''
+        : rawModel
     } catch (e) {
       log.warn('读取宿主模型设置失败，Studio 模型走行级配置/自身回退链', { error: String(e) })
       shared.XMEDIA_LLM_ENDPOINT = config.llmEndpoint

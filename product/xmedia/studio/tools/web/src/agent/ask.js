@@ -656,12 +656,28 @@ function bindHeadControls() {
         if (!known && cur) {
           var opt = document.createElement("option");
           opt.value = cur;
-          opt.textContent = cur + "（环境变量配置）";
+          opt.textContent = cur + "（当前配置）";
           modelSel.appendChild(opt);
         }
         modelSel.value = cur;
         $("ask-cfg-key").value = "";
       }).catch(function () {});
+    }
+  };
+  var modelSelEl = $("ask-cfg-model");
+  if (modelSelEl) modelSelEl.onchange = function () {
+    var opt = modelSelEl.selectedOptions && modelSelEl.selectedOptions[0];
+    var ep = opt && opt.getAttribute("data-ep");
+    var epInput = $("ask-cfg-ep");
+    if (ep && epInput) {
+      var curEp = epInput.value.trim();
+      var isPresetEp = Array.prototype.some.call(modelSelEl.options, function (o) {
+        var oep = o.getAttribute("data-ep");
+        return oep && (curEp === oep || curEp === oep.replace(/\/chat\/completions$/, ""));
+      });
+      if (!curEp || isPresetEp) {
+        epInput.value = ep;
+      }
     }
   };
   var cfgClose = $("ask-cfg-close");

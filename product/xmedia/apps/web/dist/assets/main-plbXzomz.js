@@ -1401,11 +1401,11 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     if (b === "" || b.includes("deepseek")) return "deepseek";
     return "custom";
   };
-  const cliLogged = (scannedCatalog.clis ?? []).length > 0;
-  const cliOnlyIds = new Set(
-    cliLogged ? [] : scannedCatalog.workbuddy.filter((m) => !m.baseUrl).map((m) => m.id.toLowerCase())
+  const hasCodeBuddyCli = () => (scannedCatalog.clis ?? []).some((c) => c.id === "codebuddy");
+  const getCliOnlyIds = () => new Set(
+    hasCodeBuddyCli() ? [] : scannedCatalog.workbuddy.filter((m) => !m.baseUrl).map((m) => m.id.toLowerCase())
   );
-  const cliOnlyTag = (id) => cliOnlyIds.has(id.toLowerCase()) ? " · 需本机CLI" : "";
+  const cliOnlyTag = (id) => getCliOnlyIds().has(id.toLowerCase()) ? " · 需 CodeBuddy CLI" : "";
   const renderScannedOption = (m) => {
     const tag = m.vendor && !m.name.toLowerCase().includes(m.vendor.toLowerCase()) ? ` · ${m.vendor}` : "";
     const cliTag = m.provider === "workbuddy" && !m.baseUrl ? cliOnlyTag(m.id) : "";
@@ -1456,6 +1456,7 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     }
     groups.push('<option value="__custom__">自定义模型名…</option>');
     sel.innerHTML = groups.join("");
+    const cliOnly = getCliOnlyIds();
     const allOptions = [...sel.options].filter((o) => o.value !== "__custom__");
     const hit = allOptions.find((o) => o.value === selectedModel);
     if (hit) {
@@ -1463,7 +1464,7 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
       customInp.value = selectedModel;
       customInp.style.display = "none";
     } else if (!selectedModel && allOptions.length > 0) {
-      const usable = allOptions.find((o) => !cliOnlyIds.has(o.value.toLowerCase())) ?? allOptions[0];
+      const usable = allOptions.find((o) => !cliOnly.has(o.value.toLowerCase())) ?? allOptions[0];
       sel.value = usable.value;
       customInp.value = usable.value;
       customInp.style.display = "none";
@@ -1522,7 +1523,7 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
         const cliList = scannedCatalog.clis ?? [];
         const wbDirect = scannedCatalog.workbuddy.filter((m) => Boolean(m.baseUrl)).length;
         const wbCliOnly = scannedCatalog.workbuddy.length - wbDirect;
-        const wbCount = cliList.length === 0 && wbCliOnly > 0 ? `WorkBuddy 可直连 ${wbDirect} · 需本机CLI ${wbCliOnly}` : `WorkBuddy ${scannedCatalog.workbuddy.length} 个`;
+        const wbCount = !hasCodeBuddyCli() && wbCliOnly > 0 ? `WorkBuddy 可直连 ${wbDirect} · 需 CodeBuddy CLI ${wbCliOnly}` : `WorkBuddy ${scannedCatalog.workbuddy.length} 个`;
         const parts = [
           ...cliList.length > 0 ? [`已登录 CLI(${cliList.map((c) => c.id).join("/")})`] : [],
           wbCount,
@@ -1788,13 +1789,13 @@ Method:   POST (JSON-RPC 2.0 / MCP)`;
     void scanModels(true);
   });
   $2("cp-provider").addEventListener("change", (e) => {
-    var _a2, _b2, _c2, _d2, _e2;
+    var _a2, _b2, _c2, _d2, _e2, _f2;
     const pid = e.target.value;
     const preset = PROVIDER_PRESETS.find((p) => p.id === pid);
-    const defaultModel = pid === "workbuddy" ? ((_a2 = scannedCatalog.workbuddy[0]) == null ? void 0 : _a2.id) ?? ((_b2 = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _b2.id) ?? "" : pid === "opencode" ? ((_c2 = scannedCatalog.opencode[0]) == null ? void 0 : _c2.id) ?? "" : ((_d2 = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _d2.id) ?? "";
+    const defaultModel = pid === "workbuddy" ? ((_a2 = scannedCatalog.workbuddy.find((m) => Boolean(m.baseUrl))) == null ? void 0 : _a2.id) ?? ((_b2 = scannedCatalog.workbuddy[0]) == null ? void 0 : _b2.id) ?? ((_c2 = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _c2.id) ?? "" : pid === "opencode" ? ((_d2 = scannedCatalog.opencode[0]) == null ? void 0 : _d2.id) ?? "" : ((_e2 = preset == null ? void 0 : preset.models[0]) == null ? void 0 : _e2.id) ?? "";
     renderModelSelect(pid, defaultModel);
     const sel = $2("cp-model-sel");
-    const optUrl = ((_e2 = sel.selectedOptions[0]) == null ? void 0 : _e2.dataset.baseUrl) ?? "";
+    const optUrl = ((_f2 = sel.selectedOptions[0]) == null ? void 0 : _f2.dataset.baseUrl) ?? "";
     $2("cp-base").value = optUrl;
     $2("cp-key").placeholder = (preset == null ? void 0 : preset.keyRequired) === false ? "免密钥（可留空或按需填写个人 Key）" : llmSettings.key ? "已配置密钥（留空保持不变）" : "请填写该服务商的 API Key";
   });

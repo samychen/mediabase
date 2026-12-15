@@ -1564,20 +1564,16 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
   }
 
   // Names that CANNOT work in this runtime: a WorkBuddy model with no scanned
-  // endpoint while no CLI is logged in on the host. Presets and scanned rows
-  // alike get labeled, and the preselect skips them — the default choice must
-  // be one that can actually answer.
-  const cliLogged = (scannedCatalog.clis ?? []).length > 0
-  const cliOnlyIds = new Set(
-    cliLogged ? [] : scannedCatalog.workbuddy.filter((m) => !m.baseUrl).map((m) => m.id.toLowerCase()),
+  // HTTP endpoint while `codebuddy` CLI is NOT installed on the host.
+  // Computed dynamically so scanning updates the labels accurately.
+  const hasCodeBuddyCli = (): boolean => (scannedCatalog.clis ?? []).some((c) => c.id === 'codebuddy')
+  const getCliOnlyIds = (): Set<string> => new Set(
+    hasCodeBuddyCli() ? [] : scannedCatalog.workbuddy.filter((m) => !m.baseUrl).map((m) => m.id.toLowerCase()),
   )
-  const cliOnlyTag = (id: string): string => cliOnlyIds.has(id.toLowerCase()) ? ' · 需本机CLI' : ''
+  const cliOnlyTag = (id: string): string => getCliOnlyIds().has(id.toLowerCase()) ? ' · 需 CodeBuddy CLI' : ''
 
   const renderScannedOption = (m: ScannedModelItem): string => {
     const tag = m.vendor && !m.name.toLowerCase().includes(m.vendor.toLowerCase()) ? ` · ${m.vendor}` : ''
-    // Honesty in the picker: a WorkBuddy model WITHOUT a scanned endpoint is a
-    // CLI-routed name. When no CLI is logged in on the host, picking it lands on
-    // the agent's "needs CLI" refusal — say so right on the option.
     const cliTag = m.provider === 'workbuddy' && !m.baseUrl ? cliOnlyTag(m.id) : ''
     const urlAttr = m.baseUrl ? ` data-base-url="${escHtml(m.baseUrl)}"` : ''
     return `<option value="${escHtml(m.id)}" data-provider="${m.provider}"${urlAttr}>${escHtml(m.name + tag + cliTag)}</option>`
@@ -1623,6 +1619,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
     groups.push('<option value="__custom__">自定义模型名…</option>')
     sel.innerHTML = groups.join('')
 
+    const cliOnly = getCliOnlyIds()
     const allOptions = [...sel.options].filter((o) => o.value !== '__custom__')
     const hit = allOptions.find((o) => o.value === selectedModel)
     if (hit) {
@@ -1630,9 +1627,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
       customInp.value = selectedModel
       customInp.style.display = 'none'
     } else if (!selectedModel && allOptions.length > 0) {
-      // Default to the first USABLE model: a CLI-only name (labeled as such) would
-      // refuse on the very first test/run — a default that cannot work is a trap.
-      const usable = allOptions.find((o) => !cliOnlyIds.has(o.value.toLowerCase())) ?? allOptions[0]!
+      const usable = allOptions.find((o) => !cliOnly.has(o.value.toLowerCase())) ?? allOptions[0]!
       sel.value = usable.value
       customInp.value = usable.value
       customInp.style.display = 'none'
@@ -1691,8 +1686,8 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
         const cliList = scannedCatalog.clis ?? []
         const wbDirect = scannedCatalog.workbuddy.filter((m) => Boolean(m.baseUrl)).length
         const wbCliOnly = scannedCatalog.workbuddy.length - wbDirect
-        const wbCount = cliList.length === 0 && wbCliOnly > 0
-          ? `WorkBuddy 可直连 ${wbDirect} · 需本机CLI ${wbCliOnly}`
+        const wbCount = !hasCodeBuddyCli() && wbCliOnly > 0
+          ? `WorkBuddy 可直连 ${wbDirect} · 需 CodeBuddy CLI ${wbCliOnly}`
           : `WorkBuddy ${scannedCatalog.workbuddy.length} 个`
         const parts = [
           ...(cliList.length > 0 ? [`已登录 CLI(${cliList.map((c) => c.id).join('/')})`] : []),
@@ -1963,7 +1958,7 @@ export function mountCopilot(ctx: XMediaContext): CopilotController {
     const pid = (e.target as HTMLSelectElement).value
     const preset = PROVIDER_PRESETS.find((p) => p.id === pid)
     const defaultModel = pid === 'workbuddy'
-      ? (scannedCatalog.workbuddy[0]?.id ?? preset?.models[0]?.id ?? '')
+      ? (scannedCatalog.workbuddy.find((m) => Boolean(m.baseUrl))?.id ?? scannedCatalog.workbuddy[0]?.id ?? preset?.models[0]?.id ?? '')
       : pid === 'opencode'
         ? (scannedCatalog.opencode[0]?.id ?? '')
         : (preset?.models[0]?.id ?? '')
