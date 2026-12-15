@@ -5,19 +5,22 @@
 //   * the Studio serves ITS OWN editor UI + REST API on its own loopback
 //     port; the browser talks to it DIRECTLY, like it talks to MediaMTX.
 //     The host never proxies studio bytes — no data-plane routes here.
-//   * control plane: process supervision (spawn / restart policy / events),
-//     the deployment seams (bake binary env, projects root via the product
-//     identity home ~/.xmedia — the Studio's upstream default aligns with it
-//     on purpose), and the state/url surface the acceptance page links to.
+//   * control plane: process supervision (spawn / start / stop / restart /
+//     ring-buffered stderr logs / events), deployment seams (bake binary env,
+//     shared LLM config with drift detection, projects root metadata scan),
+//     and the state/url surface the workbench UI links to.
 //
 // The child is a LONG-RUNNING `python3 studio.py --serve --home` process —
 // an HTTP server, NOT the engine line protocol, so this capability spawns it
 // directly instead of using @mediabase/engine-client (which would impose a
 // tab-line FIFO the Studio does not speak). Supervision policy still lives in
-// the product: auto-restart with a cap, fast-death detection, ctx.effect
+// the product: auto-restart with a cap, manual-stop suppression, ctx.effect
 // cleanup — the same shape the engine capability applies.
 
 import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { RpcCode, RpcError } from '@mediabase/rpc'
 import { parse, z, type Schema } from '@mediabase/schema'
@@ -33,6 +36,27 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+export interface StudioLogEntry {
+  ts: number
+  line: string
+}
+
+export interface StudioProjectSummary {
+  name: string
+  title: string
+  scenes: number
+  duration: number
+  updatedAt: number
+  hasHtml: boolean
+  url: string
+}
+
+export interface StudioProjectsResult {
+  root: string
+  total: number
+  projects: StudioProjectSummary[]
+}
+
 export interface XmediaStudioState {
   running: boolean
   pid: number | null
@@ -42,12 +66,23 @@ export interface XmediaStudioState {
   restarts: number
   script: string
   python: string
+  uptimeMs: number | null
+  manualStopped: boolean
+  bakeBinary: string
+  bakeAvailable: boolean
+  llmModel: string
+  llmConfigured: boolean
+  llmSynced: boolean
 }
 
 export interface XmediaStudioService {
   state(): XmediaStudioState
   url(): string
+  start(): Promise<XmediaStudioState>
+  stop(): XmediaStudioState
   restart(): Promise<XmediaStudioState>
+  logs(limit?: number): StudioLogEntry[]
+  projects(limit?: number): StudioProjectsResult
 }
 
 export const name = 'xmedia-studio'
@@ -55,11 +90,11 @@ export const name = 'xmedia-studio'
 export const inject = ['api', 'capabilities', 'settings', 'tools', 'log'] as const
 
 export interface XmediaStudioConfig {
-  /** Interpreter for the vendored Studio server. */
+  /** Interpreter for the Studio server. */
   pythonBin: string
-  /** studio.py path (the vendored copy, not the kit checkout). */
+  /** studio.py path (single source of truth under product/xmedia/studio/). */
   scriptPath: string
-  /** Loopback port the Studio binds (upstream default 8120). */
+  /** Loopback port the Studio binds (default 8120). */
   port: number
   /** Serve the Home (project-management) page at `/`, not a single contract. */
   homeMode: boolean
@@ -103,20 +138,122 @@ export const Config: Schema<XmediaStudioConfig, XmediaStudioConfig> = z.object({
 export const API_NAMES = [
   'xmedia.studio.state',
   'xmedia.studio.url',
+  'xmedia.studio.start',
+  'xmedia.studio.stop',
   'xmedia.studio.restart',
+  'xmedia.studio.logs',
+  'xmedia.studio.projects',
 ] as const
 
 /** Tools exposed to the agent / MCP bridge (same verbs, one declaration). */
 export const TOOL_NAMES = [
   'xmedia.studio.state',
   'xmedia.studio.url',
+  'xmedia.studio.start',
+  'xmedia.studio.stop',
   'xmedia.studio.restart',
+  'xmedia.studio.logs',
+  'xmedia.studio.projects',
 ] as const
 
+const MAX_LOG_ENTRIES = 200
+
 const StateParamsS = z.object({})
+const LogsParamsS = z.object({
+  limit: z.number().min(1).max(MAX_LOG_ENTRIES).default(80)
+    .description('返回最近日志条数(默认 80，最大 200)'),
+})
+const ProjectsParamsS = z.object({
+  limit: z.number().min(1).max(100).default(30)
+    .description('返回最近项目数量(默认 30，最大 100)'),
+})
+
+interface SharedModelSnapshot {
+  XMEDIA_LLM_ENDPOINT: string
+  XMEDIA_LLM_API_KEY: string
+  XMEDIA_LLM_MODEL: string
+}
 
 function isAlive(child: ChildProcess | null): boolean {
   return child !== null && child.exitCode === null && child.signalCode === null
+}
+
+function modelsEqual(a: SharedModelSnapshot, b: SharedModelSnapshot): boolean {
+  return a.XMEDIA_LLM_ENDPOINT === b.XMEDIA_LLM_ENDPOINT
+    && a.XMEDIA_LLM_API_KEY === b.XMEDIA_LLM_API_KEY
+    && a.XMEDIA_LLM_MODEL === b.XMEDIA_LLM_MODEL
+}
+
+function resolveProjectsRoot(): string {
+  const envRoot = process.env.XMEDIA_STUDIO_PROJECTS?.trim()
+  if (envRoot) return envRoot
+  return join(homedir(), '.xmedia', 'projects')
+}
+
+export function scanStudioProjects(baseUrl: string, limit = 30): StudioProjectsResult {
+  const root = resolveProjectsRoot()
+  if (!existsSync(root)) return { root, total: 0, projects: [] }
+  let entries: string[]
+  try {
+    entries = readdirSync(root)
+  } catch {
+    return { root, total: 0, projects: [] }
+  }
+  const summaries: StudioProjectSummary[] = []
+  for (const name of entries) {
+    if (name.startsWith('.')) continue
+    const dir = join(root, name)
+    let dirStat
+    try {
+      dirStat = statSync(dir)
+    } catch {
+      continue
+    }
+    if (!dirStat.isDirectory()) continue
+    const specFile = join(dir, 'spec.json')
+    if (!existsSync(specFile)) continue
+    let title = name
+    let scenes = 0
+    let duration = 0
+    let updatedAt = dirStat.mtimeMs
+    try {
+      const specStat = statSync(specFile)
+      if (specStat.mtimeMs > updatedAt) updatedAt = specStat.mtimeMs
+      const parsed = JSON.parse(readFileSync(specFile, 'utf8')) as {
+        composition?: { title?: string; id?: string }
+        scenes?: Array<{ duration?: number }>
+      }
+      const candidateTitle = parsed.composition?.title?.trim() || parsed.composition?.id?.trim()
+      if (candidateTitle) title = candidateTitle
+      if (Array.isArray(parsed.scenes)) {
+        scenes = parsed.scenes.length
+        for (const s of parsed.scenes) {
+          if (typeof s?.duration === 'number' && Number.isFinite(s.duration) && s.duration > 0) {
+            duration += s.duration
+          }
+        }
+      }
+    } catch {
+      // Malformed spec.json still surfaces as a project entry with defaults
+    }
+    const hasHtml = existsSync(join(dir, 'index.html')) || existsSync(join(dir, 'contract.html'))
+    const sep = baseUrl.includes('?') ? '&' : '?'
+    summaries.push({
+      name,
+      title,
+      scenes,
+      duration: Math.round(duration * 10) / 10,
+      updatedAt: Math.round(updatedAt),
+      hasHtml,
+      url: `${baseUrl}${sep}project=${encodeURIComponent(name)}`,
+    })
+  }
+  summaries.sort((a, b) => b.updatedAt - a.updatedAt)
+  return {
+    root,
+    total: summaries.length,
+    projects: summaries.slice(0, limit),
+  }
 }
 
 export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
@@ -124,18 +261,44 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
   const log = ctx.log.child(name)
   const disposers: Array<() => void> = []
   const timers = new Set<ReturnType<typeof setTimeout>>()
+  const logRing: StudioLogEntry[] = []
 
   let child: ChildProcess | null = null
+  let startedAt: number | null = null
   let restarts = 0
   let disposed = false
   let starting = false
+  let manualStopped = false
+  let launchedModel: SharedModelSnapshot = {
+    XMEDIA_LLM_ENDPOINT: config.llmEndpoint,
+    XMEDIA_LLM_API_KEY: config.llmApiKey,
+    XMEDIA_LLM_MODEL: config.llmModel,
+  }
+
+  function pushLog(line: string): void {
+    const trimmed = line.trimEnd()
+    if (trimmed === '') return
+    logRing.push({ ts: Date.now(), line: trimmed })
+    if (logRing.length > MAX_LOG_ENTRIES) {
+      logRing.splice(0, logRing.length - MAX_LOG_ENTRIES)
+    }
+  }
+
+  function resolveBakeBinary(): string {
+    if (config.bakeBinary !== '') return config.bakeBinary
+    const appRoot = (ctx.get('appPaths') as { root?: string } | undefined)?.root
+    if (!appRoot) return ''
+    return process.platform === 'darwin'
+      ? `${appRoot}engine/build/xmedia-bake.app/Contents/MacOS/xmedia-bake`
+      : `${appRoot}engine/build/xmedia-bake`
+  }
 
   /** Studio 模型设置公用 xmedia 模型：与 @mediabase/agent 的 resolveLLM 同序——
    *  settings llm.*（设置面板 / Copilot「模型配置」）覆盖行级环境值
    *  （LLM_BASE/LLM_KEY/LLM_MODEL）；两者皆空的字段不下发——Studio 保持
    *  自身三级回退；读取失败不阻断启动。 */
-  async function resolveSharedModel(): Promise<Record<string, string>> {
-    const shared: Record<string, string> = {
+  async function resolveSharedModel(): Promise<SharedModelSnapshot> {
+    const shared: SharedModelSnapshot = {
       XMEDIA_LLM_ENDPOINT: '',
       XMEDIA_LLM_API_KEY: '',
       XMEDIA_LLM_MODEL: '',
@@ -163,103 +326,158 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
     try {
       const sharedModel = await resolveSharedModel()
       if (disposed) return
+      manualStopped = false
       launch(sharedModel)
     } finally {
       starting = false
     }
   }
 
-  function launch(sharedModel: Record<string, string>): void {
+  function launch(sharedModel: SharedModelSnapshot): void {
     const args = [config.scriptPath, '--serve', '--home', '--port', String(config.port)]
-    // The Studio shells out to ffmpeg/ffprobe and the bake CLI; XMEDIA_BAKE_BIN
-    // is its documented seam for the latter (upstream xmedia.py bake_bin()).
-    // CEF only loads from inside the .app bundle (it looks for ../Frameworks),
-    // so the platform default is the bundle entry on macOS and the bare
-    // binary on Linux. An explicit BAKE_BIN always wins.
     const env: NodeJS.ProcessEnv = { ...process.env }
     // 只下发非空的共享模型字段——空值不覆盖继承到的 XMEDIA_LLM_* 环境变量，
     // 让「未声明的部署环境配置」仍能沿 Studio 自身回退链生效。
-    for (const [name, value] of Object.entries(sharedModel)) {
-      if (value !== '') env[name] = value
+    for (const [k, value] of Object.entries(sharedModel)) {
+      if (value !== '') env[k] = value
     }
-    let bake = config.bakeBinary
-    if (bake === '') {
-      const appRoot = (ctx.get('appPaths') as { root?: string } | undefined)?.root
-      if (appRoot) {
-        bake = process.platform === 'darwin'
-          ? `${appRoot}engine/build/xmedia-bake.app/Contents/MacOS/xmedia-bake`
-          : `${appRoot}engine/build/xmedia-bake`
-      }
-    }
+    launchedModel = { ...sharedModel }
+    const bake = resolveBakeBinary()
     if (bake !== '') env.XMEDIA_BAKE_BIN = bake
     const spawned = spawn(config.pythonBin, args, {
       env,
-      // stdout carries nothing load-bearing; diagnostics go to stderr and are
-      // routed into the scoped logger like the engine's are.
       stdio: ['ignore', 'ignore', 'pipe'],
     })
     child = spawned
+    startedAt = Date.now()
+    pushLog(`[host] studio started (pid=${spawned.pid ?? 'unknown'}, port=${config.port})`)
     log.info('xmedia-studio 已启动', { url: service.url(), pid: spawned.pid ?? null })
     ctx.events.emit('xmedia.studio', { phase: 'start', url: service.url(), pid: spawned.pid ?? null })
     spawned.stderr?.on('data', (chunk: Buffer) => {
-      const line = String(chunk).trimEnd()
-      if (line !== '') log.debug('[xmedia-studio]', { line })
+      const text = String(chunk)
+      for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trimEnd()
+        if (line !== '') {
+          pushLog(line)
+          log.debug('[xmedia-studio]', { line })
+        }
+      }
     })
     spawned.on('exit', (code, signal) => {
       // A restart kills the old child and immediately starts a new one. The
       // old process's async "exit" must not clear the NEW child reference —
       // that made health report running=false right after a successful restart.
-      if (child === spawned) child = null
+      if (child === spawned) {
+        child = null
+        startedAt = null
+      }
+      pushLog(`[host] studio exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})`)
       if (disposed) return
       log.warn('xmedia-studio 进程退出', { code, signal })
       ctx.events.emit('xmedia.studio', { phase: 'exit', code, signal })
-      if (!config.autoRestart || restarts >= config.maxRestarts) return
+      if (manualStopped || !config.autoRestart || restarts >= config.maxRestarts) return
       restarts += 1
       const timer = setTimeout(() => {
         timers.delete(timer)
-        if (!disposed) void startStudio()
+        if (!disposed && !manualStopped) void startStudio()
       }, config.restartDelayMs)
       timers.add(timer)
     })
   }
 
-  function stopStudio(): void {
+  function stopStudio(manual = false): void {
+    if (manual) {
+      manualStopped = true
+      for (const timer of timers) clearTimeout(timer)
+      timers.clear()
+    }
     const target = child
     if (target !== null && isAlive(target)) target.kill('SIGTERM')
-    if (child === target) child = null
+    if (child === target) {
+      child = null
+      startedAt = null
+    }
+    if (manual) {
+      pushLog('[host] studio stopped by operator')
+      ctx.events.emit('xmedia.studio', { phase: 'stop', url: service.url(), pid: null })
+    }
+  }
+
+  function buildState(llmSynced = true): XmediaStudioState {
+    const alive = isAlive(child)
+    const bake = resolveBakeBinary()
+    return {
+      running: alive,
+      pid: alive ? child?.pid ?? null : null,
+      url: service.url(),
+      port: config.port,
+      restarts,
+      script: config.scriptPath,
+      python: config.pythonBin,
+      uptimeMs: alive && startedAt !== null ? Math.max(0, Date.now() - startedAt) : null,
+      manualStopped,
+      bakeBinary: bake,
+      bakeAvailable: bake !== '' && existsSync(bake),
+      llmModel: launchedModel.XMEDIA_LLM_MODEL,
+      llmConfigured: Boolean(launchedModel.XMEDIA_LLM_ENDPOINT && launchedModel.XMEDIA_LLM_MODEL),
+      llmSynced,
+    }
   }
 
   const service: XmediaStudioService = {
     state(): XmediaStudioState {
-      return {
-        running: isAlive(child),
-        pid: isAlive(child) ? child?.pid ?? null : null,
-        url: service.url(),
-        port: config.port,
-        restarts,
-        script: config.scriptPath,
-        python: config.pythonBin,
-      }
+      return buildState(true)
     },
     url(): string {
       return `http://127.0.0.1:${config.port}/`
+    },
+    async start(): Promise<XmediaStudioState> {
+      if (disposed) {
+        throw new RpcError(RpcCode.ENGINE, 'xmedia-studio: capability already disposed')
+      }
+      if (isAlive(child)) {
+        const current = await resolveSharedModel()
+        return buildState(modelsEqual(current, launchedModel))
+      }
+      restarts = 0
+      manualStopped = false
+      await startStudio()
+      return buildState(true)
+    },
+    stop(): XmediaStudioState {
+      stopStudio(true)
+      return buildState(true)
     },
     async restart(): Promise<XmediaStudioState> {
       if (disposed) {
         throw new RpcError(RpcCode.ENGINE, 'xmedia-studio: capability already disposed')
       }
-      stopStudio()
+      restarts = 0
+      stopStudio(false)
       await startStudio()
-      return service.state()
+      return buildState(true)
+    },
+    logs(limit = 80): StudioLogEntry[] {
+      const n = Math.max(1, Math.min(MAX_LOG_ENTRIES, Math.floor(limit)))
+      return logRing.slice(-n)
+    },
+    projects(limit = 30): StudioProjectsResult {
+      const n = Math.max(1, Math.min(100, Math.floor(limit)))
+      return scanStudioProjects(service.url(), n)
     },
   }
   ctx.reflect.provide('xmedia-studio', service)
 
+  const getStateWithDrift = async (): Promise<XmediaStudioState> => {
+    const current = await resolveSharedModel()
+    return buildState(modelsEqual(current, launchedModel))
+  }
+
   disposers.push(ctx.api.register({
     name: 'xmedia.studio.state',
-    description: 'Xmedia Studio 状态(运行/端口/浏览器入口 URL/重启计数)',
+    description: 'Xmedia Studio 状态(运行/端口/时长/烘焙引擎/共享模型同步/重启计数)',
     params: StateParamsS,
-    handler: () => service.state(),
+    handler: () => getStateWithDrift(),
   }))
   disposers.push(ctx.api.register({
     name: 'xmedia.studio.url',
@@ -268,11 +486,37 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
     handler: () => ({ url: service.url() }),
   }))
   disposers.push(ctx.api.register({
+    name: 'xmedia.studio.start',
+    description: '启动 Xmedia Studio 服务器(幂等;已停止时拉起并重置重启计数)',
+    mutates: true,
+    params: StateParamsS,
+    handler: () => service.start(),
+  }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.studio.stop',
+    description: '停止 Xmedia Studio 服务器(SIGTERM;手动停止不触发自动重启)',
+    mutates: true,
+    params: StateParamsS,
+    handler: () => service.stop(),
+  }))
+  disposers.push(ctx.api.register({
     name: 'xmedia.studio.restart',
-    description: '重启 Xmedia Studio 服务器(SIGTERM + 监督策略拉起)',
+    description: '重启 Xmedia Studio 服务器(重新解析共享模型配置并拉起)',
     mutates: true,
     params: StateParamsS,
     handler: () => service.restart(),
+  }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.studio.logs',
+    description: '读取 Xmedia Studio 进程最近 stderr 诊断日志(环形缓冲)',
+    params: LogsParamsS,
+    handler: (p) => ({ entries: service.logs(p.limit) }),
+  }))
+  disposers.push(ctx.api.register({
+    name: 'xmedia.studio.projects',
+    description: '列出本地 Xmedia Studio 项目摘要(按更新时间倒序,纯元数据不代理媒体)',
+    params: ProjectsParamsS,
+    handler: (p) => service.projects(p.limit),
   }))
 
   const tool = (method: Parameters<typeof ctx.tools.register>[0]): void => {
@@ -280,9 +524,9 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
   }
   tool({
     name: 'xmedia.studio.state',
-    description: '查询 Xmedia Studio 状态与浏览器入口 URL',
+    description: '查询 Xmedia Studio 状态、烘焙引擎可用性、共享模型同步状态与浏览器入口 URL',
     params: StateParamsS,
-    execute: () => service.state(),
+    execute: () => getStateWithDrift(),
   })
   tool({
     name: 'xmedia.studio.url',
@@ -291,11 +535,35 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
     execute: () => ({ url: service.url() }),
   })
   tool({
+    name: 'xmedia.studio.start',
+    description: '启动 Xmedia Studio 服务器',
+    params: StateParamsS,
+    execute: () => service.start(),
+  })
+  tool({
+    name: 'xmedia.studio.stop',
+    description: '停止 Xmedia Studio 服务器',
+    params: StateParamsS,
+    execute: () => service.stop(),
+  })
+  tool({
     name: 'xmedia.studio.restart',
-    description: '重启 Xmedia Studio 服务器',
+    description: '重启 Xmedia Studio 服务器(应用最新共享模型配置)',
     mutates: true,
     params: StateParamsS,
     execute: () => service.restart(),
+  })
+  tool({
+    name: 'xmedia.studio.logs',
+    description: '查看 Xmedia Studio 进程最近运行与报错日志',
+    params: LogsParamsS,
+    execute: (p) => ({ entries: service.logs(typeof p.limit === 'number' ? p.limit : undefined) }),
+  })
+  tool({
+    name: 'xmedia.studio.projects',
+    description: '列出本地 Xmedia Studio 项目及场景数、时长与直达链接',
+    params: ProjectsParamsS,
+    execute: (p) => service.projects(typeof p.limit === 'number' ? p.limit : undefined),
   })
 
   disposers.push(ctx.capabilities.register({
@@ -318,6 +586,6 @@ export function apply(ctx: Context, rawConfig: XmediaStudioConfig): void {
     for (const dispose of disposers) dispose()
     for (const timer of timers) clearTimeout(timer)
     timers.clear()
-    stopStudio()
+    stopStudio(false)
   }, `${name}: studio`)
 }

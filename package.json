@@ -35,6 +35,7 @@
     "verify:protocol": "node product/xmedia/scripts/verify-protocol.mjs",
     "typecheck:xmedia": "tsc -p product/xmedia/tsconfig.host.json && tsc -p product/xmedia/tsconfig.test.json && tsc -p product/xmedia/apps/web/tsconfig.json",
     "test:xmedia": "vitest run --config product/xmedia/vitest.config.ts",
+    "test:studio:py": "python3 product/xmedia/studio/tests/unit/keyframes_smoke.py && python3 product/xmedia/studio/tests/unit/gallery_smoke.py && python3 product/xmedia/studio/tests/unit/studio_bake_fallback_smoke.py && python3 product/xmedia/studio/tests/unit/agent_rules_smoke.py",
     "verify:xmedia:compose": "node scripts/verify-composition.mjs packages/bundle/app/cordis.patch.yml product/xmedia/packages/bundle/app/cordis.patch.yml",
     "verify:xmedia": "node product/xmedia/scripts/verify.mjs",
     "check:xmedia-drift": "node product/xmedia/scripts/verify-protocol.mjs",
