@@ -14,6 +14,11 @@ summary: 从零启动 xMedia 服务、核对侧边栏引擎状态灯、通过 5 
 
 ## 一、启动服务与进入工作台
 
+:::sop 全局 AI Copilot 助手（任意页面 ⌘K / Ctrl+K 唤出）
+![AI Copilot 抽屉](images/02-copilot-drawer.png)
+:::
+
+
 ### 1. 环境准备
 
 在启动前，请确认本机已满足以下基础环境：

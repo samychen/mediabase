@@ -833,15 +833,34 @@ function renderMarkdown(md, chapterId) {
       continue
     }
 
+    // Standalone screenshot image: ![alt](images/xxx.png)
+    const imgMatch = line.trim().match(/^!\[([^\]]*)\]\(([^)]+)\)\s*$/)
+    if (imgMatch) {
+      const src = imgMatch[2].replace(/^\.?\/?images\//, 'manual/images/')
+      html.push(`<figure class="doc-shot"><img src="${escapeHtml(src)}" alt="${escapeHtml(imgMatch[1])}" loading="lazy"></figure>`)
+      i++
+      continue
+    }
+
+    // Stray container closer at top level: skip instead of stalling
+    if (/^:::\s*$/.test(line.trim())) {
+      i++
+      continue
+    }
+
     // Paragraph
     const pLines = []
     while (
       i < lines.length &&
       lines[i].trim() &&
-      !/^(#{1,4}\s|```|:::|\||[-*]\s|\d+\.\s)/.test(lines[i].trim())
+      !/^(#{1,4}\s|```|:::|\||[-*]\s|\d+\.\s|!\[)/.test(lines[i].trim())
     ) {
       pLines.push(lines[i].trim())
       i++
+    }
+    if (!pLines.length) {
+      i++
+      continue
     }
     html.push(`<p>${renderInline(pLines.join(' '))}</p>`)
   }
@@ -1318,6 +1337,21 @@ tbody tr:hover { background: color-mix(in srgb, var(--brand-soft) 35%, transpare
 .callout-danger .callout-title { color: #dc2626; }
 .callout-sop { border-left-color: #8b5cf6; background: color-mix(in srgb, #8b5cf6 8%, var(--bg-soft)); }
 .callout-sop .callout-title { color: #7c3aed; }
+
+/* Real UI screenshots */
+.doc-shot {
+  margin: 14px 0 20px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid #1e293b;
+  background: var(--bg-soft);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+.doc-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
 
 /* Code Blocks */
 .code-block {
